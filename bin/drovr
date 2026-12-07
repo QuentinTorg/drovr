@@ -1,0 +1,412 @@
+#!/usr/bin/env python3
+"""drovr: task records, turn-end status and cleanup for agents running under hc.
+
+One file per task in the state folder. Everything else (viewer, orchestrator)
+only reads those files. No dependencies beyond Python and the hc and codex CLIs.
+"""
+import argparse, glob, json, os, re, subprocess, sys, tempfile, time
+from datetime import datetime, timezone
+from pathlib import Path
+
+HOME = Path.home()
+STATE = Path(os.environ.get("DROVR_STATE", HOME / ".local/state/drovr"))
+TASKS = STATE / "tasks"
+WORKTREES = Path(os.environ.get("DROVR_WORKTREES", HOME / ".drovr/worktrees"))  # <repo>/<task>
+PROMPTS = Path(__file__).resolve().parent.parent / "prompts"
+CONFIG = Path(os.environ.get("DROVR_CONFIG", HOME / ".config/drovr"))
+STATUS_MODEL = os.environ.get("DROVR_STATUS_MODEL", "gpt-6-luna")
+CATCHUP_MODEL = os.environ.get("DROVR_CATCHUP_MODEL", "gpt-6.2-sol")
+
+# Settings that strip codex exec down to a plain model call (about 4,800 tokens
+# of fixed overhead instead of 12,800 on codex 0.174). Feature names can change
+# between releases; if a status call fails or grows, check here first.
+LEAN = []
+for f in ("shell_tool unified_exec apps plugins remote_plugin browser_use browser_use_external "
+          "computer_use in_app_browser multi_agent goals sleep_tool view_image image_generation "
+          "tool_suggest hooks worktrees realtime_conversation in_app_local_automation "
+          "workspace_dependencies").split():
+    LEAN += ["--disable", f]
+for kv in (
+    "skills.include_instructions=false", "include_permissions_instructions=false",
+    "include_environment_context=false", "include_collaboration_mode_instructions=false",
+    "include_apps_instructions=false", "project_doc_max_bytes=0",
+    "features.multi_agent_v2.usage_hint_enabled=false",
+    "features.multi_agent_v2.disable_native_tools=true",
+    "tools.experimental_request_user_input.enabled=false", "tools.update_plan.enabled=false",
+):
+    LEAN += ["-c", kv]
+
+STATUS_SCHEMA = {
+    "type": "object", "additionalProperties": False,
+    "required": ["ask", "next", "summary"],
+    "properties": {
+        "ask": {"type": "string"},
+        "next": {"type": "string", "enum": ["you", "orchestrator", "author", "reviewer", "nobody"]},
+        "summary": {"type": "string"},
+    },
+}
+
+
+# ---------- small helpers ----------
+
+def now():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def sh(*cmd, check=True, cwd=None, stdin=None, timeout=None):
+    r = subprocess.run(cmd, cwd=cwd, input=stdin, text=True, capture_output=True, timeout=timeout)
+    if check and r.returncode:
+        sys.exit(f"drovr: {' '.join(cmd[:3])}… failed: {r.stderr.strip() or r.stdout.strip()}")
+    return r
+
+
+def hc_json(*args):
+    r = sh("hc", args[0], "--json", *args[1:], check=False)  # before any program arguments
+    try:
+        return json.loads(r.stdout)
+    except ValueError:
+        return None
+
+
+def slug(text):
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:24] or "task"
+
+
+def load(task_id):
+    p = TASKS / f"{task_id}.json"
+    if not p.exists():
+        sys.exit(f"drovr: no task '{task_id}'")
+    return json.loads(p.read_text())
+
+
+def save(task):
+    TASKS.mkdir(parents=True, exist_ok=True)
+    p = TASKS / f"{task['id']}.json"
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(task, indent=2) + "\n")
+    tmp.replace(p)
+
+
+def all_tasks():
+    return [json.loads(p.read_text()) for p in sorted(TASKS.glob("*.json"))]
+
+
+def guidance(task, everything=True):
+    """The person's guidance (their own file, else the shipped default) plus anything said for this task.
+
+    The file has two parts. "When to involve me" goes to both the status job and the
+    orchestrator. "How to do the work" (which agent for what, conventions) is for the
+    orchestrator only, so the status job passes everything=False.
+    """
+    mine = CONFIG / "guidance.md"
+    text = (mine if mine.exists() else PROMPTS / "guidance.md").read_text().strip()
+    if not everything:
+        text = re.split(r"(?m)^## How to do the work", text)[0].strip()
+    if task.get("guidance"):
+        text += "\n\nFor this task only (wins over the above):\n" + task["guidance"].strip()
+    return text
+
+
+# ---------- starting agents ----------
+
+def find_session_log(cwd, started, wait=60):
+    """The codex session log created for an agent started in cwd after `started`."""
+    deadline = time.time() + wait
+    while time.time() < deadline:
+        for f in sorted(glob.glob(str(HOME / ".codex/sessions/*/*/*/rollout-*.jsonl")), key=os.path.getmtime, reverse=True)[:40]:
+            if os.path.getctime(f) < started - 2:
+                continue
+            try:
+                meta = json.loads(open(f).readline()).get("payload", {})
+            except (ValueError, OSError):
+                continue
+            if meta.get("cwd") == str(cwd) and meta.get("thread_source", "user") == "user" and not meta.get("parent_thread_id"):
+                return f
+        time.sleep(2)
+    return None
+
+
+def start_agent(task, role, prompt, model=None):
+    name = f"{task['id']}-{role}"[:32]
+    cmd = ["codex"] + (["-m", model] if model else []) + ([prompt] if prompt else [])
+    started = time.time()
+    t = hc_json("run", "--bg", "--no-parent", "--no-notify", "--name", name, "--cwd", task["worktree"],
+                "--label", f"drovr.task={task['id']}", "--label", f"drovr.role={role}",
+                # "where" is what the Herdr app groups by: space / tab. One space per repo, one tab per task.
+                "--label", f"where={Path(task['repo']).name} / {task['name']}", *cmd)
+    if not t:
+        sys.exit("drovr: hc could not start the agent")
+    # Codex asks once per new folder whether to trust it; answer so nobody has to.
+    for _ in range(15):
+        info = hc_json("get", t["address"]) or {}
+        screen = sh("hc", "read", t["address"], check=False).stdout[-1500:]
+        if "Trust this folder?" in screen:
+            sh("hc", "keys", t["address"], "enter", check=False)
+            break
+        if (info.get("status") or {}).get("state") in ("working", "idle", "done"):
+            break
+        time.sleep(1)
+    agent = {"role": role, "terminal": t["address"], "name": name, "log": find_session_log(task["worktree"], started)}
+    task["agents"] = [a for a in task["agents"] if a["role"] != role] + [agent]
+    save(task)
+    return agent
+
+
+def cmd_new(a):
+    repo = Path(a.repo).resolve()
+    top = sh("git", "rev-parse", "--show-toplevel", cwd=repo).stdout.strip()
+    task_id = slug(a.name)
+    if (TASKS / f"{task_id}.json").exists():
+        sys.exit(f"drovr: task '{task_id}' already exists")
+    wt = WORKTREES / Path(top).name / task_id
+    wt.parent.mkdir(parents=True, exist_ok=True)
+    sh("git", "worktree", "add", "-q", "-b", a.branch or task_id, str(wt), cwd=top)
+    task = {"id": task_id, "name": a.name, "repo": top, "worktree": str(wt), "created": now(),
+            "guidance": a.guidance or "", "agents": [], "prs": [], "status": None}
+    save(task)
+    start_agent(task, "author", a.prompt, a.model)
+    print(task_id)
+
+
+def cmd_add(a):
+    task = load(a.task)
+    start_agent(task, a.role, a.prompt, a.model)
+    print(f"{a.task}: {a.role} started")
+
+
+# ---------- reading chat ----------
+
+def _text(payload):
+    return "".join(c.get("text", "") for c in (payload.get("content") or []) if isinstance(c, dict))
+
+
+def _clip(s, n):
+    return s if len(s) <= n else s[:n] + " […]"
+
+
+def chat_turns(task):
+    """Finished turns of all the task's agents, oldest first: (end time, lines)."""
+    turns = []
+    for agent in task["agents"]:
+        if not agent.get("log") or not os.path.exists(agent["log"]):
+            continue
+        role, cur = agent["role"].upper(), []
+        for line in open(agent["log"], errors="ignore"):
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            p = r.get("payload") or {}
+            if r.get("type") == "event_msg" and p.get("type") == "task_complete":
+                if cur:
+                    turns.append((r.get("timestamp", ""), cur))
+                cur = []
+            elif r.get("type") == "response_item" and p.get("type") == "message":
+                s = _text(p).strip()
+                if p.get("role") == "user":
+                    if s and not s.startswith("<") and not s.startswith("# AGENTS.md"):
+                        cur.append(f"TO {role}: " + _clip(s, 2000))
+                elif p.get("role") == "assistant" and s:
+                    if p.get("phase") == "final_answer":
+                        cur.append(f"{role} REPLY: " + _clip(s, 3000))
+                    else:
+                        cur.append(f"{role} working note: " + _clip(s, 500))
+    return sorted(turns)
+
+
+def render(turns):
+    return "\n\n".join(f"--- {ts[:16]} ---\n" + "\n".join(lines) for ts, lines in turns)
+
+
+# ---------- model calls ----------
+
+def model_call(prompt_file, text, model, schema=None):
+    with tempfile.TemporaryDirectory() as d:
+        out = Path(d) / "out"
+        cmd = ["codex", "exec", "--ephemeral", "--skip-git-repo-check", "-s", "read-only", "-m", model,
+               "-c", f"model_instructions_file={PROMPTS / prompt_file}", *LEAN, "-o", str(out)]
+        if schema:
+            (Path(d) / "schema.json").write_text(json.dumps(schema))
+            cmd += ["--output-schema", str(Path(d) / "schema.json")]
+        r = sh(*cmd, "-", stdin=text, cwd=d, check=False, timeout=600)
+        if not out.exists():
+            raise RuntimeError(r.stderr.strip()[-400:] or "no output from codex exec")
+        return out.read_text().strip()
+
+
+def next_status(task, turns):
+    """Status after `turns`, given the task's previous status. None if nothing is new."""
+    prev = task.get("status") or {}
+    new = [t for t in turns if t[0] > prev.get("upto", "")] if prev else turns[-6:]
+    if not new:
+        return None
+    parts = ["GUIDANCE FROM THE PERSON:\n" + guidance(task, everything=False)]
+    if prev:
+        parts.append("PREVIOUS STATUS (update it; drop what no longer holds): " + json.dumps(
+            {k: prev[k] for k in ("ask", "next", "summary")}))
+    parts.append("CHAT SINCE THEN:\n" + render(new[-12:]))
+    status = json.loads(model_call("status.md", "\n\n".join(parts), STATUS_MODEL, STATUS_SCHEMA))
+    return {**status, "updated": now(), "upto": new[-1][0]}
+
+
+def cmd_status(a):
+    status = next_status(load(a.task), chat_turns(load(a.task)))
+    if not status:
+        return
+    task = load(a.task)  # re-read: the record may have changed while the model ran
+    task["status"] = status
+    save(task)
+    print(f"{task['id']}: {status['ask']}")
+
+
+def cmd_catchup(a):
+    task = load(a.task)
+    print(model_call("catchup.md", render(chat_turns(task)), CATCHUP_MODEL))
+
+
+def cmd_guide(a):
+    task = load(a.task)
+    if a.text is not None:
+        task["guidance"] = a.text
+        save(task)
+    print(guidance(task))
+
+
+# ---------- seeing ----------
+
+def cmd_ls(a):
+    tasks = all_tasks()
+    if a.json:
+        print(json.dumps(tasks, indent=2))
+        return
+    by_repo = {}
+    for t in tasks:
+        by_repo.setdefault(Path(t["repo"]).name, []).append(t)
+    for repo, ts in by_repo.items():
+        need = sum(1 for t in ts if (t.get("status") or {}).get("next") == "you")
+        print(f"{repo}" + (f"  ({need} need you)" if need else ""))
+        for t in ts:
+            s = t.get("status") or {}
+            mark = "●" if s.get("next") == "you" else " "
+            print(f"  {mark} {t['name']} — {s.get('ask', 'no status yet')}")
+
+
+def cmd_show(a):
+    t = load(a.task)
+    s = t.get("status") or {}
+    print(f"{t['name']} — {s.get('ask', 'no status yet')}")
+    if s:
+        print(f"next: {s['next']}   updated: {s['updated']}\n\n{s['summary']}")
+    print("\nagents: " + ", ".join(f"{x['role']} ({x['terminal']})" for x in t["agents"]))
+
+
+# ---------- watching and cleanup ----------
+
+def terminal_index():
+    return {ag["terminal"]: t["id"] for t in all_tasks() for ag in t["agents"]}
+
+
+def sweep(quiet=False):
+    """Drop agents whose terminals are gone; flag tasks whose worktree is gone. No model."""
+    live = {t["address"] for t in (hc_json("ls") or {}).get("terminals", [])}
+    for task in all_tasks():
+        before = len(task["agents"])
+        task["agents"] = [x for x in task["agents"] if x["terminal"] in live]
+        gone = not os.path.isdir(task["worktree"])
+        if before != len(task["agents"]) or gone != task.get("worktree_gone", False):
+            task["worktree_gone"] = gone
+            save(task)
+            if not quiet:
+                print(f"{task['id']}: {before - len(task['agents'])} agent(s) gone" + (", worktree gone" if gone else ""))
+
+
+def cmd_sweep(a):
+    sweep()
+
+
+def cmd_watch(a):
+    """Follow hc; when an agent of a known task finishes a turn, refresh that task's status."""
+    me = str(Path(__file__).resolve())
+    running = {}
+    proc = subprocess.Popen(["hc", "events", "--json"], stdout=subprocess.PIPE, text=True)
+    last_sweep = 0
+    for line in proc.stdout:
+        if time.time() - last_sweep > 300:
+            sweep(quiet=True)
+            last_sweep = time.time()
+        try:
+            ev = json.loads(line).get("params") or {}
+        except ValueError:
+            continue
+        kind, data = ev.get("type"), ev.get("data") or {}
+        turn_end = kind == "turn" and data.get("state") in ("done", "blocked", "idle")
+        blocked = kind == "status" and (data.get("status") or {}).get("state") == "blocked"
+        if not (turn_end or blocked):
+            continue
+        task_id = terminal_index().get(ev.get("terminal"))
+        if not task_id:
+            continue
+        old = running.get(task_id)
+        if old and old.poll() is None:
+            old.wait()
+        time.sleep(1)  # let codex finish writing the turn to its log
+        running[task_id] = subprocess.Popen([sys.executable, me, "status", task_id])
+
+
+def cmd_close(a):
+    task = load(a.task)
+    wt = task["worktree"]
+    if os.path.isdir(wt) and not a.force:
+        dirty = sh("git", "status", "--porcelain", cwd=wt, check=False).stdout.strip()
+        unpushed = sh("git", "log", "--oneline", "@{u}..", cwd=wt, check=False)
+        branch = sh("git", "rev-parse", "--abbrev-ref", "HEAD", cwd=wt, check=False).stdout.strip()
+        merged = branch in sh("git", "branch", "--merged", "HEAD@{0}", "--format=%(refname:short)", cwd=task["repo"], check=False).stdout.split()
+        problems = []
+        if dirty:
+            problems.append("uncommitted changes")
+        if unpushed.returncode == 0 and unpushed.stdout.strip():
+            problems.append("commits not pushed")
+        elif unpushed.returncode != 0 and not merged:
+            problems.append(f"branch '{branch}' exists only here and is not merged")
+        if problems:
+            sys.exit(f"drovr: not closing '{task['id']}': {', '.join(problems)}. Use --force to discard.")
+    for agent in task["agents"]:
+        sh("hc", "kill", agent["terminal"], check=False)
+        sh("hc", "rm", agent["terminal"], check=False)
+    if os.path.isdir(wt):
+        sh("git", "worktree", "remove", "--force", wt, cwd=task["repo"], check=False)
+    (TASKS / f"{task['id']}.json").unlink()
+    print(f"closed {task['id']}")
+
+
+def main():
+    p = argparse.ArgumentParser(prog="drovr", description=__doc__.splitlines()[0])
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("new", help="create a task: worktree, author agent, record")
+    s.add_argument("name"); s.add_argument("prompt", nargs="?")
+    s.add_argument("--repo", default="."); s.add_argument("--branch"); s.add_argument("--model")
+    s.add_argument("--guidance", "-g", help="anything special about this task, in plain words")
+    s.set_defaults(fn=cmd_new)
+
+    s = sub.add_parser("add", help="add an agent (for example a reviewer) to a task")
+    s.add_argument("task"); s.add_argument("role"); s.add_argument("prompt", nargs="?"); s.add_argument("--model")
+    s.set_defaults(fn=cmd_add)
+
+    s = sub.add_parser("guide", help="show the guidance in force for a task, or replace its task-only part")
+    s.add_argument("task"); s.add_argument("text", nargs="?"); s.set_defaults(fn=cmd_guide)
+
+    s = sub.add_parser("ls", help="tasks by repo with what each needs"); s.add_argument("--json", action="store_true"); s.set_defaults(fn=cmd_ls)
+    s = sub.add_parser("show", help="one task's summary"); s.add_argument("task"); s.set_defaults(fn=cmd_show)
+    s = sub.add_parser("status", help="refresh one task's status from its agents' chat"); s.add_argument("task"); s.set_defaults(fn=cmd_status)
+    s = sub.add_parser("catchup", help="longer reminder of a task, from its whole chat"); s.add_argument("task"); s.set_defaults(fn=cmd_catchup)
+    s = sub.add_parser("watch", help="refresh status whenever an agent's turn ends"); s.set_defaults(fn=cmd_watch)
+    s = sub.add_parser("sweep", help="drop records of agents and worktrees that are gone"); s.set_defaults(fn=cmd_sweep)
+    s = sub.add_parser("close", help="end a task: agents, worktree, record"); s.add_argument("task"); s.add_argument("--force", action="store_true"); s.set_defaults(fn=cmd_close)
+
+    a = p.parse_args()
+    a.fn(a)
+
+
+if __name__ == "__main__":
+    main()
