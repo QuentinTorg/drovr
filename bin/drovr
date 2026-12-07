@@ -16,6 +16,9 @@ PROMPTS = Path(__file__).resolve().parent.parent / "prompts"
 CONFIG = Path(os.environ.get("DROVR_CONFIG", HOME / ".config/drovr"))
 STATUS_MODEL = os.environ.get("DROVR_STATUS_MODEL", "gpt-6-luna")
 CATCHUP_MODEL = os.environ.get("DROVR_CATCHUP_MODEL", "gpt-6.2-sol")
+# Turn ends the orchestrator may handle in a row before the person is flagged anyway.
+# Counted here, not left to a model, so a review loop cannot run on unnoticed.
+MAX_UNSEEN = int(os.environ.get("DROVR_MAX_UNSEEN", "10"))
 
 # Settings that strip codex exec down to a plain model call (about 4,800 tokens
 # of fixed overhead instead of 12,800 on codex 0.174). Feature names can change
@@ -254,6 +257,11 @@ def cmd_status(a):
     if not status:
         return
     task = load(a.task)  # re-read: the record may have changed while the model ran
+    unseen = task.get("unseen", 0) + 1 if status["next"] == "orchestrator" else 0
+    if unseen > MAX_UNSEEN:
+        status = {**status, "next": "you", "ask": f"Check in: {unseen - 1} steps without you"}
+        unseen = 0
+    task["unseen"] = unseen
     task["status"] = status
     save(task)
     print(f"{task['id']}: {status['ask']}")
