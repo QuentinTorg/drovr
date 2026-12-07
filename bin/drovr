@@ -393,7 +393,7 @@ def agent_states(task):
     return "; ".join(out)
 
 
-def next_status(task, turns, states=""):
+def next_status(task, turns, states="", final=True):
     """Status after `turns`, given the task's previous status. None if nothing is new.
 
     New means a finished turn not yet covered (tracked per agent in `upto`), or a change in
@@ -407,8 +407,10 @@ def next_status(task, turns, states=""):
     was = prev.get("states", "")
     stuck = states != was and bool(re.search(r": (blocked|error)\b", states + "; " + was))
     # "Waiting on a working agent" is only true while it works; look again once it has stopped.
-    waited = prev.get("next") in ("author", "reviewer") and f"{prev['next']}: working" not in states
-    if not new and not ((stuck or waited) and turns):
+    waited = bool(states) and prev.get("next") in ("author", "reviewer") and f"{prev['next']}: working" not in states
+    # A change of state alone counts only once the log has had time to catch up (`final`),
+    # so a turn hc reports as ended is not summarised before its last reply is written.
+    if not new and not (final and (stuck or waited) and turns):
         return None
     shown = (new[-12:] if prev else done[-6:]) or done[-2:]
     parts = ["GUIDANCE FROM THE PERSON:\n" + guidance(task, everything=False)]
@@ -436,10 +438,11 @@ def refresh(task_id, settle, tries=2):
         update(task_id, keep)
     based = (task.get("status") or {}).get("updated")
     status = None
-    for attempt in range(3 if settle else 1):  # codex may write the turn to its log a moment after hc reports it
+    tries_log = 3 if settle else 1
+    for attempt in range(tries_log):  # codex may write the turn to its log a moment after hc reports it
         turns = chat_turns(task)
         states = agent_states(task)  # read after the chat, so a turn seen as finished is not paired with "working"
-        status = next_status(task, turns, states)
+        status = next_status(task, turns, states, final=attempt == tries_log - 1)
         if status:
             break
         time.sleep(3)
@@ -563,10 +566,10 @@ def wake_orchestrator(task_id):
             msg += "\n\nThe person's guidance:\n" + guidance({})
             # Turn counts now, to tell later whether the orchestrator finished this step and whether an agent moved.
             turns = {a: t["turn"] for a, t in terminals().items()}
-            try:
-                sent = sh("hc", "send", rec["terminal"], msg, check=False, timeout=120).returncode == 0
+            try:  # without the counts the step could not be checked afterwards, so it waits for the next try
+                sent = bool(turns) and sh("hc", "send", rec["terminal"], msg, check=False, timeout=120).returncode == 0
             except subprocess.TimeoutExpired:
-                sent = True  # it may have arrived; the check for a step not taken will tell
+                sent = True  # it may have arrived; sending again could give the same step twice
             if sent:
                 with locked():
                     write_json(ORCH / "record.json", {**(read_json(ORCH / "record.json") or rec), "woken": time.time()})
@@ -584,38 +587,44 @@ def retry_wakes():
     rec = orchestrator()
     if not rec:
         return
-    live = terminals()
+
+    def look(task, s):
+        """(the orchestrator's turn on this step has ended, something reached the task)"""
+        live, before = terminals(), s.get("turns") or {}
+        me = live.get(rec["terminal"], {})
+        finished = s.get("handed_to") == rec["terminal"] and me.get("state") in ("idle", "done") \
+            and me.get("turn", 0) > before.get(rec["terminal"], 1 << 30)
+        # Reached: one of its agents is working, has started a turn since, or is new.
+        moved = any(live[x["terminal"]]["state"] == "working" or live[x["terminal"]]["turn"] > before.get(x["terminal"], -1)
+                    for x in task["agents"] if not x.get("ended") and x["terminal"] in live)
+        return finished, moved
+
+    def change(task, s, **fields):
+        def apply(t):
+            st = t.get("status") or {}
+            if st.get("updated") != s["updated"] or st.get("handing") != s.get("handing"):
+                return False
+            st.update(fields)
+        return update(task["id"], apply)
+
     for task in all_tasks():
         s = task.get("status") or {}
         if s.get("next") != "orchestrator":
             continue
-        before = s.get("turns") or {}
-        # Something reached the task if one of its agents is working, has started a turn since, or is new.
-        moved = any(live[x["terminal"]]["state"] == "working" or live[x["terminal"]]["turn"] > before.get(x["terminal"], -1)
-                    for x in task["agents"] if not x.get("ended") and x["terminal"] in live)
+        finished, moved = look(task, s)
         if s.get("handed") is True and s.get("handed_to") != rec["terminal"] and not moved:
             # Handed to an orchestrator that is gone, and nothing is moving: the step was lost. Send it again.
-            def again(t):
-                st = t.get("status") or {}
-                if st.get("updated") != s["updated"] or st.get("handing") != s.get("handing"):
-                    return False
-                st["handed"] = False
-            update(task["id"], again)
+            change(task, s, handed=False)
             s["handed"] = False
         if s.get("handed") is not True:
             wake_orchestrator(task["id"])
-            continue
-        me = live.get(rec["terminal"], {})
-        finished = s.get("handed_to") == rec["terminal"] and me.get("state") in ("idle", "done") \
-            and me.get("turn", 0) > before.get(rec["terminal"], 1 << 30)
-        if finished and not moved:  # its turn on this step ended and nothing reached the task
-
-            def flag(t):
-                if (t.get("status") or {}).get("updated") != s["updated"]:
-                    return False
-                t["status"].update(next="you", flagged=True, handed=False, updated=now(),
-                                   ask=_clip("Orchestrator's step reached no agent: " + s["ask"], 90))
-            update(task["id"], flag)
+        elif finished and not moved:
+            time.sleep(5)  # an agent just messaged may take a moment to show as working
+            finished, moved = look(task, s)
+            if finished and not moved:
+                # Not held like a flag: if the agent did get the step, its next turn end corrects this.
+                change(task, s, next="you", handed=False, updated=now(),
+                       ask=_clip("Orchestrator's step reached no agent: " + s["ask"], 90))
 
 
 def cmd_orchestrator(a):
