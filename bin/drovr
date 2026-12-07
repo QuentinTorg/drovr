@@ -129,27 +129,31 @@ def find_session_log(cwd, started, wait=60):
     return None
 
 
+def launch(name, cwd, where, labels, cmd):
+    """Start a program in a new hc terminal, grouped under `where` (space / tab) in the Herdr app."""
+    t = hc_json("run", "--bg", "--no-parent", "--no-notify", "--name", name, "--cwd", str(cwd),
+                "--label", f"where={where}", *[x for kv in labels for x in ("--label", kv)], *cmd)
+    if not t:
+        sys.exit(f"drovr: hc could not start {name}")
+    # Codex asks once per new folder whether to trust it; answer so nobody has to.
+    for _ in range(15):
+        if "Trust this folder?" in sh("hc", "read", t["address"], check=False).stdout[-1500:]:
+            sh("hc", "keys", t["address"], "enter", check=False)
+            break
+        if ((hc_json("get", t["address"]) or {}).get("status") or {}).get("state") in ("working", "idle", "done"):
+            break
+        time.sleep(1)
+    return t["address"]
+
+
 def start_agent(task, role, prompt, model=None):
     name = f"{task['id']}-{role}"[:32]
     cmd = ["codex"] + (["-m", model] if model else []) + ([prompt] if prompt else [])
     started = time.time()
-    t = hc_json("run", "--bg", "--no-parent", "--no-notify", "--name", name, "--cwd", task["worktree"],
-                "--label", f"drovr.task={task['id']}", "--label", f"drovr.role={role}",
-                # "where" is what the Herdr app groups by: space / tab. One space per repo, one tab per task.
-                "--label", f"where={Path(task['repo']).name} / {task['name']}", *cmd)
-    if not t:
-        sys.exit("drovr: hc could not start the agent")
-    # Codex asks once per new folder whether to trust it; answer so nobody has to.
-    for _ in range(15):
-        info = hc_json("get", t["address"]) or {}
-        screen = sh("hc", "read", t["address"], check=False).stdout[-1500:]
-        if "Trust this folder?" in screen:
-            sh("hc", "keys", t["address"], "enter", check=False)
-            break
-        if (info.get("status") or {}).get("state") in ("working", "idle", "done"):
-            break
-        time.sleep(1)
-    agent = {"role": role, "terminal": t["address"], "name": name, "log": find_session_log(task["worktree"], started)}
+    # One space per repo, one tab per task.
+    terminal = launch(name, task["worktree"], f"{Path(task['repo']).name} / {task['name']}",
+                      [f"drovr.task={task['id']}", f"drovr.role={role}"], cmd)
+    agent = {"role": role, "terminal": terminal, "name": name, "log": find_session_log(task["worktree"], started)}
     task["agents"] = [a for a in task["agents"] if a["role"] != role] + [agent]
     save(task)
     return agent
@@ -265,6 +269,8 @@ def cmd_status(a):
     task["status"] = status
     save(task)
     print(f"{task['id']}: {status['ask']}")
+    if status["next"] == "orchestrator":
+        wake_orchestrator(task)
 
 
 def cmd_catchup(a):
@@ -278,6 +284,59 @@ def cmd_guide(a):
         task["guidance"] = a.text
         save(task)
     print(guidance(task))
+
+
+# ---------- orchestrator ----------
+
+ORCH = STATE / "orchestrator"
+
+
+def orchestrator():
+    """The running orchestrator's record, or None if there is none."""
+    p = ORCH / "record.json"
+    if not p.exists():
+        return None
+    rec = json.loads(p.read_text())
+    live = {t["address"] for t in (hc_json("ls") or {}).get("terminals", [])}
+    return rec if rec["terminal"] in live else None
+
+
+def wake_orchestrator(task):
+    """Hand one step to the orchestrator: what is needed, why, and who is involved."""
+    rec = orchestrator()
+    if not rec:
+        return
+    s = task["status"]
+    agents = ", ".join(f"{x['role']} {x['terminal']}" for x in task["agents"]) or "none"
+    msg = f"drovr: {task['name']} [{task['id']}]: {s['ask']}\n{s['summary']}\nAgents: {agents}"
+    if task.get("guidance"):
+        msg += f"\nFor this task only: {task['guidance']}"
+    current = guidance({})
+    if rec.get("guidance") != current:  # the person edited their guidance since the last wake
+        msg += "\n\nThe person's guidance changed. It now reads:\n" + current
+        rec["guidance"] = current
+        (ORCH / "record.json").write_text(json.dumps(rec, indent=2))
+    sh("hc", "send", rec["terminal"], msg, check=False)
+
+
+def cmd_orchestrator(a):
+    if orchestrator():
+        sys.exit("drovr: an orchestrator is already running")
+    ORCH.mkdir(parents=True, exist_ok=True)
+    current = guidance({})
+    # Its standing instructions: ours, then the person's. Codex reads AGENTS.md from where it starts.
+    (ORCH / "AGENTS.md").write_text((PROMPTS / "orchestrator.md").read_text().strip() + "\n\n# The person's guidance\n\n" + current + "\n")
+    # It must find this drovr and the same state folders from inside its terminal.
+    env = [f"PATH={Path(__file__).resolve().parent}:{os.environ['PATH']}"] + [f"{k}={v}" for k, v in os.environ.items() if k.startswith("DROVR_")]
+    terminal = launch("drovr-orchestrator", ORCH, "drovr / orchestrator", ["drovr.role=orchestrator"],
+                      ["env", *env, "codex"] + (["-m", a.model] if a.model else []))
+    (ORCH / "record.json").write_text(json.dumps({"terminal": terminal, "guidance": current}, indent=2))
+    print(f"orchestrator started ({terminal})")
+
+
+def cmd_chat(a):
+    turns = chat_turns(load(a.task))
+    print(render(turns[-a.last:] if a.last else turns))
 
 
 # ---------- seeing ----------
@@ -403,6 +462,11 @@ def main():
 
     s = sub.add_parser("guide", help="show the guidance in force for a task, or replace its task-only part")
     s.add_argument("task"); s.add_argument("text", nargs="?"); s.set_defaults(fn=cmd_guide)
+
+    s = sub.add_parser("orchestrator", help="start the orchestrator; the watcher hands it the steps your guidance allows")
+    s.add_argument("--model"); s.set_defaults(fn=cmd_orchestrator)
+    s = sub.add_parser("chat", help="what a task's agents and the messages to them said, without tool output")
+    s.add_argument("task"); s.add_argument("--last", type=int, metavar="N", help="only the last N turns"); s.set_defaults(fn=cmd_chat)
 
     s = sub.add_parser("ls", help="tasks by repo with what each needs"); s.add_argument("--json", action="store_true"); s.set_defaults(fn=cmd_ls)
     s = sub.add_parser("show", help="one task's summary"); s.add_argument("task"); s.set_defaults(fn=cmd_show)

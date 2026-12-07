@@ -8,6 +8,7 @@ A task is a worktree plus its agents (an author, often a reviewer). Each task ha
 drovr new "Add hold button" "prompt for the author" --repo ~/code/app
 drovr add add-hold-button reviewer "prompt for the reviewer"
 drovr watch          # leave running: refreshes status at each turn end
+drovr orchestrator   # optional: an agent that takes the steps your guidance allows
 drovr ls             # tasks by repo, with what each needs
 drovr show <task>    # the summary
 drovr catchup <task> # longer reminder after time away
@@ -15,5 +16,9 @@ drovr close <task>   # agents, worktree, record; refuses if work would be lost
 ```
 
 Records live in `~/.local/state/drovr/tasks/`. Anything can read them: a Herdr mod, an orchestrator, a script.
+
+How you work is plain text: copy `prompts/guidance.md` to `~/.config/drovr/guidance.md` and edit it. Add something for one task with `drovr guide <task> "..."`.
+
+Guidance is read by a model, so it steers but does not guarantee. Protect anything that must not happen (such as merging) where it is enforced, for example with branch protection.
 
 Status: early. Codex agents only.
