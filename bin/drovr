@@ -193,10 +193,16 @@ def resolve_logs(task):
     return changed
 
 
-def launch(name, cwd, where, labels, cmd):
-    """Start a program in a new hc terminal, grouped under `where` (space / tab) in the Herdr app."""
-    t = hc_json("run", "--bg", "--no-parent", "--no-notify", "--name", name, "--cwd", str(cwd),
-                "--label", f"where={where}", *[x for kv in labels for x in ("--label", kv)], *cmd)
+def herdr_id(name):
+    """The id of the Herdr app space or tab that drovr's terminals for `name` go in."""
+    return f"drovr-{slug(name)}"
+
+
+def launch(name, cwd, space, tab, labels, cmd):
+    """Start a program in a new hc terminal. The Herdr app shows it in the space and tab these labels name."""
+    t = hc_json("run", "--bg", "--no-parent", "--no-notify", "--keep", "--name", name, "--cwd", str(cwd),
+                "--label", f"herdr.space={herdr_id(space)}", "--label", f"herdr.tab={herdr_id(tab)}",
+                *[x for kv in labels for x in ("--label", kv)], *cmd)
     if not t:
         sys.exit(f"drovr: hc could not start {name}")
     # Codex asks once per new folder whether to trust it; answer so nobody has to.
@@ -218,7 +224,7 @@ def start_agent(task, role, prompt, model=None):
     cmd = ["codex"] + (["-m", model] if model else []) + ([prompt] if prompt else [])
     started = time.time()
     # One space per repo, one tab per task.
-    terminal = launch(name, task["worktree"], f"{Path(task['repo']).name} / {task['name']}",
+    terminal = launch(name, task["worktree"], Path(task["repo"]).name, task["id"],
                       [f"drovr.task={task['id']}", f"drovr.role={role}"], cmd)
     taken = {x.get("log") for t in all_tasks() for x in t["agents"]}
     # The first prompt is not sent through hc, so note here who gave it.
@@ -642,7 +648,7 @@ def cmd_orchestrator(a):
     (ORCH / "AGENTS.md").write_text((PROMPTS / "orchestrator.md").read_text().strip()
                                   + f"\n- Always run drovr as `{shlex.quote(str(mine))}` and hc as plain `hc`. drovr and hc cannot work inside your sandbox; request to run them outside it.\n")
     started = time.time()
-    terminal = launch("drovr-orchestrator", ORCH, "drovr / orchestrator", ["drovr.role=orchestrator"],
+    terminal = launch("drovr-orchestrator", ORCH, "drovr", "orchestrator", ["drovr.role=orchestrator"],
                       ["codex"] + (["-m", a.model] if a.model else []))
     write_json(ORCH / "record.json", {"terminal": terminal, "started": started})
     print(f"orchestrator started ({terminal})")
@@ -657,10 +663,17 @@ def cmd_chat(a):
 
 def cmd_ls(a):
     tasks = all_tasks()
-    if a.json:
-        print(json.dumps(tasks, indent=2))
-        return
     orch = (orchestrator() or {}).get("terminal")
+
+    def mark(t):
+        """error: status could not be refreshed; you: needs the person; waiting: a step no orchestrator has yet."""
+        s = t.get("status") or {}
+        return ("error" if t.get("error") else "you" if s.get("next") == "you"
+                else "waiting" if s.get("next") == "orchestrator" and (s.get("handed") is not True or s.get("handed_to") != orch) else "")
+    if a.json:  # what a viewer needs, so it does not have to repeat any of this
+        print(json.dumps([{**t, "mark": mark(t), "repo_name": Path(t["repo"]).name,
+                           "space": herdr_id(Path(t["repo"]).name), "tab": herdr_id(t["id"])} for t in tasks], indent=2))
+        return
     state = terminals().get(orch, {}).get("state") if orch else None
     if state in ("blocked", "error"):
         print(f"● orchestrator is {state}; its steps are waiting")
@@ -673,10 +686,9 @@ def cmd_ls(a):
         for t in ts:
             s = t.get("status") or {}
             # ● needs you; ○ a step for the orchestrator that has not reached one; ! status could not be refreshed
-            mark = ("!" if t.get("error") else "●" if s.get("next") == "you"
-                    else "○" if s.get("next") == "orchestrator" and (s.get("handed") is not True or s.get("handed_to") != orch) else " ")
+            sign = {"error": "!", "you": "●", "waiting": "○", "": " "}[mark(t)]
             note = " (worktree gone)" if t.get("worktree_gone") else ""
-            print(f"  {mark} {t['name']} — {s.get('ask', 'no status yet')}{note}")
+            print(f"  {sign} {t['name']} — {s.get('ask', 'no status yet')}{note}")
 
 
 def cmd_show(a):
