@@ -4,7 +4,7 @@
 One file per task in the state folder. Everything else (viewer, orchestrator)
 only reads those files. No dependencies beyond Python and the hc and codex CLIs.
 """
-import argparse, glob, json, os, re, subprocess, sys, tempfile, time
+import argparse, contextlib, fcntl, glob, json, os, re, subprocess, sys, tempfile, time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -83,23 +83,46 @@ def read_json(path):
         return None
 
 
-def load(task_id):
-    p = TASKS / f"{task_id}.json"
-    if not p.exists():
-        sys.exit(f"drovr: no task '{task_id}'")
-    return json.loads(p.read_text())
-
-
 def write_json(path, obj):
     """Whole-file replace, so a reader never sees a half-written record."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
+    tmp = path.with_suffix(f".{os.getpid()}.tmp")
     tmp.write_text(json.dumps(obj, indent=2) + "\n")
     tmp.replace(path)
 
 
+@contextlib.contextmanager
+def locked():
+    """One writer at a time across all drovr processes (watcher, status jobs, the orchestrator's commands)."""
+    STATE.mkdir(parents=True, exist_ok=True)
+    with open(STATE / "lock", "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
+def load(task_id):
+    task = read_json(TASKS / f"{task_id}.json")
+    if task is None:
+        sys.exit(f"drovr: no task '{task_id}'")
+    return task
+
+
 def save(task):
     write_json(TASKS / f"{task['id']}.json", task)
+
+
+def update(task_id, change):
+    """Read a record, change it and write it back as one step. Returns the record, or None if it is gone."""
+    with locked():
+        task = read_json(TASKS / f"{task_id}.json")
+        if task is None or change(task) is False:
+            return None
+        save(task)
+        return task
+
+
+def all_tasks():
+    return [t for t in (read_json(p) for p in sorted(TASKS.glob("*.json"))) if t]
 
 
 def live_terminals():
@@ -108,10 +131,6 @@ def live_terminals():
     if not isinstance(r, dict) or "terminals" not in r:
         return None
     return {t["address"] for t in r["terminals"]}
-
-
-def all_tasks():
-    return [json.loads(p.read_text()) for p in sorted(TASKS.glob("*.json"))]
 
 
 def guidance(task, everything=True):
@@ -132,36 +151,44 @@ def guidance(task, everything=True):
 
 # ---------- starting agents ----------
 
-def find_session_log(cwd, started, wait=0):
-    """The codex session log of an agent started in cwd at `started`. Codex creates it at the first message."""
-    taken = {x.get("log") for t in all_tasks() for x in t["agents"]}
-    since = datetime.fromtimestamp(started - 5, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+def find_session_log(cwd, started, taken, wait=0):
+    """The codex session log of an agent started in cwd at `started`.
+
+    Codex opens the session, and writes the file, at the agent's first message. So this is
+    the earliest session in that folder opened after the start that nobody else has.
+    """
+    lo = datetime.fromtimestamp(started - 5, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
     deadline = time.time() + wait
     while True:
         found = []
-        for f in sorted(glob.glob(str(HOME / ".codex/sessions/*/*/*/rollout-*.jsonl")), key=os.path.getmtime, reverse=True)[:60]:
+        for f in sorted(glob.glob(str(HOME / ".codex/sessions/*/*/*/rollout-*.jsonl")), key=os.path.getmtime, reverse=True)[:80]:
             if f in taken:
                 continue
             try:
                 meta = json.loads(open(f).readline()).get("payload", {})
             except (ValueError, OSError):
                 continue
-            if (meta.get("cwd") == str(cwd) and meta.get("timestamp", "") >= since
+            if (meta.get("cwd") == str(cwd) and lo <= meta.get("timestamp", "")
                     and meta.get("thread_source", "user") == "user" and not meta.get("parent_thread_id")):
                 found.append((meta["timestamp"], f))
         if found:
-            return min(found)[1]  # the first session opened after the start is the agent's own
+            return min(found)[1]
         if time.time() >= deadline:
             return None
         time.sleep(2)
 
 
 def resolve_logs(task):
-    """Fill in logs that did not exist yet when the agent was started."""
+    """Fill in logs that did not exist yet when the agent was started. True if any was found."""
+    taken = {x.get("log") for t in all_tasks() for x in t["agents"]}
     changed = False
-    for agent in task["agents"]:
+    for agent in sorted(task["agents"], key=lambda x: x.get("started", 0)):
         if not agent.get("log") and agent.get("started"):
-            agent["log"] = find_session_log(task["worktree"], agent["started"])
+            info = hc_json("get", agent["terminal"]) or {}
+            if not info.get("turn") and (info.get("status") or {}).get("state") != "working":
+                continue  # it has not been given anything yet, so a new session here is some other agent's
+            agent["log"] = find_session_log(task["worktree"], agent["started"], taken)
+            taken.add(agent["log"])
             changed = changed or bool(agent["log"])
     return changed
 
@@ -184,19 +211,24 @@ def launch(name, cwd, where, labels, cmd):
 
 
 def start_agent(task, role, prompt, model=None):
+    live = live_terminals() or set()
+    if any(x["role"] == role and x["terminal"] in live for x in task["agents"]):
+        sys.exit(f"drovr: '{task['id']}' already has a running {role}; give the new agent another role name")
     name = f"{task['id']}-{role}"[:32]
     cmd = ["codex"] + (["-m", model] if model else []) + ([prompt] if prompt else [])
     started = time.time()
     # One space per repo, one tab per task.
     terminal = launch(name, task["worktree"], f"{Path(task['repo']).name} / {task['name']}",
                       [f"drovr.task={task['id']}", f"drovr.role={role}"], cmd)
+    taken = {x.get("log") for t in all_tasks() for x in t["agents"]}
     # The first prompt is not sent through hc, so note here who gave it.
     agent = {"role": role, "terminal": terminal, "name": name, "started": started,
              "first_from": "the orchestrator" if os.environ.get("DROVR_FROM") == "orchestrator" else "the person",
-             "log": find_session_log(task["worktree"], started, wait=30 if prompt else 0)}
-    task = load(task["id"])  # re-read: a status may have been saved while the agent started
-    task["agents"] = [a for a in task["agents"] if a["role"] != role] + [agent]
-    save(task)
+             "log": find_session_log(task["worktree"], started, taken, wait=30 if prompt else 0)}
+
+    def change(t):
+        t["agents"] = [x for x in t["agents"] if x["role"] != role] + [agent]
+    update(task["id"], change)
     return agent
 
 
@@ -233,26 +265,59 @@ def _clip(s, n):
 
 
 WRAPPERS = ("<environment_context", "<user_instructions", "<turn_aborted", "# AGENTS.md")
-HC_TAG = re.compile(r'^<hc from="([^"]+)">(.*)</hc>$', re.S)
+HC_TAG = re.compile(r"^<hc\b([^>]*)>(.*)</hc>$", re.S)  # hc wraps what one terminal sends to another
+
+
+def _epoch(ts):
+    try:
+        return datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0
+
+
+def orchestrator_sends():
+    """When the orchestrator ran `hc send`, and the command text, read from its own log.
+
+    hc does not always mark who sent a message, so this is how a message to an agent is
+    told apart from one the person typed.
+    """
+    rec = read_json(ORCH / "record.json") or {}
+    if not rec.get("log") and rec.get("started"):
+        rec["log"] = find_session_log(ORCH, rec["started"], set())
+        if rec["log"]:
+            write_json(ORCH / "record.json", rec)
+    sends = []
+    if rec.get("log") and os.path.exists(rec["log"]):
+        for line in open(rec["log"], errors="ignore"):
+            if '"response_item"' in line[:120] and "hc" in line and "send" in line and "_call" in line:
+                try:
+                    sends.append((_epoch(json.loads(line).get("timestamp", "")), line))
+                except ValueError:
+                    pass
+    return sends
 
 
 def chat_turns(task):
-    """Turns of all the task's agents, oldest first: (time, lines). A turn still under way comes last."""
+    """Turns of all the task's agents, oldest first. Each: ts, role, lines, done (False while under way)."""
     orch = (read_json(ORCH / "record.json") or {}).get("terminal")
+    sends = orchestrator_sends()
     turns = []
     for agent in task["agents"]:
         if not agent.get("log") or not os.path.exists(agent["log"]):
             continue
-        role, cur, last, first = agent["role"].upper(), [], "", True
+        role, cur, last, first = agent["role"], [], "", True
+        ROLE = role.upper()
         for line in open(agent["log"], errors="ignore"):
             try:
                 r = json.loads(line)
             except ValueError:
                 continue
             p = r.get("payload") or {}
-            if r.get("type") == "event_msg" and p.get("type") == "task_complete":
+            if r.get("type") == "event_msg" and p.get("type") in ("task_complete", "turn_aborted"):
+                if p["type"] == "turn_aborted":
+                    cur.append(f"({ROLE}'s turn was interrupted)")
                 if cur:
-                    turns.append((r.get("timestamp", ""), cur))
+                    turns.append({"ts": r.get("timestamp", last), "role": role, "lines": cur, "done": True})
                 cur = []
             elif r.get("type") == "response_item" and p.get("type") == "message":
                 s = _text(p).strip()
@@ -261,22 +326,27 @@ def chat_turns(task):
                     if not s or s.startswith(WRAPPERS):
                         continue
                     sender, first = (agent.get("first_from", "the person") if first else "the person"), False
-                    m = HC_TAG.match(s)  # hc wraps what one terminal sends to another
+                    m = HC_TAG.match(s)
                     if m:
-                        s, sender = m.group(2).strip(), "the orchestrator" if m.group(1) == orch else "the person"
-                    cur.append(f"TO {role} from {sender}: " + _clip(s, 2000))
+                        s = m.group(2).strip()
+                        src = re.search(r'from="([^" ]+)', m.group(1))  # from="<address> <name>"
+                        sender = "the orchestrator" if src and src.group(1) == orch else "the person"
+                    at = _epoch(last)
+                    if any(0 <= at - when < 90 and (agent["terminal"] in cmd or agent.get("name", "\0") in cmd) for when, cmd in sends):
+                        sender = "the orchestrator"
+                    cur.append(f"TO {ROLE} from {sender}: " + _clip(s, 2000))
                 elif p.get("role") == "assistant" and s:
                     if p.get("phase") == "final_answer":
-                        cur.append(f"{role} REPLY: " + _clip(s, 3000))
+                        cur.append(f"{ROLE} REPLY: " + _clip(s, 3000))
                     else:
-                        cur.append(f"{role} working note: " + _clip(s, 500))
+                        cur.append(f"{ROLE} working note: " + _clip(s, 500))
         if cur:
-            turns.append((last, cur + [f"({role} has not finished this turn)"]))
-    return sorted(turns)
+            turns.append({"ts": last, "role": role, "lines": cur + [f"({ROLE} has not finished this turn)"], "done": False})
+    return sorted(turns, key=lambda t: t["ts"])
 
 
 def render(turns):
-    return "\n\n".join(f"--- {ts[:16]} ---\n" + "\n".join(lines) for ts, lines in turns)
+    return "\n\n".join(f"--- {t['ts'][:16]} ---\n" + "\n".join(t["lines"]) for t in turns)
 
 
 # ---------- model calls ----------
@@ -305,61 +375,89 @@ def agent_states(task):
     return "; ".join(out)
 
 
-def next_status(task, turns, states="", force=False):
-    """Status after `turns`, given the task's previous status. None if nothing is new."""
+def next_status(task, turns, states=""):
+    """Status after `turns`, given the task's previous status. None if nothing is new.
+
+    New means a finished turn not yet covered (tracked per agent in `upto`), or a change in
+    what the agents are doing that involves one being blocked or failing: a blocked agent
+    writes nothing to its log, so its state alone must be able to change the status.
+    """
     prev = task.get("status") or {}
-    new = [t for t in turns if t[0] > prev.get("upto", "")] if prev else turns[-6:]
-    if not new and not (force and turns):
+    upto = prev.get("upto") or {}
+    done = [t for t in turns if t["done"]]
+    new = [t for t in done if t["ts"] > upto.get(t["role"], "")]
+    was = prev.get("states", "")
+    stuck = states != was and any(w in states + was for w in ("blocked", "error"))
+    if not new and not (stuck and turns):
         return None
+    shown = (new[-12:] if prev else done[-6:]) or done[-2:]
     parts = ["GUIDANCE FROM THE PERSON:\n" + guidance(task, everything=False)]
     if prev:
         parts.append("PREVIOUS STATUS (update it; drop what no longer holds): " + json.dumps(
-            {k: prev[k] for k in ("ask", "next", "summary")}))
+            {k: prev.get(k, "") for k in ("ask", "next", "summary")}))
     if states:
         parts.append("AGENTS RIGHT NOW: " + states)
-    parts.append("CHAT SINCE THEN:\n" + render(new[-12:] or turns[-2:]))
+    parts.append("CHAT SINCE THEN:\n" + render(shown + [t for t in turns if not t["done"]]))
     status = json.loads(model_call("status.md", "\n\n".join(parts), STATUS_MODEL, STATUS_SCHEMA))
-    return {**status, "updated": now(), "upto": (new or turns)[-1][0], "states": states}
+    for t in new:
+        upto[t["role"]] = max(upto.get(t["role"], ""), t["ts"])
+    return {**status, "updated": now(), "upto": upto, "states": states}
 
 
-def cmd_status(a):
-    task = load(a.task)
+def refresh(task_id, settle):
+    task = load(task_id)
     if resolve_logs(task):
-        fresh = load(a.task)
-        fresh["agents"] = task["agents"]
-        save(fresh)
+        logs = {x["terminal"]: x["log"] for x in task["agents"]}
+
+        def keep(t):
+            for x in t["agents"]:
+                x["log"] = x.get("log") or logs.get(x["terminal"])
+        update(task_id, keep)
     states = agent_states(task)
-    # A blocked agent writes nothing new to its log, so its state alone must be able to change the status.
-    force = "blocked" in states and states != (task.get("status") or {}).get("states")
+    based = (task.get("status") or {}).get("updated")
     status = None
-    for attempt in range(3 if a.settle else 1):  # codex may write the turn to its log a moment after hc reports it
-        status = next_status(task, chat_turns(task), states, force)
+    for attempt in range(3 if settle else 1):  # codex may write the turn to its log a moment after hc reports it
+        status = next_status(task, chat_turns(task), states)
         if status:
             break
         time.sleep(3)
     if not status:
+        update(task_id, lambda t: t.pop("error", None) is not None)
         return
-    task = load(a.task)  # re-read: the record may have changed while the model ran
-    unseen = task.get("unseen", 0) + 1 if status["next"] == "orchestrator" else 0
-    if unseen > MAX_UNSEEN:
-        status = {**status, "next": "you", "ask": f"Check in: {unseen - 1} steps without you"}
-        unseen = 0
-    task["unseen"] = unseen
-    task["status"] = status
-    save(task)
-    print(f"{task['id']}: {status['ask']}", flush=True)
-    if status["next"] == "orchestrator":
-        wake_orchestrator(task)
+
+    def apply(t):
+        if (t.get("status") or {}).get("updated") != based:
+            return False  # someone (a flag, another job) wrote a status while the model ran; theirs stands
+        unseen = t.get("unseen", 0) + 1 if status["next"] == "orchestrator" else 0
+        if unseen > MAX_UNSEEN:
+            status.update(next="you", ask=f"Check in: {unseen - 1} steps without you")
+            unseen = 0
+        t["unseen"], t["status"] = unseen, status
+        t.pop("error", None)
+    if update(task_id, apply):
+        print(f"{task_id}: {status['ask']}", flush=True)
+        if status["next"] == "orchestrator":
+            wake_orchestrator(task_id)
+
+
+def cmd_status(a):
+    try:
+        refresh(a.task, a.settle)
+    except Exception as e:  # leave a mark on the task instead of a status that is silently out of date
+        msg = f"{type(e).__name__}: {e}"[:300]
+        update(a.task, lambda t: t.update(error=msg))
+        sys.exit(f"drovr: status for '{a.task}' failed: {msg}")
 
 
 def cmd_flag(a):
     """Put a task in front of the person, with what is needed from them."""
-    task = load(a.task)
-    prev = task.get("status") or {}
-    task["status"] = {"summary": "", "upto": "", **prev, "ask": a.ask, "next": "you", "updated": now(), "handed": False}
-    task["unseen"] = 0
-    save(task)
-    print(f"{task['id']}: flagged for the person")
+    def change(t):
+        prev = t.get("status") or {}
+        t["status"] = {"summary": "", "upto": {}, **prev, "ask": a.ask, "next": "you", "updated": now(), "handed": False}
+        t["unseen"] = 0
+    if not update(a.task, change):
+        sys.exit(f"drovr: no task '{a.task}'")
+    print(f"{a.task}: flagged for the person")
 
 
 def cmd_catchup(a):
@@ -368,11 +466,9 @@ def cmd_catchup(a):
 
 
 def cmd_guide(a):
-    task = load(a.task)
     if a.text is not None:
-        task["guidance"] = a.text
-        save(task)
-    print(guidance(task))
+        update(a.task, lambda t: t.update(guidance=a.text))
+    print(guidance(load(a.task)))
 
 
 # ---------- orchestrator ----------
@@ -384,19 +480,31 @@ def orchestrator():
     return rec if rec and live and rec.get("terminal") in live else None
 
 
-def wake_orchestrator(task):
+def wake_orchestrator(task_id):
     """Hand one step to the orchestrator: what is needed, why, and who is involved.
 
-    Marks the status as handed only once the message is delivered; the watcher retries the rest.
+    The step is claimed before sending so two processes cannot both send it, and marked
+    handed only once delivered. The watcher retries what was not.
     """
     rec = orchestrator()
     if not rec:
-        return False
-    s = task["status"]
-    agents = ", ".join(f"{x['role']} {x['terminal']}" for x in task["agents"]) or "none"
-    msg = f"drovr: {task['name']} [{task['id']}]: {s['ask']}\n{s['summary']}\nAgents: {agents}"
-    if task.get("guidance"):
-        msg += f"\nFor this task only: {task['guidance']}"
+        return
+    claimed = {}
+
+    def claim(t):
+        s = t.get("status") or {}
+        sending = s.get("handed") == "sending" and time.time() - s.get("handing", 0) < 300
+        if s.get("next") != "orchestrator" or s.get("handed") is True or sending:
+            return False
+        s["handed"], s["handing"] = "sending", time.time()
+        claimed.update(t)
+    if not update(task_id, claim):
+        return
+    s = claimed["status"]
+    agents = ", ".join(f"{x['role']} {x['terminal']}" for x in claimed["agents"]) or "none"
+    msg = f"drovr: {claimed['name']} [{task_id}]: {s['ask']}\n{s['summary']}\nAgents: {agents}"
+    if claimed.get("guidance"):
+        msg += f"\nFor this task only: {claimed['guidance']}"
     current = guidance({})
     if rec.get("guidance") != current:  # the person edited their guidance since the last wake
         msg += "\n\nThe person's guidance changed. It now reads:\n" + current
@@ -404,23 +512,22 @@ def wake_orchestrator(task):
         sent = sh("hc", "send", rec["terminal"], msg, check=False, timeout=120).returncode == 0
     except subprocess.TimeoutExpired:
         sent = False
-    if not sent:
-        return False
-    if rec.get("guidance") != current:
+    if sent and rec.get("guidance") != current:
         write_json(ORCH / "record.json", {**rec, "guidance": current})
-    fresh = load(task["id"])
-    if (fresh.get("status") or {}).get("updated") == s["updated"]:
-        fresh["status"]["handed"] = True
-        save(fresh)
-    return True
+
+    def done(t):
+        if (t.get("status") or {}).get("updated") != s["updated"]:
+            return False
+        t["status"]["handed"] = sent
+    update(task_id, done)
 
 
 def retry_wakes():
     """Steps for the orchestrator that never reached it (it was down, busy or not started)."""
     for task in all_tasks():
         s = task.get("status") or {}
-        if s.get("next") == "orchestrator" and not s.get("handed"):
-            wake_orchestrator(task)
+        if s.get("next") == "orchestrator" and s.get("handed") is not True:
+            wake_orchestrator(task["id"])
 
 
 def cmd_orchestrator(a):
@@ -433,9 +540,10 @@ def cmd_orchestrator(a):
     # It must find this drovr and the same state folders from inside its terminal.
     env = [f"PATH={Path(__file__).resolve().parent}:{os.environ['PATH']}", "DROVR_FROM=orchestrator"]
     env += [f"{k}={v}" for k, v in os.environ.items() if k.startswith("DROVR_") and k != "DROVR_FROM"]
+    started = time.time()
     terminal = launch("drovr-orchestrator", ORCH, "drovr / orchestrator", ["drovr.role=orchestrator"],
                       ["env", *env, "codex"] + (["-m", a.model] if a.model else []))
-    write_json(ORCH / "record.json", {"terminal": terminal, "guidance": current})
+    write_json(ORCH / "record.json", {"terminal": terminal, "guidance": current, "started": started})
     print(f"orchestrator started ({terminal})")
 
 
@@ -459,9 +567,11 @@ def cmd_ls(a):
         print(f"{repo}" + (f"  ({need} need you)" if need else ""))
         for t in ts:
             s = t.get("status") or {}
-            # ● needs you; ○ is a step for the orchestrator that has not reached one
-            mark = "●" if s.get("next") == "you" else "○" if s.get("next") == "orchestrator" and not s.get("handed") else " "
-            print(f"  {mark} {t['name']} — {s.get('ask', 'no status yet')}")
+            # ● needs you; ○ a step for the orchestrator that has not reached one; ! status could not be refreshed
+            mark = ("!" if t.get("error") else "●" if s.get("next") == "you"
+                    else "○" if s.get("next") == "orchestrator" and s.get("handed") is not True else " ")
+            note = " (worktree gone)" if t.get("worktree_gone") else ""
+            print(f"  {mark} {t['name']} — {s.get('ask', 'no status yet')}{note}")
 
 
 def cmd_show(a):
@@ -470,7 +580,9 @@ def cmd_show(a):
     print(f"{t['name']} — {s.get('ask', 'no status yet')}")
     if s:
         print(f"next: {s['next']}   updated: {s['updated']}\n\n{s['summary']}")
-    print("\nagents: " + ", ".join(f"{x['role']} ({x['terminal']})" for x in t["agents"]))
+    if t.get("error"):
+        print(f"\nstatus could not be refreshed: {t['error']}")
+    print("\nagents: " + (", ".join(f"{x['role']} ({x['terminal']})" for x in t["agents"]) or "none"))
 
 
 # ---------- watching and cleanup ----------
@@ -480,19 +592,26 @@ def terminal_index():
 
 
 def sweep(quiet=False):
-    """Drop agents whose terminals are gone; flag tasks whose worktree is gone. No model."""
+    """Drop agents whose terminals are gone; flag tasks that lost an agent or their worktree. No model."""
     live = live_terminals()
     if live is None:  # hc is down or restarting: we know nothing, so change nothing
         return
     for task in all_tasks():
-        before = len(task["agents"])
-        task["agents"] = [x for x in task["agents"] if x["terminal"] in live]
+        lost = [x["role"] for x in task["agents"] if x["terminal"] not in live]
         gone = not os.path.isdir(task["worktree"])
-        if before != len(task["agents"]) or gone != task.get("worktree_gone", False):
-            task["worktree_gone"] = gone
-            save(task)
-            if not quiet:
-                print(f"{task['id']}: {before - len(task['agents'])} agent(s) gone" + (", worktree gone" if gone else ""))
+        if not lost and gone == task.get("worktree_gone", False):
+            continue
+
+        def change(t):
+            t["agents"] = [x for x in t["agents"] if x["terminal"] in live]
+            t["worktree_gone"] = gone
+            if lost:  # an agent that ends cannot say so; tell the person
+                prev = t.get("status") or {}
+                t["status"] = {"summary": "", "upto": {}, **prev, "next": "you", "updated": now(), "handed": False,
+                               "ask": f"The {' and '.join(lost)} ended; decide what next"}
+        update(task["id"], change)
+        if not quiet:
+            print(f"{task['id']}: " + ", ".join(filter(None, [f"{' and '.join(lost)} ended" if lost else "", "worktree gone" if gone else ""])))
 
 
 def cmd_sweep(a):
@@ -500,39 +619,40 @@ def cmd_sweep(a):
 
 
 def cmd_watch(a):
-    """Follow hc; when an agent of a known task finishes a turn or gets blocked, refresh that task's status."""
+    """Follow hc; whenever an agent of a known task changes state, see whether that task's status needs a refresh."""
     me = str(Path(__file__).resolve())
-    running, again, last_sweep = {}, set(), 0
+    running, again, last_sweep = {}, set(), time.time()
 
     def start(task_id):
-        running[task_id] = subprocess.Popen([sys.executable, me, "status", "--settle", task_id])
+        if task_id in running and running[task_id].poll() is None:
+            again.add(task_id)  # one job per task at a time; run once more when it ends
+        else:
+            running[task_id] = subprocess.Popen([sys.executable, me, "status", "--settle", task_id])
 
     while True:
         proc = subprocess.Popen(["hc", "events", "--json"], stdout=subprocess.PIPE, text=True)
+        for task in all_tasks():  # catch up on anything that ended while nobody was listening
+            start(task["id"])
         for line in proc.stdout:  # hc sends a heartbeat every few seconds, so this loop keeps turning
             for task_id in [t for t in again if running[t].poll() is not None]:
                 again.discard(task_id)
                 start(task_id)
             if time.time() - last_sweep > 300:
+                last_sweep = time.time()
                 sweep(quiet=True)
                 retry_wakes()
-                last_sweep = time.time()
+                for task in all_tasks():
+                    if task.get("error"):  # a status job failed (model or network); try again
+                        start(task["id"])
             try:
                 ev = json.loads(line).get("params") or {}
             except ValueError:
                 continue
-            kind, data = ev.get("type"), ev.get("data") or {}
-            turn_end = kind == "turn" and data.get("state") in ("done", "blocked", "idle")
-            blocked = kind == "status" and (data.get("status") or {}).get("state") == "blocked"
-            if not (turn_end or blocked):
-                continue
-            task_id = terminal_index().get(ev.get("terminal"))
-            if not task_id:
-                continue
-            if task_id in running and running[task_id].poll() is None:
-                again.add(task_id)  # one job per task at a time; run once more when it ends
-            else:
-                start(task_id)
+            # A job that finds nothing new costs no model call, so it is fine to look on every state change.
+            if ev.get("type") in ("turn", "status"):
+                task_id = terminal_index().get(ev.get("terminal"))
+                if task_id:
+                    start(task_id)
         print("drovr: lost the hc event stream; reconnecting in 5s", file=sys.stderr, flush=True)
         time.sleep(5)
 
@@ -560,10 +680,12 @@ def cmd_close(a):
         sh("hc", "kill", agent["terminal"], check=False)
         sh("hc", "rm", agent["terminal"], check=False)
     if os.path.isdir(wt):
-        removed = sh("git", "worktree", "remove", "--force", wt, cwd=task["repo"], check=False)
+        # Without --force git itself refuses if an agent wrote something after the check above.
+        removed = sh("git", "worktree", "remove", *(["--force"] if a.force else []), wt, cwd=task["repo"], check=False)
         if removed.returncode:
-            sys.exit(f"drovr: agents ended, but the worktree could not be removed ({removed.stderr.strip()}); record kept.")
-    (TASKS / f"{task['id']}.json").unlink()
+            sys.exit(f"drovr: agents ended, but the worktree was not removed ({removed.stderr.strip()}); record kept.")
+    with locked():
+        (TASKS / f"{task['id']}.json").unlink(missing_ok=True)
     print(f"closed {task['id']}")
 
 
