@@ -594,8 +594,8 @@ def retry_wakes():
         me = live.get(rec["terminal"], {})
         finished = s.get("handed_to") == rec["terminal"] and me.get("state") in ("idle", "done") \
             and me.get("turn", 0) > before.get(rec["terminal"], 1 << 30)
-        # Reached: one of its agents is working, has started a turn since, or is new.
-        moved = any(live[x["terminal"]]["state"] == "working" or live[x["terminal"]]["turn"] > before.get(x["terminal"], -1)
+        # Reached: one of its agents is working (or stopped on a prompt), has finished a turn since, or is new.
+        moved = any(live[x["terminal"]]["state"] in ("working", "blocked") or live[x["terminal"]]["turn"] > before.get(x["terminal"], -1)
                     for x in task["agents"] if not x.get("ended") and x["terminal"] in live)
         return finished, moved
 
