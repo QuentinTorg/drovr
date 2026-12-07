@@ -4,7 +4,7 @@
 One file per task in the state folder. Everything else (viewer, orchestrator)
 only reads those files. No dependencies beyond Python and the hc and codex CLIs.
 """
-import argparse, contextlib, fcntl, glob, json, os, re, subprocess, sys, tempfile, time
+import argparse, contextlib, fcntl, glob, json, os, re, shlex, subprocess, sys, tempfile, time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -506,6 +506,12 @@ def orchestrator():
     return rec if rec and live and rec.get("terminal") in live else None
 
 
+def orchestrator_busy(rec):
+    """True while the orchestrator is on a step, or was sent one a moment ago and has not shown it yet."""
+    time.sleep(max(0, min(5, rec.get("woken", 0) + 5 - time.time())))
+    return ((hc_json("get", rec["terminal"]) or {}).get("status") or {}).get("state") == "working"
+
+
 def wake_orchestrator(task_id):
     """Hand one step to the orchestrator: what is needed, why, and who is involved.
 
@@ -513,11 +519,14 @@ def wake_orchestrator(task_id):
     handed only once delivered. The watcher retries what was not.
     """
     rec = orchestrator()
-    if not rec:
-        return
+    if not rec or orchestrator_busy(rec):
+        return  # a message sent mid-step would replace the step; the watcher sends this one when it is free
     claimed = {}
 
     def claim(t):
+        if any((x.get("status") or {}).get("handed") == "sending" and time.time() - x["status"].get("handing", 0) < 300
+               for x in all_tasks() if x["id"] != task_id):
+            return False  # another step is on its way to the orchestrator right now
         s = t.get("status") or {}
         sending = s.get("handed") == "sending" and time.time() - s.get("handing", 0) < 300
         if s.get("next") != "orchestrator" or s.get("handed") is True or sending:
@@ -531,15 +540,15 @@ def wake_orchestrator(task_id):
     msg = f"drovr: {claimed['name']} [{task_id}]: {s['ask']}\n{s['summary']}\nAgents: {agents}"
     if claimed.get("guidance"):
         msg += f"\nFor this task only: {claimed['guidance']}"
-    current = guidance({})
-    if rec.get("guidance") != current:  # the person edited their guidance since the last wake
-        msg += "\n\nThe person's guidance changed. It now reads:\n" + current
+    # The guidance goes with every step, so it is always the current one and never a matter of memory.
+    msg += "\n\nThe person's guidance:\n" + guidance({})
     try:
         sent = sh("hc", "send", rec["terminal"], msg, check=False, timeout=120).returncode == 0
     except subprocess.TimeoutExpired:
         sent = False
-    if sent and rec.get("guidance") != current:
-        write_json(ORCH / "record.json", {**rec, "guidance": current})
+    if sent:
+        with locked():
+            write_json(ORCH / "record.json", {**(read_json(ORCH / "record.json") or rec), "woken": time.time()})
 
     def done(t):
         if (t.get("status") or {}).get("updated") != s["updated"]:
@@ -549,27 +558,51 @@ def wake_orchestrator(task_id):
 
 
 def retry_wakes():
-    """Steps for the orchestrator that never reached it (it was down, busy or not started)."""
+    """Send steps that never reached the orchestrator, and flag steps it was given but did not take."""
+    rec = orchestrator()
+    if not rec or orchestrator_busy(rec):
+        return
+    sends = orchestrator_sends()
+    readable = bool((read_json(ORCH / "record.json") or {}).get("log"))  # without its log we cannot tell what it did
     for task in all_tasks():
         s = task.get("status") or {}
-        if s.get("next") == "orchestrator" and s.get("handed") is not True:
+        if s.get("next") != "orchestrator":
+            continue
+        if s.get("handed") is not True:
             wake_orchestrator(task["id"])
+            continue
+        since = s.get("handing", 0)
+        mine = {x["terminal"] for x in task["agents"]} | {x["name"] for x in task["agents"]}
+        acted = (any(x.get("started", 0) > since for x in task["agents"])
+                 or any(ts > since and targets & mine for ts, targets in sends))
+        if readable and not acted:  # it finished its turn without sending anything to this task or flagging it
+
+            def flag(t):
+                if (t.get("status") or {}).get("updated") != s["updated"]:
+                    return False
+                t["status"].update(next="you", flagged=True, handed=False, updated=now(),
+                                   ask=_clip("Orchestrator did not act: " + s["ask"], 80))
+            update(task["id"], flag)
 
 
 def cmd_orchestrator(a):
     if orchestrator():
         sys.exit("drovr: an orchestrator is already running")
     ORCH.mkdir(parents=True, exist_ok=True)
-    current = guidance({})
-    # Its standing instructions: ours, then the person's. Codex reads AGENTS.md from where it starts.
-    (ORCH / "AGENTS.md").write_text((PROMPTS / "orchestrator.md").read_text().strip() + "\n\n# The person's guidance\n\n" + current + "\n")
-    # It must find this drovr and the same state folders from inside its terminal.
-    env = [f"PATH={Path(__file__).resolve().parent}:{os.environ['PATH']}", "DROVR_FROM=orchestrator"]
-    env += [f"{k}={v}" for k, v in os.environ.items() if k.startswith("DROVR_") and k != "DROVR_FROM"]
+    # Codex gives its shell a fresh environment, so the orchestrator gets its own way to call this
+    # drovr: same state folders, and marked as the orchestrator so what it starts is recorded as its.
+    env = {k: v for k, v in os.environ.items() if k.startswith("DROVR_")} | {"DROVR_FROM": "orchestrator"}
+    mine = ORCH / "drovr"
+    mine.write_text("#!/bin/sh\nexec env " + " ".join(f"{k}={shlex.quote(v)}" for k, v in env.items())
+                    + f" {shlex.quote(str(Path(__file__).resolve()))} \"$@\"\n")
+    mine.chmod(0o755)
+    # Its standing rules. Codex reads AGENTS.md from where it starts and puts it back after every compaction.
+    (ORCH / "AGENTS.md").write_text((PROMPTS / "orchestrator.md").read_text().strip()
+                                  + f"\n- Always run drovr as `{mine}`. drovr and hc cannot work inside your sandbox; request to run them outside it.\n")
     started = time.time()
     terminal = launch("drovr-orchestrator", ORCH, "drovr / orchestrator", ["drovr.role=orchestrator"],
-                      ["env", *env, "codex"] + (["-m", a.model] if a.model else []))
-    write_json(ORCH / "record.json", {"terminal": terminal, "guidance": current, "started": started})
+                      ["codex"] + (["-m", a.model] if a.model else []))
+    write_json(ORCH / "record.json", {"terminal": terminal, "started": started})
     print(f"orchestrator started ({terminal})")
 
 
@@ -646,7 +679,11 @@ def sweep(quiet=False):
 
 
 def cmd_sweep(a):
-    sweep()
+    sweep(a.quiet)
+    retry_wakes()
+
+
+HOUSEKEEPING = "/sweep"  # not a possible task id
 
 
 def cmd_watch(a):
@@ -658,20 +695,21 @@ def cmd_watch(a):
         if task_id in running and running[task_id].poll() is None:
             again.add(task_id)  # one job per task at a time; run once more when it ends
         else:
-            running[task_id] = subprocess.Popen([sys.executable, me, "status", "--settle", task_id])
+            args = ["sweep", "--quiet"] if task_id == HOUSEKEEPING else ["status", "--settle", task_id]
+            running[task_id] = subprocess.Popen([sys.executable, me, *args])
 
     while True:
         proc = subprocess.Popen(["hc", "events", "--json"], stdout=subprocess.PIPE, text=True)
         for task in all_tasks():  # catch up on anything that ended while nobody was listening
             start(task["id"])
+        start(HOUSEKEEPING)
         for line in proc.stdout:  # hc sends a heartbeat every few seconds, so this loop keeps turning
             for task_id in [t for t in again if running[t].poll() is not None]:
                 again.discard(task_id)
                 start(task_id)
             if time.time() - last_sweep > 300:
                 last_sweep = time.time()
-                sweep(quiet=True)
-                retry_wakes()
+                start(HOUSEKEEPING)
                 for task in all_tasks():
                     if task.get("error"):  # a status job failed (model or network); try again
                         start(task["id"])
@@ -684,6 +722,8 @@ def cmd_watch(a):
                 task_id = terminal_index().get(ev.get("terminal"))
                 if task_id:
                     start(task_id)
+                elif ev["type"] == "turn" and ev.get("terminal") == (read_json(ORCH / "record.json") or {}).get("terminal"):
+                    start(HOUSEKEEPING)  # the orchestrator finished a step: send the next, check the last was taken
         print("drovr: lost the hc event stream; reconnecting in 5s", file=sys.stderr, flush=True)
         time.sleep(5)
 
@@ -752,6 +792,7 @@ def main():
     s = sub.add_parser("catchup", help="longer reminder of a task, from its whole chat"); s.add_argument("task"); s.set_defaults(fn=cmd_catchup)
     s = sub.add_parser("watch", help="refresh status whenever an agent's turn ends"); s.set_defaults(fn=cmd_watch)
     s = sub.add_parser("sweep", help="drop records of agents and worktrees that are gone"); s.set_defaults(fn=cmd_sweep)
+    s.add_argument("--quiet", action="store_true")
     s = sub.add_parser("close", help="end a task: agents, worktree, record"); s.add_argument("task"); s.add_argument("--force", action="store_true"); s.set_defaults(fn=cmd_close)
 
     a = p.parse_args()
