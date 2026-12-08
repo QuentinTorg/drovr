@@ -888,7 +888,9 @@ def task_branches(task):
         for sub in [""] + subs:
             here = os.path.join(wt, sub)
             log = sh("git", "reflog", "--format=%gs", "HEAD", cwd=here, check=False).stdout
-            names = {n for pair in re.findall(r"^checkout: moving from (\S+) to (\S+)$", log, re.M) for n in pair}
+            moves = re.findall(r"^checkout: moving from (\S+) to (\S+)$", log, re.M)
+            # In a submodule only branches moved to count: the branch it was cloned on is left as it detaches to its pin.
+            names = {n for pair in moves for n in (pair if not sub else pair[1:])}
             names.add(sh("git", "rev-parse", "--abbrev-ref", "HEAD", cwd=here, check=False).stdout.strip())
             found.update(f"{sub}:{n}" if sub else n for n in names - {"", "HEAD"} if not re.fullmatch(r"[0-9a-f]{7,40}", n))
     return sorted(found)
