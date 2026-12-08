@@ -36,7 +36,7 @@ export default class Tasks extends View {
     cx.spawn(async (cx) => {
       const ms = machines().map((m) => m.name);
       const heard = {};
-      let problem = null;
+      const failed = [];
       await Promise.all((ms.length ? ms : [null]).map(async (on) => {
         const key = on ?? "";
         try {
@@ -46,7 +46,7 @@ export default class Tasks extends View {
         } catch (e) {
           // A machine that did not answer keeps what it last said; one without drovr is not a problem.
           if (this.byMachine[key]) heard[key] = this.byMachine[key];
-          if (on === null) problem = String(e?.message ?? e);
+          failed.push(String(e?.message ?? e));
         }
         if (!this.settings) return;
         try { // only while the settings are unfolded
@@ -56,7 +56,8 @@ export default class Tasks extends View {
       }));
       this.byMachine = heard;
       this.tasks = Object.values(heard).flat();
-      this.problem = problem;
+      // A computer that is only a window onto others needs no drovr of its own: complain only if no machine answered.
+      this.problem = Object.keys(heard).length === 0 && failed.length ? failed[0] : null;
       this.busy = false;
       cx.notify();
       this.name(this.tasks);
