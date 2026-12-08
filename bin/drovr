@@ -1335,7 +1335,14 @@ def main():
     s.add_argument("--all", action="store_true", help="every ended agent of every task that is not parked, for example after a reboot"); s.set_defaults(fn=cmd_resume)
     s = sub.add_parser("close", help="end a task: agents, worktree, record"); s.add_argument("task"); s.add_argument("--force", action="store_true"); s.set_defaults(fn=cmd_close)
 
-    a = p.parse_args()
+    # Free text after options ("new x --repo r \"do this\"") is left over by argparse; it belongs to the
+    # command's text argument, so an agent's natural ordering works.
+    a, extra = p.parse_known_args()
+    field = next((f for f in ("prompt", "text") if hasattr(a, f)), None)
+    if extra and field and getattr(a, field) is None and not any(x.startswith("-") for x in extra):
+        setattr(a, field, " ".join(extra))
+    elif extra:
+        p.error(f"unrecognized arguments: {' '.join(extra)}")
     if isinstance(getattr(a, "task", None), str):
         a.task = resolve(a.task)
     a.fn(a)
