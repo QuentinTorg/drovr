@@ -514,6 +514,7 @@ def refresh(task_id, settle, tries=2, force=False):
             status.update(next="you", flagged=True, ask=f"Check in: {unseen - 1} steps without you")
             unseen = 0
         t["unseen"], t["status"] = unseen, status
+        t["prs"] = judge(t.get("prs") or [], {r["pr"]: r["verdict"] for r in status.get("reviews") or []})
         t.pop("error", None)
     if update(task_id, apply):
         print(f"{task_id}: {status['ask']}", flush=True)
@@ -553,8 +554,11 @@ def cmd_allow(a):
         t["allow"] = sorted((set(t.get("allow") or []) | set(a.what)) - (set(a.what) if a.off else set()))
     task = update(a.task, change) or load(a.task)
     print(f"{a.task}: " + (", ".join(task["allow"]) + " allowed" if task["allow"] else "nothing runs without you"))
-    if task.get("status") and not task["status"].get("flagged"):
-        with contextlib.suppress(Exception):  # what happens next may have changed: look again now
+    if not a.off and (task.get("status") or {}).get("next") == "you":
+        # The person has spoken, and what happens next may have changed: let go of any flag and look again now.
+        # Only for a task waiting on them, so a step already with the orchestrator is not sent twice.
+        update(a.task, lambda t: t["status"].update(flagged=False))
+        with contextlib.suppress(Exception):
             refresh(a.task, False, force=True)
 
 
@@ -677,9 +681,16 @@ def retry_wakes():
             time.sleep(5)  # an agent just messaged may take a moment to show as working
             finished, moved = look(task, s)
             if finished and not moved:
+                was = {p["number"]: p["state"] for p in task.get("prs") or []}
+                refresh_prs(task)  # a merge reaches no agent; it shows in the pull requests instead
+                task = load(task["id"])
+                merged = [f"#{p['number']}" for p in task.get("prs") or [] if p["state"] == "merged" != was.get(p["number"])]
+                if (task.get("status") or {}).get("updated") != s["updated"]:
+                    continue  # the lookup already said what is next (everything has landed)
                 # Not held like a flag: if the agent did get the step, its next turn end corrects this.
                 change(task, s, next="you", handed=False, updated=now(),
-                       ask=_clip("Orchestrator's step reached no agent: " + s["ask"], 90))
+                       ask=_clip(f"Merged {' '.join(merged)}; decide what next" if merged
+                                 else "Orchestrator's step reached no agent: " + s["ask"], 90))
 
 
 def cmd_orchestrator(a):
@@ -695,7 +706,7 @@ def cmd_orchestrator(a):
     mine.chmod(0o755)
     # Its standing rules. Codex reads AGENTS.md from where it starts and puts it back after every compaction.
     (ORCH / "AGENTS.md").write_text((PROMPTS / "orchestrator.md").read_text().strip()
-                                  + f"\n- Always run drovr as `{shlex.quote(str(mine))}` and hc as plain `hc`. drovr and hc cannot work inside your sandbox; request to run them outside it.\n")
+                                  + f"\n- Always run drovr as `{shlex.quote(str(mine))}` and hc as plain `hc`. drovr, hc and gh cannot work inside your sandbox; request to run them outside it.\n")
     started = time.time()
     # Space and tab ids no repo or task can get.
     terminal = launch("drovr-orchestrator", ORCH, "drovr", "drovr", ["drovr.role=orchestrator"],
@@ -789,6 +800,24 @@ def repo_prs(repo, cache={}):
     return cache[repo]
 
 
+def judge(prs, verdicts):
+    """Give each pull request the reviewer's verdict and what it waits for, and put them in landing order."""
+    live = {p["head"]: p for p in prs if p["state"] in ("open", "draft")}
+
+    def depth(p, seen=()):  # how many of the task's open pull requests it is stacked on
+        below = live.get(p["base"])
+        return 0 if below is None or below["number"] in seen else 1 + depth(below, (*seen, p["number"]))
+    for p in prs:
+        below = live.get(p["base"])
+        p["review"] = verdicts.get(p["number"], "")  # what the task's reviewer agent last said, per the status job
+        # What stands between it and a merge right now; empty when nothing does.
+        p["wait"] = ("" if p["state"] not in ("open", "draft") else f"after #{below['number']}" if below
+                     else "conflicts" if p["conflicts"] else "checks failing" if p["checks"] == "fail"
+                     else "changes requested" if p["review"] == "changes" else "checks running" if p["checks"] == "running"
+                     else "not reviewed" if not p["review"] else "draft" if p["state"] == "draft" else "")
+    return sorted(prs, key=lambda p: (p["state"] not in ("open", "draft"), depth(p) if p["head"] in live else 0, p["number"]))
+
+
 def refresh_prs(task):
     """Find the task's pull requests by its branches and note what each waits for. No model."""
     listed = repo_prs(task["repo"]) if os.path.isdir(task["repo"]) else None
@@ -808,20 +837,8 @@ def refresh_prs(task):
             "state": "draft" if p["state"] == "OPEN" and p.get("isDraft") else p["state"].lower(),
             "checks": "fail" if checks & BAD else "running" if checks & RUNNING else "pass" if checks else "",
             "conflicts": p.get("mergeable") == "CONFLICTING"}
-    live = {p["head"]: p for p in prs.values() if p["state"] in ("open", "draft")}
-
-    def depth(p, seen=()):  # how many of the task's open pull requests it is stacked on
-        below = live.get(p["base"])
-        return 0 if below is None or below["number"] in seen else 1 + depth(below, (*seen, p["number"]))
-    for p in prs.values():
-        below = live.get(p["base"])
-        p["review"] = verdicts.get(p["number"], "")  # what the task's reviewer agent last said, per the status job
-        # What stands between it and a merge right now; empty when nothing does.
-        p["wait"] = ("" if p["state"] not in ("open", "draft") else f"after #{below['number']}" if below
-                     else "conflicts" if p["conflicts"] else "checks failing" if p["checks"] == "fail"
-                     else "changes requested" if p["review"] == "changes" else "checks running" if p["checks"] == "running"
-                     else "not reviewed" if not p["review"] else "draft" if p["state"] == "draft" else "")
-    new = sorted(prs.values(), key=lambda p: (p["state"] not in ("open", "draft"), depth(p) if p["head"] in live else 0, p["number"]))
+    new = judge(list(prs.values()), verdicts)
+    live = [p for p in new if p["state"] in ("open", "draft")]
     if new == (task.get("prs") or []) and names == (task.get("branches") or []):
         return
 
@@ -951,6 +968,7 @@ def cmd_watch(a):
                     if ev["type"] == "turn":
                         start(PRS)  # the agent may just have opened or pushed to one
                 elif ev["type"] == "turn" and ev.get("terminal") and ev["terminal"] == (read_json(ORCH / "record.json") or {}).get("terminal"):
+                    start(PRS)  # it may have merged
                     start(HOUSEKEEPING)  # the orchestrator finished a step: send the next, check the last was taken
         print("drovr: lost the hc event stream; reconnecting in 5s", file=sys.stderr, flush=True)
         time.sleep(5)
