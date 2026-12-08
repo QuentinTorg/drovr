@@ -142,6 +142,7 @@ export default class Tasks extends View {
   show(t) {
     const pre = t.on ? `${t.on}/` : "";
     this.open = this.open === t.key ? null : t.key;
+    this.confirming = this.forceFor = this.refusal = null; // a close question belongs to the moment it was asked
     const space = spaces().find((s) => s.id === pre + t.space);
     if (!space?.tabs.some((x) => x.id === pre + t.tab)) return; // its agents have ended: nothing to go to
     try {
@@ -161,7 +162,7 @@ export default class Tasks extends View {
         if (r.code !== 0) this.said = (r.stderr.trim() || `${verb} failed`).replace(/^drovr: /, "").replace(/ Use --force to discard\.$/, "");
         if (verb === "close") {
           // Refused because something would be lost: ask again, now offering to discard it.
-          if (r.code !== 0 && /--force/.test(r.stderr)) this.forceFor = t.key;
+          if (r.code !== 0 && /Use --force to discard\.$/.test(r.stderr.trim())) { this.forceFor = t.key; this.refusal = this.said; }
           else { this.confirming = this.forceFor = null; if (r.code === 0) this.open = null; }
         }
       } catch (e) {
@@ -267,7 +268,7 @@ export default class Tasks extends View {
               .child(`${a.role} ↗`)))))
         .when(open && this.confirming === t.key, (el) => el.child(v_flex().ml(16).mt(4).p(6).gap(4).rounded(6).bg(c.hover)
           .child(div().text_size(11).text_color(c.foreground)
-            .child(this.forceFor === t.key ? `${this.said ?? "It has work that closing would lose."} Close anyway and discard it?`
+            .child(this.forceFor === t.key ? `${this.refusal ?? "It has work that closing would lose."} Close anyway and discard it?`
               : "Close this task? Its agents end and its worktree is removed. Nothing unpushed is thrown away."))
           .child(h_flex().gap(4).flex_wrap()
             .child(word(`close-yes-${t.key}`, this.forceFor === t.key ? "discard and close" : "close", (cx) =>
@@ -320,7 +321,12 @@ export default class Tasks extends View {
         .child(`Nothing is watching${all.some((t) => t.on) ? ` on ${[...new Set(all.filter((t) => t.watched === false).map((t) => t.on ?? "this computer"))].join(", ")}` : ""}, so this list is not kept up to date.`))
         .child(h_flex().px(6).pb(4).gap(4).children([...new Set(all.filter((t) => t.watched === false).map((t) => t.on ?? null))].map((on) =>
           word(`start-${on ?? "here"}`, `start it${on ? ` on ${on}` : ""}`, (cx) => {
-            exec("drovr", ["orchestrator"], { on, timeout: 120000 }).then(() => this.refresh(cx)).catch((e) => { this.said = String(e?.message ?? e); cx.notify(); });
+            if (this.starting) return;
+            this.starting = true;
+            exec("drovr", ["orchestrator"], { on, timeout: 120000 })
+              .then((r) => { this.said = r.code === 0 ? null : r.stderr.trim() || "could not start it"; })
+              .catch((e) => { this.said = String(e?.message ?? e); })
+              .finally(() => { this.starting = false; this.refresh(cx); cx.notify(); });
           })))))
       .when(!!this.problem, (el) => el.child(div().px(10).py(4).text_size(12).text_color(c.blocked).child(this.problem)))
       .when(!this.problem && all.length === 0, (el) => el.child(div().px(10).py(4).text_size(12).text_color(c.dim)
