@@ -158,7 +158,12 @@ export default class Tasks extends View {
     cx.spawn(async (cx) => {
       try {
         const r = await exec("drovr", [verb, t.id, ...more], { on: t.on, timeout: 60000 });
-        if (r.code !== 0) this.said = r.stderr.trim() || `drovr ${verb} failed`;
+        if (r.code !== 0) this.said = (r.stderr.trim() || `${verb} failed`).replace(/^drovr: /, "").replace(/ Use --force to discard\.$/, "");
+        if (verb === "close") {
+          // Refused because something would be lost: ask again, now offering to discard it.
+          if (r.code !== 0 && /--force/.test(r.stderr)) this.forceFor = t.key;
+          else { this.confirming = this.forceFor = null; if (r.code === 0) this.open = null; }
+        }
       } catch (e) {
         this.said = String(e?.message ?? e);
       }
@@ -260,7 +265,15 @@ export default class Tasks extends View {
               .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
               .on_click((_e, cx) => { this.linked = Date.now(); cx.stop_propagation(); goTo(t.on, t.space, t.tab, a.terminal); })
               .child(`${a.role} ↗`)))))
-        .when(open, (el) => el.child(h_flex().pl(11).pt(2).gap(4)
+        .when(open && this.confirming === t.key, (el) => el.child(v_flex().ml(16).mt(4).p(6).gap(4).rounded(6).bg(c.hover)
+          .child(div().text_size(11).text_color(c.foreground)
+            .child(this.forceFor === t.key ? `${this.said ?? "It has work that closing would lose."} Close anyway and discard it?`
+              : "Close this task? Its agents end and its worktree is removed. Nothing unpushed is thrown away."))
+          .child(h_flex().gap(4).flex_wrap()
+            .child(word(`close-yes-${t.key}`, this.forceFor === t.key ? "discard and close" : "close", (cx) =>
+              this.act(t, "close", cx, ...(this.forceFor === t.key ? ["--force"] : []))))
+            .child(word(`close-no-${t.key}`, "cancel", (cx) => { this.confirming = this.forceFor = null; this.said = null; cx.notify(); })))))
+        .when(open, (el) => el.child(h_flex().pl(11).pt(2).gap(4).flex_wrap()
           .when(!!s.flagged && / steps without you; continue\?/.test(s.ask ?? ""), (x) => x.child(word(`continue-${t.key}`, "continue", (cx) => this.act(t, "continue", cx))))
           .child(word(`chat-${t.key}`, "chat", () => openOverlay({ mod: "drovr", kind: "window", key: `drovr-chat`, width: 460, height: 560,
             props: { chat: { id: t.id, on: t.on ?? null, name: t.name, space: t.space, tab: t.tab } } })))
@@ -278,7 +291,8 @@ export default class Tasks extends View {
               cx.notify();
               this.act(t, "allow", cx, k, ...(on ? ["--off"] : []));
             });
-          }))));
+          }))
+          .child(word(`close-${t.key}`, "close…", (cx) => { this.confirming = t.key; this.forceFor = null; cx.notify(); }))));
     };
 
     const group = (repo) => {
@@ -303,10 +317,14 @@ export default class Tasks extends View {
           .child(`${need.length} need you →`))))
       .when(!!this.said, (el) => el.child(div().px(10).py(4).text_size(12).text_color(c.blocked).child(this.said)))
       .when(all.some((t) => t.watched === false), (el) => el.child(div().px(10).py(4).text_size(12).text_color(c.blocked)
-        .child(`Nothing is watching${all.some((t) => t.on) ? ` on ${[...new Set(all.filter((t) => t.watched === false).map((t) => t.on ?? "this computer"))].join(", ")}` : ""}, so this list is not kept up to date. Start it there: drovr orchestrator`)))
+        .child(`Nothing is watching${all.some((t) => t.on) ? ` on ${[...new Set(all.filter((t) => t.watched === false).map((t) => t.on ?? "this computer"))].join(", ")}` : ""}, so this list is not kept up to date.`))
+        .child(h_flex().px(6).pb(4).gap(4).children([...new Set(all.filter((t) => t.watched === false).map((t) => t.on ?? null))].map((on) =>
+          word(`start-${on ?? "here"}`, `start it${on ? ` on ${on}` : ""}`, (cx) => {
+            exec("drovr", ["orchestrator"], { on, timeout: 120000 }).then(() => this.refresh(cx)).catch((e) => { this.said = String(e?.message ?? e); cx.notify(); });
+          })))))
       .when(!!this.problem, (el) => el.child(div().px(10).py(4).text_size(12).text_color(c.blocked).child(this.problem)))
       .when(!this.problem && all.length === 0, (el) => el.child(div().px(10).py(4).text_size(12).text_color(c.dim)
-        .child('No tasks yet. Start one: drovr new <name> "<prompt>" --repo <path>')))
+        .child("No tasks yet. Ask the orchestrator to start one.")))
       .children(repos.map(group))
       .when(parked.length > 0, (el) => el
         .child(h_flex().id("drovr-parked").px(10).pt(12).pb(2).gap(6).cursor_pointer().text_size(11).text_color(c.dim)

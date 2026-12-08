@@ -613,7 +613,7 @@ def refresh(task_id, settle, tries=2, force=False):
         # Counted here, not left to a model, so a review loop cannot run on unnoticed. A round is two steps:
         # work to the reviewer, findings back to the author.
         if unseen > int(os.environ.get("DROVR_MAX_UNSEEN") or 2 * settings()["cycles"]):
-            status.update(next="you", flagged=True, ask=f"{unseen - 1}{CHECKIN} (drovr continue)")
+            status.update(next="you", flagged=True, ask=f"{unseen - 1}{CHECKIN}")
             unseen = 0
         t["unseen"], t["status"] = unseen, status
         t["prs"] = judge(t.get("prs") or [], {r["pr"]: r["verdict"] for r in status.get("reviews") or []})
@@ -1333,29 +1333,47 @@ def cmd_merge(a):
     refresh_prs(load(task["id"]))
 
 
+def close_problems(task):
+    """What closing would lose: uncommitted work, or commits that exist only in this worktree. Empty if nothing."""
+    wt, problems = task["worktree"], []
+    status = sh("git", "status", "--porcelain", "--untracked-files=all", cwd=wt, check=False)
+    if status.returncode:
+        return [f"cannot tell whether its worktree is clean ({status.stderr.strip()})"]
+    subs = set(sh("git", "config", "-f", ".gitmodules", "--get-regexp", r"\.path$", cwd=wt, check=False).stdout.split()[1::2])
+    for line in status.stdout.splitlines():
+        path = line[3:].strip()
+        if path not in subs:
+            problems.append("uncommitted changes")
+            continue
+        # A submodule that moved, as it does when the task's pull request lives in it: fine if it is clean and
+        # what it points at is on its remote (a pointer change in the main repo is not work of its own).
+        here = os.path.join(wt, path)
+        if sh("git", "status", "--porcelain", "--untracked-files=all", cwd=here, check=False).stdout.strip():
+            problems.append(f"uncommitted changes in {path}")
+        elif not sh("git", "branch", "-r", "--contains", "HEAD", cwd=here, check=False).stdout.strip():
+            problems.append(f"commits in {path} not pushed")
+    unpushed = sh("git", "log", "--oneline", "@{u}..", cwd=wt, check=False)
+    branch = sh("git", "rev-parse", "--abbrev-ref", "HEAD", cwd=wt, check=False).stdout.strip()
+    merged = branch in sh("git", "branch", "--merged", "HEAD@{0}", "--format=%(refname:short)", cwd=task["repo"], check=False).stdout.split()
+    if unpushed.returncode == 0 and unpushed.stdout.strip():
+        problems.append("commits not pushed")
+    elif unpushed.returncode != 0 and not merged and sh("git", "rev-list", "--count", "HEAD", "--not", "--remotes", cwd=wt, check=False).stdout.strip() not in ("", "0"):
+        problems.append(f"branch '{branch}' has commits only here")
+    return sorted(set(problems))
+
+
 def cmd_close(a):
     task = load(a.task)
     wt = task["worktree"]
     if os.path.isdir(wt) and not a.force:
-        status = sh("git", "status", "--porcelain", "--untracked-files=all", cwd=wt, check=False)
-        if status.returncode:
-            sys.exit(f"drovr: not closing '{task['id']}': cannot tell whether its worktree is clean ({status.stderr.strip()}). Use --force to discard.")
-        unpushed = sh("git", "log", "--oneline", "@{u}..", cwd=wt, check=False)
-        branch = sh("git", "rev-parse", "--abbrev-ref", "HEAD", cwd=wt, check=False).stdout.strip()
-        merged = branch in sh("git", "branch", "--merged", "HEAD@{0}", "--format=%(refname:short)", cwd=task["repo"], check=False).stdout.split()
-        problems = []
-        if status.stdout.strip():
-            problems.append("uncommitted changes")
-        if unpushed.returncode == 0 and unpushed.stdout.strip():
-            problems.append("commits not pushed")
-        elif unpushed.returncode != 0 and not merged:
-            problems.append(f"branch '{branch}' exists only here and is not merged")
+        problems = close_problems(task)
         if problems:
             sys.exit(f"drovr: not closing '{task['id']}': {', '.join(problems)}. Use --force to discard.")
     end_agents(task)
     if os.path.isdir(wt):
-        # Without --force git itself refuses if an agent wrote something after the check above.
-        removed = sh("git", "worktree", "remove", *(["--force"] if a.force else []), wt, cwd=task["repo"], check=False)
+        # Git will not remove a worktree with submodules unless forced; the check above stands in for its own.
+        has_subs = os.path.exists(os.path.join(wt, ".gitmodules"))
+        removed = sh("git", "worktree", "remove", *(["--force"] if a.force or has_subs else []), wt, cwd=task["repo"], check=False)
         if removed.returncode:
             sys.exit(f"drovr: agents ended, but the worktree was not removed ({removed.stderr.strip()}); record kept.")
     with locked():
