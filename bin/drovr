@@ -51,6 +51,8 @@ STATUS_SCHEMA = {
 }
 
 
+ENDED = " ended; decide what next"  # how the flag for agents that ended reads
+
 # ---------- small helpers ----------
 
 def now():
@@ -229,11 +231,10 @@ def start_agent(task, role, prompt, model=None, resume=False):
     session = re.search(r"([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$", old or "")
     if resume and not session:
         sys.exit(f"drovr: '{task['id']}' has no earlier {role} session to resume; start one with: drovr add {task['id']} {role} \"<prompt>\"")
-    if session:  # hc may have left a plain shell where the old agent was
-        for x in task["agents"]:
-            if x["role"] == role and x["terminal"] in live:
-                sh("hc", "kill", x["terminal"], check=False)
-                sh("hc", "rm", x["terminal"], check=False)
+    for x in task["agents"]:  # hc may have left a plain shell where an ended agent in this role was
+        if x["role"] == role and x["terminal"] in live:
+            sh("hc", "kill", x["terminal"], check=False)
+            sh("hc", "rm", x["terminal"], check=False)
     cmd = ["codex"] + (["resume", session[1]] if session else []) + (["-m", model] if model else []) + ([prompt] if prompt else [])
     started = time.time()
     # One space per repo, one tab per task.
@@ -248,10 +249,12 @@ def start_agent(task, role, prompt, model=None, resume=False):
         t["agents"] = [x for x in t["agents"] if x["role"] != role] + [agent]
         t.pop("parked", None)
         st = t.get("status") or {}
-        if resume and st.get("ask", "").endswith("ended; decide what next") and not any(x.get("ended") for x in t["agents"]):
-            # Everything that ended is back, so the task waits for whatever it waited for before.
-            before = t.pop("before_ended", None) or {**st, "next": "nobody", "flagged": False, "ask": "Resumed; nothing asked of it yet"}
-            t["status"] = {**before, "updated": now(), "handed": False}
+        if resume and ENDED in st.get("ask", "") and not any(x.get("ended") for x in t["agents"]):
+            # Everything that ended is back. Given a prompt, it is working on that; otherwise the task waits for
+            # whatever it waited for before (the caller then looks again, since an interrupted turn is not running).
+            before = ({"next": role, "ask": "nothing, still working"} if prompt else st.get("before")
+                      or {"next": "nobody", "ask": "Resumed; nothing asked of it yet"})
+            t["status"] = {**{k: v for k, v in st.items() if k != "before"}, "flagged": False, **before, "updated": now(), "handed": False}
     update(task["id"], change)  # on record as soon as it runs; the log is found once its session opens
     if old:  # a resumed session keeps writing to the log it had
         return agent
@@ -846,9 +849,11 @@ def sweep(quiet=False):
             t["worktree_gone"] = gone
             if lost and not t.get("parked"):  # an agent that ends cannot say so; tell the person
                 prev = t.get("status") or {}
-                t.setdefault("before_ended", prev)  # put back when the agents are resumed
+                # What it waited for before, kept inside this flag so it goes when anything replaces the flag;
+                # put back if the agents are resumed.
+                before = prev.get("before") if ENDED in prev.get("ask", "") else {k: v for k, v in prev.items() if k != "before"}
                 t["status"] = {"summary": "", "upto": {}, **prev, "next": "you", "updated": now(), "handed": False,
-                               "flagged": True, "ask": f"The {' and '.join(lost)} ended; decide what next"}
+                               "flagged": True, "before": before, "ask": f"The {' and '.join(lost)}{ENDED}"}
         update(task["id"], change)
         if not quiet:
             print(f"{task['id']}: " + ", ".join(filter(None, [f"{' and '.join(lost)} ended" if lost else "", "worktree gone" if gone else ""])))
@@ -944,6 +949,8 @@ def cmd_resume(a):
     sweep(quiet=True)  # so an agent lost in a reboot is known to have ended
     start_agent(load(a.task), a.role, a.prompt, a.model, resume=True)
     print(f"{a.task}: {a.role} resumed")
+    with contextlib.suppress(Exception):  # an interrupted turn is not running: say what the task really waits for
+        refresh(a.task, True)
 
 
 def cmd_close(a):
