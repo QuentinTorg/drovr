@@ -390,6 +390,11 @@ def _epoch(ts):
         return 0
 
 
+# `drovr send <task> <role>` as it appears in a logged command, where quotes may be escaped; the task may be
+# a quoted name with spaces.
+SEND_RE = re.compile(r"""drovr\s+send\s+(?:\\?["'](?P<quoted>[^"'\\]+)\\?["']|(?P<bare>[\w.-]+))\s+\\?["']?(?P<role>[\w-]+)""")
+
+
 def orchestrator_sends():
     """When the orchestrator ran `hc send`, and to which terminals, read from its own log.
 
@@ -420,8 +425,11 @@ def orchestrator_sends():
             # the terminal is the first word after the command and any options
             text = str(p.get("input") or p.get("arguments") or "")
             targets = set(re.findall(r"hc\s+send\s+(?:--?[\w-]+\s+)*[\\\"']*(?:[\w-]+/)?([\w-]+)", text))
-            for task_name, role in re.findall(r"drovr\s+send\s+[\\\"']*([\w.-]+)[\\\"']*\s+[\\\"']*([\w-]+)", text):
-                task = read_json(TASKS / f"{resolve(task_name)}.json") or {}
+            # The task may be a quoted name with spaces. Looked up by its file only: resolving every old line
+            # of a log that keeps growing would read all records each time.
+            for m in re.finditer(SEND_RE, text):
+                task_name, role = m["quoted"] or m["bare"], m["role"]
+                task = read_json(TASKS / f"{slug(task_name)}.json") or {}
                 targets |= {x for ag in task.get("agents", []) if ag["role"] == role for x in (ag["terminal"], ag.get("name"))}
             if targets:
                 sends.append((_epoch(r.get("timestamp", "")), targets))
@@ -638,7 +646,7 @@ def cmd_allow(a):
         update(a.task, lambda t: t["status"].update(flagged=False))
         # In the background: the switch has taken effect, and a click in the panel should not wait on a model.
         subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "status", a.task, "--force"],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
 
 def cmd_set(a):
@@ -723,7 +731,7 @@ def wake_orchestrator(task_id):
             # Turn counts now, to tell later whether the orchestrator finished this step and whether an agent moved.
             turns = {a: t["turn"] for a, t in terminals().items()}
             try:  # without the counts the step could not be checked afterwards, so it waits for the next try
-                sent = bool(turns) and sh("hc", "send", rec["terminal"], msg, check=False, timeout=120).returncode == 0
+                sent = bool(turns) and sh("hc", "send", rec["terminal"], "--", msg, check=False, timeout=120).returncode == 0
             except subprocess.TimeoutExpired:
                 sent = True  # it may have arrived; sending again could give the same step twice
             if sent:
@@ -881,7 +889,7 @@ def cmd_send(a):
     message = "\n\n".join(x.strip() for x in parts if x and x.strip())
     if not message:
         sys.exit("drovr: nothing to send")
-    r = sh("hc", "send", to["terminal"], message, check=False, timeout=120)
+    r = sh("hc", "send", to["terminal"], "--", message, check=False, timeout=120)
     if r.returncode != 0:
         sys.exit(f"drovr: hc send failed: {(r.stderr or r.stdout).strip()[-300:]}")
     print(f"{a.task}: sent to {a.role} ({to['terminal']})")
