@@ -21,6 +21,18 @@ const blocked = (t) => (t.doing ?? "").endsWith(" blocked");
 const OPEN = (p) => p.state === "open" || p.state === "draft";
 const opener = () => (window()?.platform === "macos" ? "open" : "xdg-open");
 // Web links only: agent text could otherwise hide a local file or another scheme behind a link.
+// Bring an agent's terminal forward: its task's tab, then its pane; a peek if it has no pane there.
+const goTo = (on, space, tab, terminal) => {
+  const pre = on ? `${on}/` : "";
+  try {
+    run("space.select", { id: pre + space });
+    run("tab.select", { id: pre + tab });
+    run("pane.focus", { terminal: pre + terminal });
+  } catch {
+    try { run("terminal.peek", { terminal: pre + terminal }); } catch {}
+  }
+};
+
 const openUrl = (url) => /^https?:\/\//i.test(url) && exec(opener(), [url]).catch(() => {});
 
 // Plain text as Markdown with its links live: web addresses, and "#599" for the task's own pull requests.
@@ -232,12 +244,19 @@ export default class Tasks extends View {
         .when(open && !!s.summary, (el) => el.child(div().pl(16).pt(3).text_size(12).text_color(c.muted)
           .child(TextView.markdown(`summary-${t.key}`, linked(s.summary, t.prs))
             .on_link_click((url, cx) => { this.linked = Date.now(); cx.stop_propagation(); openUrl(url); }))))
-        .when(open, (el) => el.child(div().pl(16).pt(3).text_size(11).text_color(c.dim)
-          .child((t.agents ?? []).map((a) => `${a.role} ${a.terminal}${a.ended ? " (ended)" : ""}`).join(" · ") || "no agents")))
+        // Its agents by role; a click on a running one goes to its terminal.
+        .when(open, (el) => el.child(h_flex().pl(16).pt(3).gap(8).flex_wrap().text_size(11).text_color(c.dim)
+          .when(!(t.agents ?? []).length, (x) => x.child("no agents"))
+          .children((t.agents ?? []).map((a) => a.ended ? div().child(`${a.role} (ended)`)
+            : div().id(`go-${t.key}-${a.role}`).cursor_pointer().text_color(c.muted).hover((x) => x.text_color(c.foreground).underline())
+              .tooltip(`go to the ${a.role}'s terminal`)
+              .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+              .on_click((_e, cx) => { this.linked = Date.now(); cx.stop_propagation(); goTo(t.on, t.space, t.tab, a.terminal); })
+              .child(`${a.role} ↗`)))))
         .when(open, (el) => el.child(h_flex().pl(11).pt(2).gap(4)
           .when(!!s.flagged && / steps without you; continue\?/.test(s.ask ?? ""), (x) => x.child(word(`continue-${t.key}`, "continue", (cx) => this.act(t, "continue", cx))))
           .child(word(`chat-${t.key}`, "chat", () => openOverlay({ mod: "drovr", kind: "window", key: `drovr-chat`, width: 460, height: 560,
-            props: { chat: { id: t.id, on: t.on ?? null, name: t.name } } })))
+            props: { chat: { id: t.id, on: t.on ?? null, name: t.name, space: t.space, tab: t.tab } } })))
           .child((t.agents ?? []).some((a) => !a.ended)
             ? word(`park-${t.key}`, "park", (cx) => this.act(t, "park", cx))
             : word(`resume-${t.key}`, "resume", (cx) => this.act(t, "resume", cx)))
@@ -464,7 +483,8 @@ export default class Tasks extends View {
           .when(!!target, (x) => x
             .child(div().text_color(c.dim).child([target?.state, model].filter(Boolean).join(" · ")))
             .child(small("chat-screen", "screen", (cx) => { this.showScreen = !this.showScreen; cx.notify(); }, this.showScreen))
-            .child(small("chat-terminal", "terminal", () => { try { run("terminal.peek", { terminal: (this.chat.on ? `${this.chat.on}/` : "") + this.to }); } catch {} }))))
+            // Out of the way first, so the terminal is not behind this window.
+            .child(small("chat-terminal", "terminal", () => { const { on, space, tab } = this.chat; const to = this.to; close(); goTo(on, space, tab, to); }))))
         .child(h_flex().gap(4).items_center().text_size(11).text_color(c.dim)
           .child(small("chat-hold", `${this.hold ? "☑" : "☐"} hold until it finishes`, (cx) => { this.hold = !this.hold; cx.notify(); }))
           .child(small("chat-notes", `${this.notes ? "☑" : "☐"} working notes`, (cx) => { this.notes = !this.notes; this.atEnd = false; cx.notify(); })))
