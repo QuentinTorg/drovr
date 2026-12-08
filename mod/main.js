@@ -85,6 +85,8 @@ export default class Tasks extends View {
 
   // Park or resume, on the machine the task lives on.
   act(t, verb, cx) {
+    if (this.acting) return; // one at a time: a second click must not start a second agent
+    this.acting = true;
     this.said = null;
     cx.spawn(async (cx) => {
       try {
@@ -93,6 +95,7 @@ export default class Tasks extends View {
       } catch (e) {
         this.said = String(e?.message ?? e);
       }
+      this.acting = false;
       this.refresh(cx);
       cx.notify();
     });

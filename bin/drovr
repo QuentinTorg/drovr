@@ -246,6 +246,7 @@ def start_agent(task, role, prompt, model=None, resume=False):
 
     def change(t):
         t["agents"] = [x for x in t["agents"] if x["role"] != role] + [agent]
+        t.pop("parked", None)
     update(task["id"], change)  # on record as soon as it runs; the log is found once its session opens
     if old:  # a resumed session keeps writing to the log it had
         return agent
@@ -481,8 +482,8 @@ def refresh(task_id, settle, tries=2):
 
     def apply(t):
         prev = t.get("status") or {}
-        if prev.get("updated") != based:
-            return False  # someone (a flag, another job) wrote a status while the model ran; theirs stands
+        if prev.get("updated") != based or t.get("parked"):
+            return False  # someone (a flag, another job, a park) wrote while the model ran; theirs stands
         if prev.get("flagged") and not heard:  # a flag holds until the person has said something
             status.update(next="you", ask=prev["ask"], flagged=True)
         # Steps taken since the person was last involved; an agent working in between does not reset it.
@@ -507,7 +508,6 @@ def cmd_status(a):
         msg = f"{type(e).__name__}: {e}"[:300]
         update(a.task, lambda t: t.update(error=msg))
         sys.exit(f"drovr: status for '{a.task}' failed: {msg}")
-    refresh_prs(load(a.task))  # an agent may just have opened one
 
 
 def cmd_flag(a):
@@ -741,13 +741,18 @@ def task_branches(task):
 
 
 def repo_prs(repo, cache={}):
-    """The repo's recent pull requests as GitHub lists them, or None when gh cannot say. Asked once per run."""
+    """The repo's recent pull requests as GitHub lists them, or None when gh cannot say. Asked once per run.
+
+    Two lists, because checks and conflicts are slow to ask for: every recent one plainly, the open ones in full.
+    """
+    def ask(state, limit, more=""):
+        r = sh("gh", "pr", "list", "--state", state, "--limit", limit, "--json",
+               "number,url,state,isDraft,headRefName,baseRefName,isCrossRepository,closedAt" + more, cwd=repo, check=False, timeout=90)
+        return {p["number"]: p for p in json.loads(r.stdout)} if r.returncode == 0 else None
     if repo not in cache:
         try:
-            r = sh("gh", "pr", "list", "--state", "all", "--limit", "200", "--json",
-                   "number,url,state,isDraft,headRefName,baseRefName,isCrossRepository,mergeable,statusCheckRollup",
-                   cwd=repo, check=False, timeout=60)
-            cache[repo] = json.loads(r.stdout) if r.returncode == 0 else None
+            every, live = ask("all", "200"), ask("open", "100", ",mergeable,statusCheckRollup")
+            cache[repo] = None if every is None or live is None else list({**every, **live}.values())
         except (OSError, ValueError, subprocess.TimeoutExpired):
             cache[repo] = None
     return cache[repo]
@@ -763,6 +768,8 @@ def refresh_prs(task):
     for p in listed:
         if p["headRefName"] not in names or p.get("isCrossRepository"):
             continue
+        if p["state"] != "OPEN" and (p.get("closedAt") or "~") < task["created"] and p["number"] not in prs:
+            continue  # done before the task began: an earlier use of the same branch name
         checks = {c.get("conclusion") or c.get("state") or c.get("status") for c in p.get("statusCheckRollup") or []}
         prs[p["number"]] = {
             "number": p["number"], "url": p["url"], "head": p["headRefName"], "base": p["baseRefName"],
@@ -785,13 +792,18 @@ def refresh_prs(task):
         return
 
     def change(t):
+        prev = t.get("status") or {}
         landed = new and not live and any(p["state"] in ("open", "draft") for p in t.get("prs") or [])
         t["prs"], t["branches"] = new, names
-        if landed:  # looks finished: say so once
-            prev = t.get("status") or {}
+        if landed and prev.get("next") != "you":  # looks finished: say so once, unless something already waits for the person
             t["status"] = {"summary": "", "upto": {}, **prev, "next": "you", "updated": now(), "handed": False,
                            "flagged": True, "ask": "Its pull requests are all merged or closed; close it?"}
     update(task["id"], change)
+
+
+def cmd_prs(a):
+    for task in all_tasks():
+        refresh_prs(task)
 
 
 def pr_text(task):
@@ -812,8 +824,6 @@ def sweep(quiet=False):
 
     An ended agent stays in the record, marked, because its log is still the task's history.
     """
-    for task in all_tasks():
-        refresh_prs(task)
     live = live_terminals(agents=True)
     if live is None:  # hc is down or restarting: we know nothing, so change nothing
         return
@@ -829,7 +839,7 @@ def sweep(quiet=False):
                 if x["terminal"] not in live and x["started"] < young:
                     x["ended"] = True
             t["worktree_gone"] = gone
-            if lost:  # an agent that ends cannot say so; tell the person
+            if lost and not t.get("parked"):  # an agent that ends cannot say so; tell the person
                 prev = t.get("status") or {}
                 t["status"] = {"summary": "", "upto": {}, **prev, "next": "you", "updated": now(), "handed": False,
                                "flagged": True, "ask": f"The {' and '.join(lost)} ended; decide what next"}
@@ -843,7 +853,7 @@ def cmd_sweep(a):
     retry_wakes()
 
 
-HOUSEKEEPING = "/sweep"  # not a possible task id
+HOUSEKEEPING, PRS = "/sweep", "/prs"  # not possible task ids
 
 
 def cmd_watch(a):
@@ -855,7 +865,7 @@ def cmd_watch(a):
         if task_id in running and running[task_id].poll() is None:
             again.add(task_id)  # one job per task at a time; run once more when it ends
         else:
-            args = ["sweep", "--quiet"] if task_id == HOUSEKEEPING else ["status", "--settle", task_id]
+            args = {HOUSEKEEPING: ["sweep", "--quiet"], PRS: ["prs"]}.get(task_id) or ["status", "--settle", task_id]
             running[task_id] = subprocess.Popen([sys.executable, me, *args])
 
     while True:
@@ -863,6 +873,7 @@ def cmd_watch(a):
         for task in all_tasks():  # catch up on anything that ended while nobody was listening
             start(task["id"])
         start(HOUSEKEEPING)
+        start(PRS)
         for line in proc.stdout:  # hc sends a heartbeat every few seconds, so this loop keeps turning
             for task_id in [t for t in again if running[t].poll() is not None]:
                 again.discard(task_id)
@@ -870,6 +881,7 @@ def cmd_watch(a):
             if time.time() - last_sweep > 300:
                 last_sweep = time.time()
                 start(HOUSEKEEPING)
+                start(PRS)
                 for task in all_tasks():
                     if task.get("error"):  # a status job failed (model or network); try again
                         start(task["id"])
@@ -882,6 +894,8 @@ def cmd_watch(a):
                 task_id = terminal_index().get(ev.get("terminal"))
                 if task_id:
                     start(task_id)
+                    if ev["type"] == "turn":
+                        start(PRS)  # the agent may just have opened or pushed to one
                 elif ev["type"] == "turn" and ev.get("terminal") and ev["terminal"] == (read_json(ORCH / "record.json") or {}).get("terminal"):
                     start(HOUSEKEEPING)  # the orchestrator finished a step: send the next, check the last was taken
         print("drovr: lost the hc event stream; reconnecting in 5s", file=sys.stderr, flush=True)
@@ -898,15 +912,21 @@ def end_agents(task):
 def cmd_park(a):
     """Put a task aside: its agents end; its worktree, record, chat and pull requests stay."""
     def change(t):  # on record first, so the agents ending is not taken for a surprise
-        for x in t["agents"]:
-            x["ended"] = True
         t["parked"] = now()
+        t.pop("error", None)
         if t.get("status"):
-            t["status"].update(next="nobody", handed=False, flagged=False)
+            t["status"].update(next="nobody", handed=False, flagged=False, updated=now())
     task = load(a.task)
     update(a.task, change)
     end_agents(task)
-    print(f"parked {a.task}")
+    time.sleep(1)
+
+    def ended(t):  # only those whose terminals are really gone
+        live = live_terminals()
+        for x in t["agents"]:
+            x["ended"] = x.get("ended") or (live is not None and x["terminal"] not in live)
+    left = [x["role"] for x in update(a.task, ended)["agents"] if not x["ended"]]
+    print(f"parked {a.task}" + (f", but could not end its {' and '.join(left)}; run park again" if left else ""))
 
 
 def cmd_resume(a):
@@ -915,7 +935,6 @@ def cmd_resume(a):
         sys.exit(f"drovr: cannot resume '{task['id']}': its worktree is gone")
     sweep(quiet=True)  # so an agent lost in a reboot is known to have ended
     start_agent(load(a.task), a.role, a.prompt, a.model, resume=True)
-    update(a.task, lambda t: t.pop("parked", None) and None)
     print(f"{a.task}: {a.role} resumed")
 
 
@@ -979,8 +998,9 @@ def main():
     s.add_argument("task"); s.add_argument("ask"); s.set_defaults(fn=cmd_flag)
     s = sub.add_parser("catchup", help="longer reminder of a task, from its whole chat"); s.add_argument("task"); s.set_defaults(fn=cmd_catchup)
     s = sub.add_parser("watch", help="refresh status whenever an agent's turn ends"); s.set_defaults(fn=cmd_watch)
-    s = sub.add_parser("sweep", help="note agents and worktrees that are gone, and look up pull requests"); s.set_defaults(fn=cmd_sweep)
+    s = sub.add_parser("sweep", help="note agents and worktrees that are gone"); s.set_defaults(fn=cmd_sweep)
     s.add_argument("--quiet", action="store_true")
+    s = sub.add_parser("prs", help="look up every task's pull requests now"); s.set_defaults(fn=cmd_prs)
     s = sub.add_parser("park", help="put a task aside: agents end; worktree, record and pull requests stay"); s.add_argument("task"); s.set_defaults(fn=cmd_park)
     s = sub.add_parser("resume", help="pick a parked task (or one whose agent ended) back up in its earlier session")
     s.add_argument("task"); s.add_argument("prompt", nargs="?"); s.add_argument("--role", default="author"); s.add_argument("--model"); s.set_defaults(fn=cmd_resume)
