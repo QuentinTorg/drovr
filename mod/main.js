@@ -162,7 +162,12 @@ export default class Tasks extends View {
         if (r.code !== 0) this.said = (r.stderr.trim() || `${verb} failed`).replace(/^drovr: /, "").replace(/ Use --force to discard\.$/, "");
         if (verb === "close") {
           // Refused because something would be lost: ask again, now offering to discard it.
-          if (r.code !== 0 && /Use --force to discard\.$/.test(r.stderr.trim())) { this.forceFor = t.key; this.refusal = this.said; }
+          if (r.code !== 0 && /Use --force to discard\.$/.test(r.stderr.trim())) {
+            this.forceFor = t.key;
+            const lost = r.stderr.trim().match(/not closing '[^']*': (.*)\. Use --force to discard\.$/)?.[1];
+            this.refusal = lost ? lost[0].toUpperCase() + lost.slice(1) : null;
+            this.said = null; // shown in the question instead
+          }
           else { this.confirming = this.forceFor = null; if (r.code === 0) this.open = null; }
         }
       } catch (e) {
@@ -268,8 +273,8 @@ export default class Tasks extends View {
               .child(`${a.role} ↗`)))))
         .when(open && this.confirming === t.key, (el) => el.child(v_flex().ml(16).mt(4).p(6).gap(4).rounded(6).bg(c.hover)
           .child(div().text_size(11).text_color(c.foreground)
-            .child(this.forceFor === t.key ? `${this.refusal ?? "It has work that closing would lose."} Close anyway and discard it?`
-              : "Close this task? Its agents end and its worktree is removed. Nothing unpushed is thrown away."))
+            .child(this.forceFor === t.key ? `${this.refusal ?? "It has unsaved work"}. Discard it?`
+              : "Close? Ends its agents and removes its worktree."))
           .child(h_flex().gap(4).flex_wrap()
             .child(word(`close-yes-${t.key}`, this.forceFor === t.key ? "discard and close" : "close", (cx) =>
               this.act(t, "close", cx, ...(this.forceFor === t.key ? ["--force"] : []))))
