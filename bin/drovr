@@ -796,7 +796,7 @@ def launch_orchestrator(a):
     mine.chmod(0o755)
     # Its standing rules. Codex reads AGENTS.md from where it starts and puts it back after every compaction.
     (ORCH / "AGENTS.md").write_text((PROMPTS / "orchestrator.md").read_text().strip()
-                                  + f"\n- Always run drovr as `{shlex.quote(str(mine))}` and hc as plain `hc`. drovr, hc and gh cannot work inside your sandbox; request to run them outside it.\n"
+                                  + f"\n- Always run drovr as `{shlex.quote(str(mine))}` and hc as plain `hc`. drovr, hc and gh cannot work inside your sandbox. Run them plainly first, as a rule may already let them out of it; request to run them outside it only if that fails.\n"
                                   + f"- When the person asks you for something directly, first read their guidance in `{CONFIG / 'guidance.md'}` "
                                   "(drovr's steps already carry it): how they like work done, where their repos are, which agents to use.\n")
     started = time.time()
