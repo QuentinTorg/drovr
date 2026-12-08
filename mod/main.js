@@ -181,12 +181,12 @@ export default class Tasks extends View {
       .when(!OPEN(p), (el) => el.line_through())
       .hover((el) => el.underline())
       .tooltip([p.state, OPEN(p) && p.review === "passed" && "review passed", p.wait !== p.state && p.wait].filter(Boolean).join(", "))
-      .on_click((_e, cx) => { cx.stop_propagation(); openUrl(p.url); })
+      .on_click((_e, cx) => { this.linked = Date.now(); cx.stop_propagation(); openUrl(p.url); })
       .child(`#${p.number}${OPEN(p) && p.review === "passed" ? "✓" : ""}`);
     // The whole word is the target, not just its text: padding all round, and the press is kept from the row.
     const word = (id, text, fn) => div().id(id).flex_none().px(6).py(2).rounded(4).cursor_pointer().text_size(11).text_color(c.accent)
       .hover((el) => el.bg(c.hover)).on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_click((_e, cx) => { cx.stop_propagation(); fn(cx); }).child(text);
+      .on_click((_e, cx) => { this.linked = Date.now(); cx.stop_propagation(); fn(cx); }).child(text);
     const need = tasks.filter((t) => t.mark === "you" || t.mark === "error");
     // Repos with something that needs you come first.
     const needs = (repo) => need.some((t) => t.repo_name === repo);
@@ -204,7 +204,13 @@ export default class Tasks extends View {
         .px(10).py(5).gap(1).rounded(6).cursor_pointer()
         .when(shown, (el) => el.bg(c.selected))
         .hover((el) => el.bg(c.hover))
-        .on_click((_e, cx) => { this.show(t); cx.notify(); })
+        // A click on a link inside the row also reaches the row. Decide a moment later, once the link has
+        // said so: a link never folds the task, though it may unfold it.
+        .on_click((_e, cx) => cx.timer.after(40, (cx) => {
+          const link = Date.now() - (this.linked ?? 0) < 400;
+          if (!link || this.open !== t.key) this.show(t);
+          cx.notify();
+        }))
         .child(
           h_flex().gap(6).items_center()
             .child(div().flex_none().w(10).text_color(t.mark === "error" ? c.blocked : mine || blocked(t) ? c.accent : c.dim)
@@ -224,7 +230,7 @@ export default class Tasks extends View {
           .when(folded > 0, (x) => x.child(div().text_size(11).text_color(c.dim).child(`+${folded} done`)))))
         .when(open && !!s.summary, (el) => el.child(div().pl(16).pt(3).text_size(12).text_color(c.muted)
           .child(TextView.markdown(`summary-${t.key}`, linked(s.summary, t.prs))
-            .on_link_click((url, cx) => { cx.stop_propagation(); openUrl(url); }))))
+            .on_link_click((url, cx) => { this.linked = Date.now(); cx.stop_propagation(); openUrl(url); }))))
         .when(open, (el) => el.child(div().pl(16).pt(3).text_size(11).text_color(c.dim)
           .child((t.agents ?? []).map((a) => `${a.role} ${a.terminal}${a.ended ? " (ended)" : ""}`).join(" · ") || "no agents")))
         .when(open, (el) => el.child(h_flex().pl(11).pt(2).gap(4)
