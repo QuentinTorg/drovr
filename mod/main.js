@@ -5,7 +5,7 @@
 // The data is `drovr ls --json`, asked of this computer and every connected machine.
 
 import { View, div } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input, TextView } from "gpui-base";
+import { v_flex, h_flex, InputState, Input, TextView, ScrollHandle } from "gpui-base";
 import { exec, spaces, machines, focused, run, theme, window, checking, props, openOverlay, closeOverlay } from "herdr";
 
 const EVERY = 4000; // ms between looks; reading the records costs no model call
@@ -29,13 +29,21 @@ function linked(text, prs = []) {
     : part.replace(/[\\`*_[\]<>]/g, "\\$&").replace(/#(\d+)\b/g, (m, n) => (url[n] ? `[#${n}](${url[n]})` : m))).join("");
 }
 
-// The chat as drovr prints it, made readable: who wrote to whom in bold, working notes in italics.
-function chatMarkdown(text) {
-  return (text ?? "").split("\n").map((line) => line
-    .replace(/^--- (.+) ---$/, "\n---\n")
-    .replace(/^TO (\w+) from the (\w+): /, (_m, to, from) => `**${from === "person" ? "you" : from} → ${to.toLowerCase()}:** `)
-    .replace(/^(\w+) REPLY: /, (_m, who) => `**${who.toLowerCase()}:** `)
-    .replace(/^(\w+) working note: /, (_m, who) => `_${who.toLowerCase()}, working:_ `)).join("\n");
+// The chat as drovr prints it, split into messages: who wrote to whom, when, and what.
+function parseChat(text) {
+  const out = [];
+  let ts = "";
+  for (const line of (text ?? "").split("\n")) {
+    let m;
+    if ((m = line.match(/^--- (.+) ---$/))) ts = m[1].slice(11);
+    else if ((m = line.match(/^TO (\w+) from the (\w+): ?(.*)$/))) out.push({ kind: "to", who: `${m[2] === "person" ? "you" : m[2]} → ${m[1].toLowerCase()}`, mine: m[2] === "person", body: m[3], ts });
+    else if ((m = line.match(/^(\w+) REPLY: ?(.*)$/))) out.push({ kind: "reply", who: m[1].toLowerCase(), body: m[2], ts });
+    else if ((m = line.match(/^(\w+) working note: ?(.*)$/))) out.push({ kind: "note", who: m[1].toLowerCase(), body: m[2], ts });
+    else if ((m = line.match(/^\((\w+) has not finished this turn\)$/))) out.push({ kind: "state", body: `${m[1].toLowerCase()} is still working…` });
+    else if ((m = line.match(/^\((\w+)'s turn was interrupted\)$/))) out.push({ kind: "state", body: `${m[1].toLowerCase()}'s turn was interrupted` });
+    else if (out.length && out[out.length - 1].kind !== "state") out[out.length - 1].body += "\n" + line;
+  }
+  return out;
 }
 
 export default class Tasks extends View {
@@ -220,6 +228,7 @@ export default class Tasks extends View {
         .when(open, (el) => el.child(div().pl(16).pt(3).text_size(11).text_color(c.dim)
           .child((t.agents ?? []).map((a) => `${a.role} ${a.terminal}${a.ended ? " (ended)" : ""}`).join(" · ") || "no agents")))
         .when(open, (el) => el.child(h_flex().pl(11).pt(2).gap(4)
+          .when(!!s.flagged, (x) => x.child(word(`continue-${t.key}`, "continue", (cx) => this.act(t, "continue", cx))))
           .child(word(`chat-${t.key}`, "chat", () => openOverlay({ mod: "drovr", kind: "window", key: `drovr-chat`, width: 460, height: 560,
             props: { chat: { id: t.id, on: t.on ?? null, name: t.name } } })))
           .child((t.agents ?? []).some((a) => !a.ended)
@@ -302,6 +311,8 @@ export default class Tasks extends View {
     this.held = []; // messages waiting for that
     this.screen = ""; // the end of the picked agent's terminal: its model, and any question it is stuck on
     this.showScreen = false;
+    this.notes = false; // the agents' working notes, hidden unless asked for
+    this.scroll = ScrollHandle.new();
     this.input = InputState.new({ placeholder: "Message — Enter sends" });
     this.input.on("submit", (_e, cx) => this.send(cx));
     this.input.focus();
@@ -322,10 +333,14 @@ export default class Tasks extends View {
           exec("drovr", ["ls", "--json"], { on, timeout: 10000 }),
           this.to ? exec("hc", ["read", this.to], { on, timeout: 10000 }) : null]);
         if (screen?.code === 0) this.screen = screen.stdout;
-        if (chat.code === 0) this.text = chat.stdout;
+        if (chat.code === 0 && chat.stdout !== this.text) {
+          this.text = chat.stdout;
+          this.atEnd = false; // new messages: bring the newest into view on the next draw
+        }
         const t = show.code === 0 ? JSON.parse(show.stdout).find((x) => x.id === id) : null;
         if (t) {
-          this.agents = (t.agents ?? []).filter((a) => !a.ended);
+          // The orchestrator too, so you can tell it about this task (for example "carry on").
+          this.agents = [...(t.agents ?? []).filter((a) => !a.ended), { role: "orchestrator", terminal: "drovr-orchestrator" }];
           if (!this.agents.some((a) => a.terminal === this.to)) this.to = (this.agents.find((a) => a.role === "author") ?? this.agents[0])?.terminal ?? null;
         }
         this.said = chat.code === 0 ? null : chat.stderr.trim();
@@ -364,7 +379,8 @@ export default class Tasks extends View {
 
   async deliver(message, cx) {
     try {
-      const r = await exec("hc", ["send", this.to, message], { on: this.chat.on, timeout: 30000 });
+      const text = this.to === "drovr-orchestrator" ? `About task ${this.chat.id} (${this.chat.name}): ${message}` : message;
+      const r = await exec("hc", ["send", this.to, text], { on: this.chat.on, timeout: 30000 });
       if (r.code !== 0) throw new Error(r.stderr.trim() || "hc send failed");
       this.said = null;
       return true;
@@ -388,6 +404,8 @@ export default class Tasks extends View {
     // Codex shows its model in the status line at the bottom, e.g. "GPT-6.2-Sol medium · Context 3% used".
     const model = lines.slice(-4).join(" ").match(/\b((?:gpt|claude|o\d)[\w.-]*(?:\s+(?:minimal|low|medium|high|xhigh|max))?)\s+·/i)?.[1];
     const asking = target?.state === "blocked";
+    const shown = parseChat(this.text).filter((m) => this.notes || m.kind !== "note");
+    if (!this.atEnd && shown.length) { this.scroll.scroll_to_item(shown.length - 1); this.atEnd = true; }
     const stop = (el) => el.on_mouse_down("left", (_e, cx) => cx.stop_propagation());
     const small = (id, text, fn, on = false) => stop(div().id(id).flex_none().px(6).py(1).rounded(4).cursor_pointer().text_size(11)
       .text_color(on ? c.foreground : c.accent).when(on, (el) => el.bg(c.selected)).hover((el) => el.bg(c.hover))
@@ -407,8 +425,16 @@ export default class Tasks extends View {
           .on_click(() => close()).child("✕")))
       .child(div().id("chat-body").flex_1().min_h(0).px(12).overflow_y_scrollbar().text_size(12.5)
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-        .child(TextView.markdown("chat-text", chatMarkdown(this.text) || "_nothing yet_").selectable(true)
-          .on_link_click((url) => openUrl(url))))
+        .track_scroll(this.scroll)
+        .children(shown.map((m, i) => m.kind === "state"
+          ? div().pt(8).text_size(11).text_color(c.dim).child(m.body)
+          : v_flex().pt(10).gap(2)
+            .child(h_flex().gap(6).text_size(11)
+              .child(div().font_semibold().text_color(m.mine ? c.accent : m.kind === "reply" ? c.foreground : c.dim).child(m.kind === "note" ? `${m.who}, working` : m.who))
+              .child(div().text_color(c.dim).child(m.ts ?? "")))
+            .child(div().text_color(m.kind === "note" ? c.dim : c.foreground).when(m.kind === "note", (el) => el.text_size(11.5))
+              .child(TextView.markdown(`msg-${i}`, m.body.trim()).selectable(true).on_link_click((url) => openUrl(url))))))
+        .when(!shown.length, (el) => el.child(div().pt(10).text_color(c.dim).child("nothing yet"))))
       // The agent's own screen: shown when it is stuck on a question or approval, or when asked for.
       .when(asking || this.showScreen, (el) => el.child(v_flex().mx(10).mt(6).p(8).rounded(6).bg(c.background)
         .when(asking, (x) => x.child(div().pb(4).text_size(11).text_color(c.accent).child(`${target.role} is asking — answer with the keys below`)))
@@ -429,7 +455,8 @@ export default class Tasks extends View {
             .child(small("chat-screen", "screen", (cx) => { this.showScreen = !this.showScreen; cx.notify(); }, this.showScreen))
             .child(small("chat-terminal", "terminal", () => { try { run("terminal.peek", { terminal: (this.chat.on ? `${this.chat.on}/` : "") + this.to }); } catch {} }))))
         .child(h_flex().gap(4).items_center().text_size(11).text_color(c.dim)
-          .child(small("chat-hold", `${this.hold ? "☑" : "☐"} hold until it finishes`, (cx) => { this.hold = !this.hold; cx.notify(); })))
+          .child(small("chat-hold", `${this.hold ? "☑" : "☐"} hold until it finishes`, (cx) => { this.hold = !this.hold; cx.notify(); }))
+          .child(small("chat-notes", `${this.notes ? "☑" : "☐"} working notes`, (cx) => { this.notes = !this.notes; this.atEnd = false; cx.notify(); })))
         .child(div().on_mouse_down("left", (_e, cx) => cx.stop_propagation())
           .child(Input.new(this.input).h(34).px(10).rounded(8).border_1().border_color(c.input).bg(c.background).text_size(12.5).text_color(c.foreground))));
   }
