@@ -1115,7 +1115,8 @@ def cmd_resume(a):
     sweep(quiet=True)  # so an agent lost in a reboot is known to have ended
     if a.all:  # after a reboot: every agent that ended on a task that is not parked, back in its session
         for task in all_tasks():
-            for x in [] if task.get("parked") or not os.path.isdir(task["worktree"]) else list(task["agents"]):
+            finished = task.get("prs") and all(p["state"] in ("merged", "closed") for p in task["prs"])
+            for x in [] if task.get("parked") or finished or not os.path.isdir(task["worktree"]) else list(task["agents"]):
                 if x.get("ended") and x.get("log"):
                     try:
                         start_agent(load(task["id"]), x["role"], None, resume=True)
