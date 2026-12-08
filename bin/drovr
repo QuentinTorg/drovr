@@ -237,13 +237,23 @@ def herdr_id(name):
     return f"drovr-{slug(name)}"
 
 
-def launch(name, cwd, space, tab, labels, cmd):
+def watching():
+    """Whether a watcher is running: it leaves a mark every few seconds."""
+    try:
+        return time.time() - (STATE / "watching").stat().st_mtime < 60
+    except OSError:
+        return False
+
+
+def launch(name, cwd, space, tab, labels, cmd, agent=True):
     """Start a program in a new hc terminal. The Herdr app shows it in the space and tab with these ids."""
     t = hc_json("run", "--bg", "--no-parent", "--no-notify", "--keep", "--name", name, "--cwd", str(cwd),
                 "--label", f"herdr.space={space}", "--label", f"herdr.tab={tab}",
                 *[x for kv in labels for x in ("--label", kv)], *cmd)
     if not t:
         sys.exit(f"drovr: hc could not start {name}")
+    if not agent:
+        return t["address"]
     # Codex asks once per new folder whether to trust it; answer so nobody has to.
     for _ in range(15):
         if "Trust this folder?" in sh("hc", "read", t["address"], check=False).stdout[-1500:]:
@@ -735,11 +745,22 @@ def retry_wakes():
 
 
 def cmd_orchestrator(a):
-    if orchestrator():
-        sys.exit(0 if a.ensure else "drovr: an orchestrator is already running")
+    """Bring drovr up: an orchestrator, and a watcher that keeps it running. Each only if it is not there already."""
+    if not orchestrator():
+        start_orchestrator(a)
+    elif not a.ensure and watching():
+        sys.exit("drovr: an orchestrator and a watcher are already running")
+    if not a.ensure and not watching():  # with --ensure it is the watcher asking
+        env = [f"{k}={v}" for k, v in os.environ.items() if k.startswith("DROVR_") and k != "DROVR_FROM"]
+        launch("drovr-watch", ORCH, "drovr", "drovr-watch", ["drovr.role=watch"],
+               ["env", *env, sys.executable, str(Path(__file__).resolve()), "watch", "--orchestrator"], agent=False)
+        print("watcher started")
+
+
+def start_orchestrator(a):
     old = read_json(ORCH / "record.json") or {}
-    if a.ensure and live_terminals() is None:
-        sys.exit(0)  # hc cannot say what is running; try again later
+    if live_terminals() is None:
+        sys.exit(0 if a.ensure else "drovr: hc is not answering")  # it cannot say what is running; try again later
     if old.get("terminal"):  # whatever is left where the last one was
         sh("hc", "kill", old["terminal"], check=False)
         sh("hc", "rm", old["terminal"], check=False)
@@ -779,10 +800,13 @@ def cmd_ls(a):
         s = t.get("status") or {}
         return ("error" if t.get("error") else "you" if s.get("next") == "you" else "parked" if t.get("parked")
                 else "waiting" if s.get("next") == "orchestrator" and (s.get("handed") is not True or s.get("handed_to") != orch) else "")
+    live = watching()
     if a.json:  # what a viewer needs, so it does not have to repeat any of this
-        print(json.dumps([{**t, "mark": mark(t), "repo_name": Path(t["repo"]).name,
+        print(json.dumps([{**t, "mark": mark(t), "watched": live, "repo_name": Path(t["repo"]).name,
                            "space": herdr_id(Path(t["repo"]).name), "tab": herdr_id(t["id"])} for t in tasks], indent=2))
         return
+    if tasks and not live:
+        print("● nothing is watching, so these are not kept up to date; start it with: drovr orchestrator")
     state = terminals().get(orch, {}).get("state") if orch else None
     if state in ("blocked", "error"):
         print(f"● orchestrator is {state}; its steps are waiting")
@@ -980,6 +1004,7 @@ def cmd_watch(a):
     """Follow hc; whenever an agent of a known task changes state, see whether that task's status needs a refresh."""
     me = str(Path(__file__).resolve())
     running, again, last_sweep = {}, set(), time.time()
+    STATE.mkdir(parents=True, exist_ok=True)
 
     def start(task_id):
         if task_id in running and running[task_id].poll() is None:
@@ -998,6 +1023,7 @@ def cmd_watch(a):
         if a.orchestrator:
             start(ORCHESTRATOR)
         for line in proc.stdout:  # hc sends a heartbeat every few seconds, so this loop keeps turning
+            (STATE / "watching").touch()
             for task_id in [t for t in again if running[t].poll() is not None]:
                 again.discard(task_id)
                 start(task_id)
@@ -1132,7 +1158,7 @@ def main():
     s = sub.add_parser("guide", help="show the guidance in force for a task, or replace its task-only part")
     s.add_argument("task"); s.add_argument("text", nargs="?"); s.set_defaults(fn=cmd_guide)
 
-    s = sub.add_parser("orchestrator", help="start the orchestrator; the watcher hands it the steps your guidance allows")
+    s = sub.add_parser("orchestrator", help="bring drovr up: an orchestrator for the steps your guidance allows, and the watcher that hands them to it")
     s.add_argument("--model"); s.add_argument("--ensure", action="store_true", help="start one only if none is running (same model as last time)")
     s.set_defaults(fn=cmd_orchestrator)
     s = sub.add_parser("chat", help="what a task's agents and the messages to them said, without tool output")

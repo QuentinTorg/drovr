@@ -4,11 +4,12 @@ Keeps track of coding-agent tasks running under [hc](https://herdr.dev) so you c
 
 A task is a worktree plus its agents (an author, often a reviewer). Each task has one small record file. When an agent finishes a turn, a small model reads the task's chat from outside and writes a one-line ask and a short summary into the record. The agents are never told any of this exists.
 
+To set it up, open a coding agent in this folder and say "set drovr up". It installs drovr, asks how you want to work and explains each choice (see `SETUP.md`).
+
 ```
 drovr new "Add hold button" "prompt for the author" --repo ~/code/app
 drovr add add-hold-button reviewer "prompt for the reviewer"
-drovr watch          # leave running: refreshes status at each turn end
-drovr orchestrator   # optional: an agent that takes the steps your guidance allows
+drovr orchestrator   # brings drovr up: the watcher that refreshes status, and an agent that takes the steps your guidance allows
 drovr ls             # tasks by repo, with what each needs
 drovr show <task>    # the summary
 drovr catchup <task> # longer reminder after time away
@@ -21,7 +22,7 @@ drovr close <task>   # agents, worktree, record; refuses if work would be lost
 
 A task's pull requests are found through `gh` by the branches its worktree has been on. Each shows as its number: marked when it can be merged now, otherwise with what it waits for (draft, checks, conflicts, not reviewed, changes requested, or the one below it in a stack). A ✓ means the task's reviewer agent has passed it, as read from the chat by the status job.
 
-`./install service` keeps `drovr watch --orchestrator` running as a user service, so status and the orchestrator come back by themselves after a crash or reboot. Agents do not: `drovr resume --all` reopens every ended agent of every task that is not parked, each in its earlier session.
+After a reboot, `drovr orchestrator` brings it back up and `drovr resume --all` reopens every ended agent of every task that is not parked, each in its earlier session. If you would rather it came back by itself, `./install service` runs the watcher and orchestrator as a user service (Linux).
 
 Records live in `~/.local/state/drovr/tasks/`. Anything can read them: a Herdr mod, an orchestrator, a script.
 

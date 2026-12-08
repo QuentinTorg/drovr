@@ -205,6 +205,8 @@ export default class Tasks extends View {
           .on_click((_e, cx) => { this.open = null; this.show({ ...next }); cx.notify(); })
           .child(`${need.length} need you →`))))
       .when(!!this.said, (el) => el.child(div().px(10).py(4).text_size(12).text_color(c.blocked).child(this.said)))
+      .when(all.some((t) => t.watched === false), (el) => el.child(div().px(10).py(4).text_size(12).text_color(c.blocked)
+        .child("Nothing is watching, so this list is not kept up to date. Start it: drovr orchestrator")))
       .when(!!this.problem, (el) => el.child(div().px(10).py(4).text_size(12).text_color(c.blocked).child(this.problem)))
       .when(!this.problem && all.length === 0, (el) => el.child(div().px(10).py(4).text_size(12).text_color(c.dim)
         .child('No tasks yet. Start one: drovr new <name> "<prompt>" --repo <path>')))
