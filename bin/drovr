@@ -445,14 +445,27 @@ def orchestrator_sends():
 
 
 def chat_turns(task):
-    """Turns of all the task's agents, oldest first. Each: ts, role, lines, done (False while under way)."""
+    """Turns of all the task's agents, oldest first. Each: ts, role, lines, done (False while under way),
+    and msgs: the same as {kind: to|reply|note|state, from, text} for the panel to draw."""
+    return agents_turns(task["agents"])
+
+
+def orchestrator_turns():
+    """The orchestrator's own turns, in the same form: what it was told and what it answered."""
+    rec = read_json(ORCH / "record.json") or {}
+    orchestrator_sends()  # finds and records its log if it is not known yet
+    rec = read_json(ORCH / "record.json") or rec
+    return agents_turns([{"role": "orchestrator", "terminal": rec.get("terminal"), "log": rec.get("log")}])
+
+
+def agents_turns(agents):
     orch = (read_json(ORCH / "record.json") or {}).get("terminal")
     sends = orchestrator_sends()
     turns = []
-    for agent in task["agents"]:
+    for agent in agents:
         if not agent.get("log") or not os.path.exists(agent["log"]):
             continue
-        role, cur, last, first = agent["role"], [], "", True
+        role, cur, msgs, last, first = agent["role"], [], [], "", True
         ROLE = role.upper()
         for line in open(agent["log"], errors="ignore"):
             try:
@@ -463,9 +476,10 @@ def chat_turns(task):
             if r.get("type") == "event_msg" and p.get("type") in ("task_complete", "turn_aborted"):
                 if p["type"] == "turn_aborted":
                     cur.append(f"({ROLE}'s turn was interrupted)")
+                    msgs.append({"kind": "state", "from": role, "text": f"{role}'s turn was interrupted", "ts": last})
                 if cur:
-                    turns.append({"ts": r.get("timestamp", last), "role": role, "lines": cur, "done": True})
-                cur = []
+                    turns.append({"ts": r.get("timestamp", last), "role": role, "lines": cur, "msgs": msgs, "done": True})
+                cur, msgs = [], []
             elif r.get("type") == "response_item" and p.get("type") == "message":
                 s = _text(p).strip()
                 last = r.get("timestamp", last)
@@ -482,13 +496,18 @@ def chat_turns(task):
                     if any(0 <= at - when < 300 and {agent["terminal"], agent.get("name")} & to for when, to in sends):
                         sender = "the orchestrator"
                     cur.append(f"TO {ROLE} from {sender}: " + _clip(s, 2000))
+                    if role == "orchestrator" and s.startswith("drovr: task "):  # a step drovr handed it, not the person
+                        sender, s = "drovr", s.split("\n\nThe person's guidance:")[0]
+                    msgs.append({"kind": "to", "from": sender.removeprefix("the "), "to": role, "text": s, "ts": last})
                 elif p.get("role") == "assistant" and s:
                     if p.get("phase") == "final_answer":
                         cur.append(f"{ROLE} REPLY: " + _clip(s, 3000))
+                        msgs.append({"kind": "reply", "from": role, "text": s, "ts": last})
                     else:
                         cur.append(f"{ROLE} working note: " + _clip(s, 500))
+                        msgs.append({"kind": "note", "from": role, "text": s, "ts": last})
         if cur:
-            turns.append({"ts": last, "role": role, "lines": cur + [f"({ROLE} has not finished this turn)"], "done": False})
+            turns.append({"ts": last, "role": role, "lines": cur + [f"({ROLE} has not finished this turn)"], "msgs": msgs, "done": False})
     return sorted(turns, key=lambda t: t["ts"])
 
 
@@ -927,8 +946,11 @@ def cmd_send(a):
 
 
 def cmd_chat(a):
-    turns = chat_turns(load(a.task))
-    print(render(turns[-a.last:] if a.last else turns))
+    if not a.orchestrator and not a.task:
+        sys.exit("drovr: name a task, or --orchestrator")
+    turns = orchestrator_turns() if a.orchestrator else chat_turns(load(a.task))
+    turns = turns[-a.last:] if a.last else turns
+    print(json.dumps([{k: t[k] for k in ("ts", "role", "msgs", "done")} for t in turns]) if a.json else render(turns))
 
 
 # ---------- seeing ----------
@@ -1421,7 +1443,8 @@ def main():
     s.add_argument("--model"); s.add_argument("--ensure", action="store_true", help="start one only if none is running (same model as last time)")
     s.set_defaults(fn=cmd_orchestrator)
     s = sub.add_parser("chat", help="what a task's agents and the messages to them said, without tool output")
-    s.add_argument("task"); s.add_argument("--last", type=int, metavar="N", help="only the last N turns"); s.set_defaults(fn=cmd_chat)
+    s.add_argument("task", nargs="?"); s.add_argument("--orchestrator", action="store_true", help="the orchestrator's own chat instead")
+    s.add_argument("--json", action="store_true"); s.add_argument("--last", type=int, metavar="N", help="only the last N turns"); s.set_defaults(fn=cmd_chat)
 
     s = sub.add_parser("ls", help="tasks by repo with what each needs"); s.add_argument("--json", action="store_true"); s.set_defaults(fn=cmd_ls)
     s = sub.add_parser("show", help="one task's summary"); s.add_argument("task"); s.set_defaults(fn=cmd_show)
