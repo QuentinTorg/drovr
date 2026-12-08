@@ -172,7 +172,7 @@ export default class Tasks extends View {
             .child(div().flex_none().w(10).text_color(t.mark === "error" ? c.blocked : mine ? c.accent : c.dim).child(MARK[t.mark] ?? "·"))
             .child(div().flex_1().min_w(0).truncate().text_color(mine ? c.foreground : c.muted).when(mine, (el) => el.font_semibold()).child(t.name)))
         .child(div().id(`ask-${t.key}`).pl(16).text_size(12).text_color(mine ? c.muted : c.dim).when(!open, (el) => el.truncate())
-          .when(!t.error && brief(s.ask) !== s.ask, (el) => el.tooltip(s.ask))
+          .when(!t.error && !!s.ask && brief(s.ask) !== s.ask, (el) => el.tooltip(String(s.ask)))
           .child(t.error ? `status failed: ${t.error}` : brief(s.ask) || "no status yet"))
         .when(prs.length + folded > 0, (el) => el.child(h_flex().pl(16).gap(6).flex_wrap().items_center()
           .children(prs.map((p) => pr(t, p)))
