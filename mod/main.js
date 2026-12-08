@@ -1,11 +1,12 @@
 // drovr's task list: tasks by repo, each with one short ask and its pull requests. What
 // needs you is on top and marked; parked tasks are folded at the bottom. Click a task to
-// go to its tab and read its summary; click a pull request number to open it.
+// go to its tab and read its summary; click a pull request number to open it; "chat" opens a
+// small window with the task's latest messages and a box to write to its agents.
 // The data is `drovr ls --json`, asked of this computer and every connected machine.
 
 import { View, div } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
-import { exec, spaces, machines, focused, run, theme, window, checking } from "herdr";
+import { v_flex, h_flex, InputState, Input, TextView } from "gpui-base";
+import { exec, spaces, machines, focused, run, theme, window, checking, props, openOverlay, closeOverlay } from "herdr";
 
 const EVERY = 4000; // ms between looks; reading the records costs no model call
 // The first sentence: what a glance shows. The whole ask is on hover and in `drovr show`.
@@ -13,9 +14,29 @@ const brief = (text) => (text ?? "").match(/^(.+?[.?!])(\s|$)/s)?.[1] ?? (text ?
 const ORDER = { error: 0, you: 1, waiting: 2, "": 3 };
 const MARK = { error: "!", you: "●", waiting: "○", parked: "z", "": "·" };
 const OPEN = (p) => p.state === "open" || p.state === "draft";
+const opener = () => (window()?.platform === "macos" ? "open" : "xdg-open");
+const openUrl = (url) => exec(opener(), [url]).catch(() => {});
+
+// Plain text as Markdown with its links live: web addresses, and "#599" for the task's own pull requests.
+function linked(text, prs = []) {
+  const url = Object.fromEntries(prs.map((p) => [String(p.number), p.url]));
+  return (text ?? "").split(/(https?:\/\/[^\s)<>]*[^\s)<>.,;:!?'"])/).map((part, i) => i % 2 ? `<${part}>`
+    : part.replace(/[\\`*_[\]<>]/g, "\\$&").replace(/#(\d+)\b/g, (m, n) => (url[n] ? `[#${n}](${url[n]})` : m))).join("");
+}
+
+// The chat as drovr prints it, made readable: who wrote to whom in bold, working notes in italics.
+function chatMarkdown(text) {
+  return (text ?? "").split("\n").map((line) => line
+    .replace(/^--- (.+) ---$/, "\n---\n")
+    .replace(/^TO (\w+) from the (\w+): /, (_m, to, from) => `**${from === "person" ? "you" : from} → ${to.toLowerCase()}:** `)
+    .replace(/^(\w+) REPLY: /, (_m, who) => `**${who.toLowerCase()}:** `)
+    .replace(/^(\w+) working note: /, (_m, who) => `_${who.toLowerCase()}, working:_ `)).join("\n");
+}
 
 export default class Tasks extends View {
   init(_props, cx) {
+    this.chat = props()?.chat ?? null; // opened as the chat window for one task
+    if (this.chat) return this.initChat(cx);
     this.tasks = [];
     this.byMachine = {}; // machine -> its tasks as last heard
     this.problem = null;
@@ -129,12 +150,12 @@ export default class Tasks extends View {
   }
 
   render(cx) {
+    if (this.chat) return this.renderChat(cx);
     const c = theme();
     const here = focused()?.tab;
     const all = this.tasks.map((t) => ({ ...t, key: `${t.on ?? ""}:${t.id}` }));
     const tasks = all.filter((t) => t.mark !== "parked");
     const parked = all.filter((t) => t.mark === "parked");
-    const browser = window()?.platform === "macos" ? "open" : "xdg-open";
 
     // A pull request is its number and a link, with ✓ once the task's reviewer has passed it.
     // Highlighted: nothing but you stands before a merge. Red: conflicts, failing checks or changes requested.
@@ -145,7 +166,7 @@ export default class Tasks extends View {
       .when(!OPEN(p), (el) => el.line_through())
       .hover((el) => el.underline())
       .tooltip([p.state, OPEN(p) && p.review === "passed" && "review passed", p.wait !== p.state && p.wait].filter(Boolean).join(", "))
-      .on_click((_e, cx) => { cx.stop_propagation(); exec(browser, [p.url]).catch(() => {}); })
+      .on_click((_e, cx) => { cx.stop_propagation(); openUrl(p.url); })
       .child(`#${p.number}${OPEN(p) && p.review === "passed" ? "✓" : ""}`);
     // The whole word is the target, not just its text: padding all round, and the press is kept from the row.
     const word = (id, text, fn) => div().id(id).flex_none().px(6).py(2).rounded(4).cursor_pointer().text_size(11).text_color(c.accent)
@@ -179,10 +200,14 @@ export default class Tasks extends View {
         .when(prs.length + folded > 0, (el) => el.child(h_flex().pl(16).gap(6).flex_wrap().items_center()
           .children(prs.map((p) => pr(t, p)))
           .when(folded > 0, (x) => x.child(div().text_size(11).text_color(c.dim).child(`+${folded} done`)))))
-        .when(open && !!s.summary, (el) => el.child(div().pl(16).pt(3).text_size(12).text_color(c.muted).child(s.summary)))
+        .when(open && !!s.summary, (el) => el.child(div().pl(16).pt(3).text_size(12).text_color(c.muted)
+          .child(TextView.markdown(`summary-${t.key}`, linked(s.summary, t.prs))
+            .on_link_click((url, cx) => { cx.stop_propagation(); openUrl(url); }))))
         .when(open, (el) => el.child(div().pl(16).pt(3).text_size(11).text_color(c.dim)
           .child((t.agents ?? []).map((a) => `${a.role} ${a.terminal}${a.ended ? " (ended)" : ""}`).join(" · ") || "no agents")))
         .when(open, (el) => el.child(h_flex().pl(11).pt(2).gap(4)
+          .child(word(`chat-${t.key}`, "chat", () => openOverlay({ mod: "drovr", kind: "window", key: `drovr-chat`, width: 460, height: 560,
+            props: { chat: { id: t.id, on: t.on ?? null, name: t.name } } })))
           .child((t.agents ?? []).some((a) => !a.ended)
             ? word(`park-${t.key}`, "park", (cx) => this.act(t, "park", cx))
             : word(`resume-${t.key}`, "resume", (cx) => this.act(t, "resume", cx)))
@@ -251,5 +276,91 @@ export default class Tasks extends View {
             div().child(`${v.cycles}`),
             word(`set-more-${on}`, "+", (cx) => v.cycles < 20 && this.set(on, "cycles", v.cycles + 1, cx))));
       }));
+  }
+
+  // ---------- the chat window: one task's latest messages, and a box to write to one of its agents ----------
+
+  initChat(cx) {
+    this.text = "";
+    this.agents = [];
+    this.to = null; // the terminal the box writes to; the author's unless another is picked
+    this.input = InputState.new({ placeholder: "Message — Enter sends" });
+    this.input.on("submit", (_e, cx) => this.send(cx));
+    this.input.focus();
+    this.handle = cx.focus_handle();
+    this.scroll = 0;
+    cx.timer.every(EVERY, (cx) => this.loadChat(cx));
+    this.loadChat(cx);
+  }
+
+  loadChat(cx) {
+    if (this.loading) return;
+    this.loading = true;
+    const { id, on } = this.chat;
+    cx.spawn(async (cx) => {
+      try {
+        const [chat, show] = await Promise.all([
+          exec("drovr", ["chat", id, "--last", "3"], { on, timeout: 15000 }),
+          exec("drovr", ["ls", "--json"], { on, timeout: 10000 })]);
+        if (chat.code === 0) this.text = chat.stdout;
+        const t = show.code === 0 ? JSON.parse(show.stdout).find((x) => x.id === id) : null;
+        if (t) {
+          this.agents = (t.agents ?? []).filter((a) => !a.ended);
+          if (!this.agents.some((a) => a.terminal === this.to)) this.to = (this.agents.find((a) => a.role === "author") ?? this.agents[0])?.terminal ?? null;
+        }
+        this.said = chat.code === 0 ? null : chat.stderr.trim();
+      } catch (e) {
+        this.said = String(e?.message ?? e);
+      }
+      this.loading = false;
+      cx.notify();
+    });
+  }
+
+  send(cx) {
+    const message = this.input.value().trim();
+    if (!message || !this.to || this.sending) return;
+    this.sending = true;
+    cx.spawn(async (cx) => {
+      try {
+        const r = await exec("hc", ["send", this.to, message], { on: this.chat.on, timeout: 30000 });
+        if (r.code !== 0) throw new Error(r.stderr.trim() || "hc send failed");
+        this.input.set_value("");
+        this.said = null;
+      } catch (e) {
+        this.said = String(e?.message ?? e); // the message stays in the box to try again
+      }
+      this.sending = false;
+      this.loadChat(cx);
+      cx.notify();
+    });
+  }
+
+  renderChat(cx) {
+    const c = theme();
+    const close = () => closeOverlay(props().overlay);
+    const pick = (a) => div().id(`to-${a.terminal}`).flex_none().px(6).rounded(4).cursor_pointer().text_size(11)
+      .text_color(a.terminal === this.to ? c.foreground : c.dim).when(a.terminal === this.to, (el) => el.bg(c.selected))
+      .hover((el) => el.bg(c.hover))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => { this.to = a.terminal; cx.notify(); }).child(a.role);
+    return v_flex().id("drovr-chat").track_focus(this.handle)
+      .on_key_down((e, cx) => { if (e.key === "escape") { close(); cx.stop_propagation(); } })
+      .size_full().bg(c.popover).text_color(c.foreground).text_size(13)
+      .child(h_flex().px(12).pt(10).pb(6).gap(6).items_center()
+        .child(div().flex_1().min_w(0).truncate().font_semibold().child(this.chat.name))
+        .child(div().id("chat-close").flex_none().px(6).rounded(4).cursor_pointer().text_color(c.dim)
+          .hover((el) => el.bg(c.hover)).on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .on_click(() => close()).child("✕")))
+      .child(div().id("chat-body").flex_1().min_h(0).px(12).overflow_y_scrollbar().text_size(12.5)
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .child(TextView.markdown("chat-text", chatMarkdown(this.text) || "_nothing yet_").selectable(true)
+          .on_link_click((url) => openUrl(url))))
+      .when(!!this.said, (el) => el.child(div().px(12).py(4).text_size(12).text_color(c.blocked).child(this.said)))
+      .child(v_flex().p(10).gap(6)
+        .child(h_flex().gap(4).items_center().text_size(11).text_color(c.dim).child(div().child("to"))
+          .children(this.agents.map(pick)).when(!this.agents.length, (el) => el.child(div().child("no running agent"))))
+        .child(div().on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .child(Input.new(this.input).h(34).px(10).rounded(8).border_1().border_color(c.input).bg(c.background).text_size(12.5).text_color(c.foreground))));
   }
 }
