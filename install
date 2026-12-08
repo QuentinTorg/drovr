@@ -18,7 +18,7 @@ if [ "$1" = service ]; then
 Description=drovr watcher and orchestrator
 
 [Service]
-Environment="PATH=$PATH"
+Environment="PATH=$(printf %s "$PATH" | sed 's/%/%%/g')"
 ExecStart="$HOME/.local/bin/drovr" watch --orchestrator
 Restart=always
 RestartSec=5
@@ -26,8 +26,11 @@ RestartSec=5
 [Install]
 WantedBy=default.target
 EOF
+    hc kill drovr-watch >/dev/null 2>&1 || true  # a watcher started by hand gives way to the service
+    hc rm drovr-watch >/dev/null 2>&1 || true
     systemctl --user daemon-reload
-    systemctl --user enable --now drovr.service
+    systemctl --user enable drovr.service
+    systemctl --user restart drovr.service
     echo "service drovr started (systemctl --user status drovr; stop it for good with: systemctl --user disable --now drovr)"
     exit 0
 fi

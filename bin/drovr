@@ -238,15 +238,23 @@ def herdr_id(name):
 
 
 def watching():
-    """Whether a watcher is running: it leaves a mark every few seconds."""
+    """Whether a watcher is running: it holds a lock on this file for as long as it lives."""
     try:
-        return time.time() - (STATE / "watching").stat().st_mtime < 60
+        with open(STATE / "watching") as f:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return False  # nobody held it
+    except BlockingIOError:
+        return True
     except OSError:
         return False
 
 
 def launch(name, cwd, space, tab, labels, cmd, agent=True):
     """Start a program in a new hc terminal. The Herdr app shows it in the space and tab with these ids."""
+    for t in (hc_json("ls") or {}).get("terminals", []):
+        if t.get("name") == name and not t.get("status"):  # the shell hc left where an earlier one was, for example after a reboot
+            sh("hc", "kill", t["address"], check=False)
+            sh("hc", "rm", t["address"], check=False)
     t = hc_json("run", "--bg", "--no-parent", "--no-notify", "--keep", "--name", name, "--cwd", str(cwd),
                 "--label", f"herdr.space={space}", "--label", f"herdr.tab={tab}",
                 *[x for kv in labels for x in ("--label", kv)], *cmd)
@@ -624,8 +632,11 @@ def cmd_guide(a):
 def orchestrator():
     """The running orchestrator's record, or None if there is none (or hc cannot say)."""
     rec = read_json(ORCH / "record.json")
-    live = live_terminals(agents=True)  # after a reboot hc leaves a plain shell at its address; that is not it
-    return rec if rec and live and rec.get("terminal") in live else None
+    if not rec:
+        return None
+    # After a reboot hc leaves a plain shell at its address, which is not it; one just started may not show as an agent yet.
+    live = live_terminals(agents=time.time() - rec.get("started", 0) > 60)
+    return rec if live and rec.get("terminal") in live else None
 
 
 def terminals():
@@ -758,12 +769,18 @@ def cmd_orchestrator(a):
 
 
 def start_orchestrator(a):
+    ORCH.mkdir(parents=True, exist_ok=True)
+    with open(ORCH / "starting", "w") as lock:  # one at a time, so two callers cannot both start one
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if orchestrator():
+            return
+        if live_terminals() is None:
+            sys.exit(0 if a.ensure else "drovr: hc is not answering")  # it cannot say what is running; try again later
+        launch_orchestrator(a)
+
+
+def launch_orchestrator(a):
     old = read_json(ORCH / "record.json") or {}
-    if live_terminals() is None:
-        sys.exit(0 if a.ensure else "drovr: hc is not answering")  # it cannot say what is running; try again later
-    if old.get("terminal"):  # whatever is left where the last one was
-        sh("hc", "kill", old["terminal"], check=False)
-        sh("hc", "rm", old["terminal"], check=False)
     model = a.model or old.get("model")
     ORCH.mkdir(parents=True, exist_ok=True)
     # Codex gives its shell a fresh environment, so the orchestrator gets its own way to call this
@@ -1005,6 +1022,8 @@ def cmd_watch(a):
     me = str(Path(__file__).resolve())
     running, again, last_sweep = {}, set(), time.time()
     STATE.mkdir(parents=True, exist_ok=True)
+    only = open(STATE / "watching", "w")
+    fcntl.flock(only, fcntl.LOCK_EX)  # one watcher at a time: a second one waits here until the first is gone
 
     def start(task_id):
         if task_id in running and running[task_id].poll() is None:
@@ -1023,7 +1042,6 @@ def cmd_watch(a):
         if a.orchestrator:
             start(ORCHESTRATOR)
         for line in proc.stdout:  # hc sends a heartbeat every few seconds, so this loop keeps turning
-            (STATE / "watching").touch()
             for task_id in [t for t in again if running[t].poll() is not None]:
                 again.discard(task_id)
                 start(task_id)
@@ -1084,6 +1102,8 @@ def cmd_park(a):
 
 
 def cmd_resume(a):
+    if a.all and (a.task or a.prompt):
+        sys.exit("drovr: --all takes no task or prompt")
     sweep(quiet=True)  # so an agent lost in a reboot is known to have ended
     if a.all:  # after a reboot: every agent that ended on a task that is not parked, back in its session
         for task in all_tasks():
