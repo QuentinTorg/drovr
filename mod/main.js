@@ -139,7 +139,7 @@ export default class Tasks extends View {
     // A pull request is its number and a link, with ✓ once the task's reviewer has passed it.
     // Highlighted: nothing but you stands before a merge. Red: conflicts, failing checks or changes requested.
     // Plain: open but waiting (hover says for what). Struck through: merged or closed.
-    const pr = (t, p) => div().id(`pr-${t.key}-${p.number}`).flex_none().cursor_pointer().text_size(12)
+    const pr = (t, p) => div().id(`pr-${t.key}-${p.url}`).flex_none().cursor_pointer().text_size(12)
       .text_color(!OPEN(p) ? c.dim : !p.wait || p.wait === "draft" ? c.done
         : p.conflicts || p.checks === "fail" || p.review === "changes" ? c.blocked : c.muted)
       .when(!OPEN(p), (el) => el.line_through())

@@ -107,11 +107,16 @@ def hc_json(*args):
         return None
 
 
+def cut(s, n):
+    """s in at most n characters, cut at a word boundary, so a name is never left mid-word."""
+    n = max(n, 1)
+    if len(s) > n:
+        s = s[:n + 1].rsplit("-", 1)[0] if "-" in s[:n + 1] else s[:n]
+    return s.strip("-")
+
+
 def slug(text):
-    s = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
-    if len(s) > 32:  # cut at a word boundary, so a name is never left mid-word
-        s = s[:33].rsplit("-", 1)[0] if "-" in s[:33] else s[:32]
-    return s.strip("-") or "task"
+    return cut(re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-"), 32) or "task"
 
 
 def brief(text):
@@ -243,7 +248,8 @@ def resolve_logs(task):
 
 def herdr_id(name):
     """The id of the Herdr app space or tab that drovr's terminals for `name` go in."""
-    return f"drovr-{slug(name)}"
+    # Cut as it always was, so spaces made before task ids grew longer keep their id.
+    return f"drovr-{re.sub(r'[^a-z0-9]+', '-', name.lower()).strip('-')[:24] or 'task'}"
 
 
 def watching():
@@ -287,7 +293,7 @@ def start_agent(task, role, prompt, model=None, resume=False):
     live = live_terminals() or set()
     if any(x["role"] == role and x["terminal"] in live and not x.get("ended") for x in task["agents"]):
         sys.exit(f"drovr: '{task['id']}' already has a running {role}; give the new agent another role name")
-    name = f"{task['id']}-{role}"[:32]
+    name = f"{cut(task['id'], 31 - len(role))}-{role}"  # hc allows 32 characters: shorten the task, never the role
     old = next((x["log"] for x in task["agents"] if x["role"] == role and x.get("log")), None) if resume else None
     session = re.search(r"([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$", old or "")
     if resume and not session:
@@ -959,8 +965,10 @@ def refresh_prs(task):
     names = task_branches(task)
     places = branch_places(task, names)
     listed = {d: repo_prs(d) for d in places}
-    if any(v is None for v in listed.values()):
-        return  # gh cannot say for one of them: change nothing rather than drop what it would have found
+    if listed.get(task["repo"], []) is None:
+        return  # gh cannot say for the task's own repo: change nothing rather than drop what it would have found
+    # A submodule gh cannot read (not on GitHub, no access) must not stop the rest; its pull requests keep their last state.
+    listed = {d: v for d, v in listed.items() if v is not None}
     verdicts = {r["pr"]: r["verdict"] for r in (task.get("status") or {}).get("reviews") or []}
     prs = {p["url"]: p for p in task.get("prs") or []}  # one too old for GitHub's list keeps its last state
     for p in (p for d, ps in listed.items() for p in ps if p["headRefName"] in places[d]):
