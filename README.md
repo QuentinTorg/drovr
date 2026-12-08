@@ -12,10 +12,14 @@ drovr orchestrator   # optional: an agent that takes the steps your guidance all
 drovr ls             # tasks by repo, with what each needs
 drovr show <task>    # the summary
 drovr catchup <task> # longer reminder after time away
+drovr park <task>    # agents end; worktree, record and pull requests stay
+drovr resume <task>  # back in the same session, also after a reboot
 drovr close <task>   # agents, worktree, record; refuses if work would be lost
 ```
 
-`./install` puts `drovr` on your PATH and, if the [Herdr app](https://herdr.dev) has been opened once, adds a layout named `drovr` whose sidebar is the task list: tasks by repo, what needs you on top, click one for its tab and summary. Each repo is a space and each task a tab, with its agents side by side. Run it again after updating drovr, and on each computer you open the app on.
+`./install` puts `drovr` on your PATH and, if the [Herdr app](https://herdr.dev) has been opened once, adds a layout named `drovr` whose sidebar is the task list: tasks by repo, what needs you on top, parked ones folded below, click one for its tab and summary. Each repo is a space and each task a tab, with its agents side by side. Run it again after updating drovr, and on each computer you open the app on.
+
+A task's pull requests are found through `gh` by the branches its worktree has been on. Each shows as its number: marked when it can be merged now, otherwise with what it waits for (draft, checks, conflicts, or the one below it in a stack).
 
 Records live in `~/.local/state/drovr/tasks/`. Anything can read them: a Herdr mod, an orchestrator, a script.
 
