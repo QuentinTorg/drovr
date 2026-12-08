@@ -614,7 +614,7 @@ def cmd_guide(a):
 def orchestrator():
     """The running orchestrator's record, or None if there is none (or hc cannot say)."""
     rec = read_json(ORCH / "record.json")
-    live = live_terminals()
+    live = live_terminals(agents=True)  # after a reboot hc leaves a plain shell at its address; that is not it
     return rec if rec and live and rec.get("terminal") in live else None
 
 
@@ -736,7 +736,14 @@ def retry_wakes():
 
 def cmd_orchestrator(a):
     if orchestrator():
-        sys.exit("drovr: an orchestrator is already running")
+        sys.exit(0 if a.ensure else "drovr: an orchestrator is already running")
+    old = read_json(ORCH / "record.json") or {}
+    if a.ensure and live_terminals() is None:
+        sys.exit(0)  # hc cannot say what is running; try again later
+    if old.get("terminal"):  # whatever is left where the last one was
+        sh("hc", "kill", old["terminal"], check=False)
+        sh("hc", "rm", old["terminal"], check=False)
+    model = a.model or old.get("model")
     ORCH.mkdir(parents=True, exist_ok=True)
     # Codex gives its shell a fresh environment, so the orchestrator gets its own way to call this
     # drovr: same state folders, and marked as the orchestrator so what it starts is recorded as its.
@@ -751,8 +758,8 @@ def cmd_orchestrator(a):
     started = time.time()
     # Space and tab ids no repo or task can get.
     terminal = launch("drovr-orchestrator", ORCH, "drovr", "drovr", ["drovr.role=orchestrator"],
-                      ["codex"] + (["-m", a.model] if a.model else []))
-    write_json(ORCH / "record.json", {"terminal": terminal, "started": started})
+                      ["codex"] + (["-m", model] if model else []))
+    write_json(ORCH / "record.json", {"terminal": terminal, "started": started, "model": model})
     print(f"orchestrator started ({terminal})")
 
 
@@ -966,7 +973,7 @@ def cmd_sweep(a):
     retry_wakes()
 
 
-HOUSEKEEPING, PRS = "/sweep", "/prs"  # not possible task ids
+HOUSEKEEPING, PRS, ORCHESTRATOR = "/sweep", "/prs", "/orchestrator"  # not possible task ids
 
 
 def cmd_watch(a):
@@ -978,7 +985,8 @@ def cmd_watch(a):
         if task_id in running and running[task_id].poll() is None:
             again.add(task_id)  # one job per task at a time; run once more when it ends
         else:
-            args = {HOUSEKEEPING: ["sweep", "--quiet"], PRS: ["prs"]}.get(task_id) or ["status", "--settle", task_id]
+            args = {HOUSEKEEPING: ["sweep", "--quiet"], PRS: ["prs"], ORCHESTRATOR: ["orchestrator", "--ensure"]}.get(task_id) \
+                or ["status", "--settle", task_id]
             running[task_id] = subprocess.Popen([sys.executable, me, *args])
 
     while True:
@@ -987,6 +995,8 @@ def cmd_watch(a):
             start(task["id"])
         start(HOUSEKEEPING)
         start(PRS)
+        if a.orchestrator:
+            start(ORCHESTRATOR)
         for line in proc.stdout:  # hc sends a heartbeat every few seconds, so this loop keeps turning
             for task_id in [t for t in again if running[t].poll() is not None]:
                 again.discard(task_id)
@@ -995,6 +1005,8 @@ def cmd_watch(a):
                 last_sweep = time.time()
                 start(HOUSEKEEPING)
                 start(PRS)
+                if a.orchestrator:
+                    start(ORCHESTRATOR)
                 for task in all_tasks():
                     if task.get("error"):  # a status job failed (model or network); try again
                         start(task["id"])
@@ -1046,11 +1058,23 @@ def cmd_park(a):
 
 
 def cmd_resume(a):
+    sweep(quiet=True)  # so an agent lost in a reboot is known to have ended
+    if a.all:  # after a reboot: every agent that ended on a task that is not parked, back in its session
+        for task in all_tasks():
+            for x in [] if task.get("parked") or not os.path.isdir(task["worktree"]) else list(task["agents"]):
+                if x.get("ended") and x.get("log"):
+                    try:
+                        start_agent(load(task["id"]), x["role"], None, resume=True)
+                        print(f"{task['id']}: {x['role']} resumed")
+                    except SystemExit as e:
+                        print(e, file=sys.stderr)
+        return
+    if not a.task:
+        sys.exit("drovr: name a task, or use --all")
     task = load(a.task)
     if not os.path.isdir(task["worktree"]):
         sys.exit(f"drovr: cannot resume '{task['id']}': its worktree is gone")
-    sweep(quiet=True)  # so an agent lost in a reboot is known to have ended
-    start_agent(load(a.task), a.role, a.prompt, a.model, resume=True)
+    start_agent(task, a.role, a.prompt, a.model, resume=True)
     print(f"{a.task}: {a.role} resumed")
     with contextlib.suppress(Exception):  # an interrupted turn is not running: say what the task really waits for
         refresh(a.task, True)
@@ -1109,7 +1133,8 @@ def main():
     s.add_argument("task"); s.add_argument("text", nargs="?"); s.set_defaults(fn=cmd_guide)
 
     s = sub.add_parser("orchestrator", help="start the orchestrator; the watcher hands it the steps your guidance allows")
-    s.add_argument("--model"); s.set_defaults(fn=cmd_orchestrator)
+    s.add_argument("--model"); s.add_argument("--ensure", action="store_true", help="start one only if none is running (same model as last time)")
+    s.set_defaults(fn=cmd_orchestrator)
     s = sub.add_parser("chat", help="what a task's agents and the messages to them said, without tool output")
     s.add_argument("task"); s.add_argument("--last", type=int, metavar="N", help="only the last N turns"); s.set_defaults(fn=cmd_chat)
 
@@ -1121,12 +1146,14 @@ def main():
     s.add_argument("task"); s.add_argument("ask"); s.set_defaults(fn=cmd_flag)
     s = sub.add_parser("catchup", help="longer reminder of a task, from its whole chat"); s.add_argument("task"); s.set_defaults(fn=cmd_catchup)
     s = sub.add_parser("watch", help="refresh status whenever an agent's turn ends"); s.set_defaults(fn=cmd_watch)
+    s.add_argument("--orchestrator", action="store_true", help="also keep an orchestrator running")
     s = sub.add_parser("sweep", help="note agents and worktrees that are gone"); s.set_defaults(fn=cmd_sweep)
     s.add_argument("--quiet", action="store_true")
     s = sub.add_parser("prs", help="look up every task's pull requests now"); s.set_defaults(fn=cmd_prs)
     s = sub.add_parser("park", help="put a task aside: agents end; worktree, record and pull requests stay"); s.add_argument("task"); s.set_defaults(fn=cmd_park)
     s = sub.add_parser("resume", help="pick a parked task (or one whose agent ended) back up in its earlier session")
-    s.add_argument("task"); s.add_argument("prompt", nargs="?"); s.add_argument("--role", default="author"); s.add_argument("--model"); s.set_defaults(fn=cmd_resume)
+    s.add_argument("task", nargs="?"); s.add_argument("prompt", nargs="?"); s.add_argument("--role", default="author"); s.add_argument("--model")
+    s.add_argument("--all", action="store_true", help="every ended agent of every task that is not parked, for example after a reboot"); s.set_defaults(fn=cmd_resume)
     s = sub.add_parser("close", help="end a task: agents, worktree, record"); s.add_argument("task"); s.add_argument("--force", action="store_true"); s.set_defaults(fn=cmd_close)
 
     a = p.parse_args()

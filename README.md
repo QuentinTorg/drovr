@@ -21,6 +21,8 @@ drovr close <task>   # agents, worktree, record; refuses if work would be lost
 
 A task's pull requests are found through `gh` by the branches its worktree has been on. Each shows as its number: marked when it can be merged now, otherwise with what it waits for (draft, checks, conflicts, not reviewed, changes requested, or the one below it in a stack). A ✓ means the task's reviewer agent has passed it, as read from the chat by the status job.
 
+`./install service` keeps `drovr watch --orchestrator` running as a user service, so status and the orchestrator come back by themselves after a crash or reboot. Agents do not: `drovr resume --all` reopens every ended agent of every task that is not parked, each in its earlier session.
+
 Records live in `~/.local/state/drovr/tasks/`. Anything can read them: a Herdr mod, an orchestrator, a script.
 
 How you work is plain text: copy `prompts/guidance.md` to `~/.config/drovr/guidance.md` and edit it. Add something for one task with `drovr guide <task> "..."`.
