@@ -449,6 +449,8 @@ def next_status(task, turns, states="", final=True):
             {k: prev.get(k, "") for k in ("ask", "next", "summary")}))
     if states:
         parts.append("AGENTS RIGHT NOW: " + states)
+    if task.get("prs"):  # from GitHub, so a merge the chat never mentions is still known
+        parts.append("PULL REQUESTS NOW: " + ", ".join(f"#{p['number']} {p['state']}" for p in task["prs"]))
     parts.append("CHAT SINCE THEN:\n" + render(shown + [t for t in turns if not t["done"]]))
     status = json.loads(model_call("status.md", "\n\n".join(parts), STATUS_MODEL, STATUS_SCHEMA))
     for t in new:
@@ -493,6 +495,8 @@ def refresh(task_id, settle, tries=2):
         if prev.get("updated") != based or t.get("parked"):
             return False  # someone (a flag, another job, a park) wrote while the model ran; theirs stands
         if prev.get("flagged") and not heard:  # a flag holds until the person has said something
+            if ENDED in prev["ask"]:
+                status["before"] = dict(status)  # the newest reading, put back when the agents are resumed
             status.update(next="you", ask=prev["ask"], flagged=True)
         # Steps taken since the person was last involved; an agent working in between does not reset it.
         unseen = 0 if status["next"] == "you" else (0 if heard else t.get("unseen", 0)) + (status["next"] == "orchestrator")
@@ -803,7 +807,7 @@ def refresh_prs(task):
         prev = t.get("status") or {}
         landed = new and not live and any(p["state"] in ("open", "draft") for p in t.get("prs") or [])
         t["prs"], t["branches"] = new, names
-        if landed and not prev.get("flagged"):  # looks finished: say so once, unless a question is being held for the person
+        if landed:  # looks finished: say so once; a question held for the person (often "merge it?") is out of date now
             t["status"] = {"summary": "", "upto": {}, **prev, "next": "you", "updated": now(), "handed": False,
                            "flagged": True, "ask": "Its pull requests are all merged or closed; close it?"}
     update(task["id"], change)
