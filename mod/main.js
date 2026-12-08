@@ -8,6 +8,8 @@ import { v_flex, h_flex } from "gpui-base";
 import { exec, spaces, machines, focused, run, theme, window, checking } from "herdr";
 
 const EVERY = 4000; // ms between looks; reading the records costs no model call
+// The first sentence: what a glance shows. The whole ask is on hover and in `drovr show`.
+const brief = (text) => (text ?? "").match(/^(.+?[.?!])(\s|$)/s)?.[1] ?? (text ?? "");
 const ORDER = { error: 0, you: 1, waiting: 2, "": 3 };
 const MARK = { error: "!", you: "●", waiting: "○", parked: "z", "": "·" };
 const OPEN = (p) => p.state === "open" || p.state === "draft";
@@ -169,8 +171,9 @@ export default class Tasks extends View {
           h_flex().gap(6).items_center()
             .child(div().flex_none().w(10).text_color(t.mark === "error" ? c.blocked : mine ? c.accent : c.dim).child(MARK[t.mark] ?? "·"))
             .child(div().flex_1().min_w(0).truncate().text_color(mine ? c.foreground : c.muted).when(mine, (el) => el.font_semibold()).child(t.name)))
-        .child(div().pl(16).text_size(12).text_color(mine ? c.muted : c.dim).when(!open, (el) => el.truncate())
-          .child(t.error ? `status failed: ${t.error}` : s.ask ?? "no status yet"))
+        .child(div().id(`ask-${t.key}`).pl(16).text_size(12).text_color(mine ? c.muted : c.dim).when(!open, (el) => el.truncate())
+          .when(!t.error && brief(s.ask) !== s.ask, (el) => el.tooltip(s.ask))
+          .child(t.error ? `status failed: ${t.error}` : brief(s.ask) || "no status yet"))
         .when(prs.length + folded > 0, (el) => el.child(h_flex().pl(16).gap(6).flex_wrap().items_center()
           .children(prs.map((p) => pr(t, p)))
           .when(folded > 0, (x) => x.child(div().text_size(11).text_color(c.dim).child(`+${folded} done`)))))

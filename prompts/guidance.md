@@ -6,5 +6,5 @@
 
 ## How to do the work
 
-- Each task gets its own worktree and an independent reviewer.
+- Each task gets its own worktree, and an independent reviewer when the review loop is on.
 - Start agents with plain `codex` unless I say otherwise.
