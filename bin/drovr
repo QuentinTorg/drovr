@@ -219,24 +219,36 @@ def launch(name, cwd, space, tab, labels, cmd):
     return t["address"]
 
 
-def start_agent(task, role, prompt, model=None):
+def start_agent(task, role, prompt, model=None, resume=False):
+    """Start an agent on a task. With resume, it picks up the Codex session the last agent in that role left."""
     live = live_terminals() or set()
     if any(x["role"] == role and x["terminal"] in live and not x.get("ended") for x in task["agents"]):
         sys.exit(f"drovr: '{task['id']}' already has a running {role}; give the new agent another role name")
     name = f"{task['id']}-{role}"[:32]
-    cmd = ["codex"] + (["-m", model] if model else []) + ([prompt] if prompt else [])
+    old = next((x["log"] for x in task["agents"] if x["role"] == role and x.get("log")), None) if resume else None
+    session = re.search(r"([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$", old or "")
+    if resume and not session:
+        sys.exit(f"drovr: '{task['id']}' has no earlier {role} session to resume; start one with: drovr add {task['id']} {role} \"<prompt>\"")
+    if session:  # hc may have left a plain shell where the old agent was
+        for x in task["agents"]:
+            if x["role"] == role and x["terminal"] in live:
+                sh("hc", "kill", x["terminal"], check=False)
+                sh("hc", "rm", x["terminal"], check=False)
+    cmd = ["codex"] + (["resume", session[1]] if session else []) + (["-m", model] if model else []) + ([prompt] if prompt else [])
     started = time.time()
     # One space per repo, one tab per task.
     terminal = launch(name, task["worktree"], herdr_id(Path(task["repo"]).name), herdr_id(task["id"]),
                       [f"drovr.task={task['id']}", f"drovr.role={role}"], cmd)
     taken = {x.get("log") for t in all_tasks() for x in t["agents"]}
     # The first prompt is not sent through hc, so note here who gave it.
-    agent = {"role": role, "terminal": terminal, "name": name, "started": started, "log": None,
+    agent = {"role": role, "terminal": terminal, "name": name, "started": started, "log": old,
              "first_from": "the orchestrator" if os.environ.get("DROVR_FROM") == "orchestrator" else "the person"}
 
     def change(t):
         t["agents"] = [x for x in t["agents"] if x["role"] != role] + [agent]
     update(task["id"], change)  # on record as soon as it runs; the log is found once its session opens
+    if old:  # a resumed session keeps writing to the log it had
+        return agent
     agent["log"] = find_session_log(task["worktree"], started, taken, wait=30 if prompt else 0)
     if agent["log"]:
         update(task["id"], lambda t: [x.update(log=agent["log"]) for x in t["agents"] if x["terminal"] == terminal] or None)
@@ -438,6 +450,8 @@ def next_status(task, turns, states="", final=True):
 
 def refresh(task_id, settle, tries=2):
     task = load(task_id)
+    if task.get("parked"):
+        return
     if resolve_logs(task):
         logs = {x["terminal"]: x["log"] for x in task["agents"]}
 
@@ -493,6 +507,7 @@ def cmd_status(a):
         msg = f"{type(e).__name__}: {e}"[:300]
         update(a.task, lambda t: t.update(error=msg))
         sys.exit(f"drovr: status for '{a.task}' failed: {msg}")
+    refresh_prs(load(a.task))  # an agent may just have opened one
 
 
 def cmd_flag(a):
@@ -672,7 +687,7 @@ def cmd_ls(a):
     def mark(t):
         """error: status could not be refreshed; you: needs the person; waiting: a step no orchestrator has yet."""
         s = t.get("status") or {}
-        return ("error" if t.get("error") else "you" if s.get("next") == "you"
+        return ("error" if t.get("error") else "you" if s.get("next") == "you" else "parked" if t.get("parked")
                 else "waiting" if s.get("next") == "orchestrator" and (s.get("handed") is not True or s.get("handed_to") != orch) else "")
     if a.json:  # what a viewer needs, so it does not have to repeat any of this
         print(json.dumps([{**t, "mark": mark(t), "repo_name": Path(t["repo"]).name,
@@ -687,12 +702,12 @@ def cmd_ls(a):
     for repo, ts in by_repo.items():
         need = sum(1 for t in ts if (t.get("status") or {}).get("next") == "you")
         print(f"{repo}" + (f"  ({need} need you)" if need else ""))
-        for t in ts:
+        for t in sorted(ts, key=lambda t: mark(t) == "parked"):
             s = t.get("status") or {}
-            # ● needs you; ○ a step for the orchestrator that has not reached one; ! status could not be refreshed
-            sign = {"error": "!", "you": "●", "waiting": "○", "": " "}[mark(t)]
+            # ● needs you; ○ a step for the orchestrator that has not reached one; ! status could not be refreshed; z parked
+            sign = {"error": "!", "you": "●", "waiting": "○", "parked": "z", "": " "}[mark(t)]
             note = " (worktree gone)" if t.get("worktree_gone") else ""
-            print(f"  {sign} {t['name']} — {s.get('ask', 'no status yet')}{note}")
+            print(f"  {sign} {t['name']} — {s.get('ask', 'no status yet')}{note}" + (f"   {pr_text(t)}" if t.get("prs") else ""))
 
 
 def cmd_show(a):
@@ -703,7 +718,87 @@ def cmd_show(a):
         print(f"next: {s['next']}   updated: {s['updated']}\n\n{s['summary']}")
     if t.get("error"):
         print(f"\nstatus could not be refreshed: {t['error']}")
+    for p in t.get("prs") or []:
+        print(f"#{p['number']} {p['state']}" + (f", {p['wait']}" if p["wait"] else "") + f"  {p['url']}")
     print("\nagents: " + (", ".join(f"{x['role']} ({'ended' if x.get('ended') else x['terminal']})" for x in t["agents"]) or "none"))
+
+
+# ---------- pull requests ----------
+
+BAD = {"FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"}
+RUNNING = {"QUEUED", "IN_PROGRESS", "PENDING", "EXPECTED", "WAITING", "REQUESTED"}
+
+
+def task_branches(task):
+    """Every branch the task's worktree has been on. Remembered in the record, so it outlives the worktree."""
+    found, wt = set(task.get("branches") or []), task["worktree"]
+    if os.path.isdir(wt):
+        log = sh("git", "reflog", "--format=%gs", "HEAD", cwd=wt, check=False).stdout
+        for pair in re.findall(r"^checkout: moving from (\S+) to (\S+)$", log, re.M):
+            found.update(pair)
+        found.add(sh("git", "rev-parse", "--abbrev-ref", "HEAD", cwd=wt, check=False).stdout.strip())
+    return sorted(found - {"", "HEAD"})
+
+
+def repo_prs(repo, cache={}):
+    """The repo's recent pull requests as GitHub lists them, or None when gh cannot say. Asked once per run."""
+    if repo not in cache:
+        try:
+            r = sh("gh", "pr", "list", "--state", "all", "--limit", "200", "--json",
+                   "number,url,state,isDraft,headRefName,baseRefName,isCrossRepository,mergeable,statusCheckRollup",
+                   cwd=repo, check=False, timeout=60)
+            cache[repo] = json.loads(r.stdout) if r.returncode == 0 else None
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            cache[repo] = None
+    return cache[repo]
+
+
+def refresh_prs(task):
+    """Find the task's pull requests by its branches and note what each waits for. No model."""
+    listed = repo_prs(task["repo"]) if os.path.isdir(task["repo"]) else None
+    if listed is None:
+        return
+    names = task_branches(task)
+    prs = {p["number"]: p for p in task.get("prs") or []}  # one too old for GitHub's list keeps its last state
+    for p in listed:
+        if p["headRefName"] not in names or p.get("isCrossRepository"):
+            continue
+        checks = {c.get("conclusion") or c.get("state") or c.get("status") for c in p.get("statusCheckRollup") or []}
+        prs[p["number"]] = {
+            "number": p["number"], "url": p["url"], "head": p["headRefName"], "base": p["baseRefName"],
+            "state": "draft" if p["state"] == "OPEN" and p.get("isDraft") else p["state"].lower(),
+            "checks": "fail" if checks & BAD else "running" if checks & RUNNING else "pass" if checks else "",
+            "conflicts": p.get("mergeable") == "CONFLICTING"}
+    live = {p["head"]: p for p in prs.values() if p["state"] in ("open", "draft")}
+
+    def depth(p, seen=()):  # how many of the task's open pull requests it is stacked on
+        below = live.get(p["base"])
+        return 0 if below is None or below["number"] in seen else 1 + depth(below, (*seen, p["number"]))
+    for p in prs.values():
+        below = live.get(p["base"])
+        # Why it cannot be merged right now; empty when it can.
+        p["wait"] = ("" if p["state"] not in ("open", "draft") else f"after #{below['number']}" if below
+                     else "conflicts" if p["conflicts"] else "checks failing" if p["checks"] == "fail"
+                     else "checks running" if p["checks"] == "running" else "draft" if p["state"] == "draft" else "")
+    new = sorted(prs.values(), key=lambda p: (p["state"] not in ("open", "draft"), depth(p) if p["head"] in live else 0, p["number"]))
+    if new == (task.get("prs") or []) and names == (task.get("branches") or []):
+        return
+
+    def change(t):
+        landed = new and not live and any(p["state"] in ("open", "draft") for p in t.get("prs") or [])
+        t["prs"], t["branches"] = new, names
+        if landed:  # looks finished: say so once
+            prev = t.get("status") or {}
+            t["status"] = {"summary": "", "upto": {}, **prev, "next": "you", "updated": now(), "handed": False,
+                           "flagged": True, "ask": "Its pull requests are all merged or closed; close it?"}
+    update(task["id"], change)
+
+
+def pr_text(task):
+    prs = task.get("prs") or []
+    done = sum(1 for p in prs if p["state"] in ("merged", "closed"))
+    shown = [f"#{p['number']}" + ("✓" if not p["wait"] else f" ({p['wait']})") for p in prs if p["state"] in ("open", "draft")]
+    return "  ".join(shown + ([f"[{done} merged or closed]"] if done else []))
 
 
 # ---------- watching and cleanup ----------
@@ -717,6 +812,8 @@ def sweep(quiet=False):
 
     An ended agent stays in the record, marked, because its log is still the task's history.
     """
+    for task in all_tasks():
+        refresh_prs(task)
     live = live_terminals(agents=True)
     if live is None:  # hc is down or restarting: we know nothing, so change nothing
         return
@@ -791,6 +888,37 @@ def cmd_watch(a):
         time.sleep(5)
 
 
+def end_agents(task):
+    for agent in task["agents"]:
+        if not agent.get("ended"):
+            sh("hc", "kill", agent["terminal"], check=False)
+            sh("hc", "rm", agent["terminal"], check=False)
+
+
+def cmd_park(a):
+    """Put a task aside: its agents end; its worktree, record, chat and pull requests stay."""
+    def change(t):  # on record first, so the agents ending is not taken for a surprise
+        for x in t["agents"]:
+            x["ended"] = True
+        t["parked"] = now()
+        if t.get("status"):
+            t["status"].update(next="nobody", handed=False, flagged=False)
+    task = load(a.task)
+    update(a.task, change)
+    end_agents(task)
+    print(f"parked {a.task}")
+
+
+def cmd_resume(a):
+    task = load(a.task)
+    if not os.path.isdir(task["worktree"]):
+        sys.exit(f"drovr: cannot resume '{task['id']}': its worktree is gone")
+    sweep(quiet=True)  # so an agent lost in a reboot is known to have ended
+    start_agent(load(a.task), a.role, a.prompt, a.model, resume=True)
+    update(a.task, lambda t: t.pop("parked", None) and None)
+    print(f"{a.task}: {a.role} resumed")
+
+
 def cmd_close(a):
     task = load(a.task)
     wt = task["worktree"]
@@ -810,10 +938,7 @@ def cmd_close(a):
             problems.append(f"branch '{branch}' exists only here and is not merged")
         if problems:
             sys.exit(f"drovr: not closing '{task['id']}': {', '.join(problems)}. Use --force to discard.")
-    for agent in task["agents"]:
-        if not agent.get("ended"):
-            sh("hc", "kill", agent["terminal"], check=False)
-            sh("hc", "rm", agent["terminal"], check=False)
+    end_agents(task)
     if os.path.isdir(wt):
         # Without --force git itself refuses if an agent wrote something after the check above.
         removed = sh("git", "worktree", "remove", *(["--force"] if a.force else []), wt, cwd=task["repo"], check=False)
@@ -854,8 +979,11 @@ def main():
     s.add_argument("task"); s.add_argument("ask"); s.set_defaults(fn=cmd_flag)
     s = sub.add_parser("catchup", help="longer reminder of a task, from its whole chat"); s.add_argument("task"); s.set_defaults(fn=cmd_catchup)
     s = sub.add_parser("watch", help="refresh status whenever an agent's turn ends"); s.set_defaults(fn=cmd_watch)
-    s = sub.add_parser("sweep", help="drop records of agents and worktrees that are gone"); s.set_defaults(fn=cmd_sweep)
+    s = sub.add_parser("sweep", help="note agents and worktrees that are gone, and look up pull requests"); s.set_defaults(fn=cmd_sweep)
     s.add_argument("--quiet", action="store_true")
+    s = sub.add_parser("park", help="put a task aside: agents end; worktree, record and pull requests stay"); s.add_argument("task"); s.set_defaults(fn=cmd_park)
+    s = sub.add_parser("resume", help="pick a parked task (or one whose agent ended) back up in its earlier session")
+    s.add_argument("task"); s.add_argument("prompt", nargs="?"); s.add_argument("--role", default="author"); s.add_argument("--model"); s.set_defaults(fn=cmd_resume)
     s = sub.add_parser("close", help="end a task: agents, worktree, record"); s.add_argument("task"); s.add_argument("--force", action="store_true"); s.set_defaults(fn=cmd_close)
 
     a = p.parse_args()
