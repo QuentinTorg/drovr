@@ -15,7 +15,7 @@ drovr catchup <task> # longer reminder after time away
 drovr close <task>   # agents, worktree, record; refuses if work would be lost
 ```
 
-`./install` puts `drovr` on your PATH and, if the [Herdr app](https://herdr.dev) has been opened once, adds a layout named `drovr` whose sidebar is the task list: tasks by repo, what needs you on top, click one for its tab and summary. Each repo is a space and each task a tab, with its agents side by side.
+`./install` puts `drovr` on your PATH and, if the [Herdr app](https://herdr.dev) has been opened once, adds a layout named `drovr` whose sidebar is the task list: tasks by repo, what needs you on top, click one for its tab and summary. Each repo is a space and each task a tab, with its agents side by side. Run it again after updating drovr, and on each computer you open the app on.
 
 Records live in `~/.local/state/drovr/tasks/`. Anything can read them: a Herdr mod, an orchestrator, a script.
 

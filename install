@@ -13,7 +13,7 @@ if [ ! -f "$app/layouts/main.json" ]; then
     exit 0
 fi
 mkdir -p "$app/mods/drovr"
-cp "$here"/mod/* "$app/mods/drovr/"
+cp "$here/mod/main.js" "$here/mod/mod.json" "$app/mods/drovr/"
 # A layout of your own: the shipped one with the agents list swapped for drovr's tasks, spaces kept below.
 python3 - "$app/layouts" <<'PY'
 import json, sys

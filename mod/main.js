@@ -13,6 +13,7 @@ const MARK = { error: "!", you: "●", waiting: "○", "": "·" };
 export default class Tasks extends View {
   init(_props, cx) {
     this.tasks = [];
+    this.byMachine = {}; // machine -> its tasks as last heard
     this.problem = null;
     this.open = null; // the task whose summary is shown
     if (checking()) return;
@@ -25,23 +26,30 @@ export default class Tasks extends View {
   }
 
   refresh(cx) {
+    if (this.busy) return; // one look at a time, however slow a machine is
+    this.busy = true;
     cx.spawn(async (cx) => {
-      const ms = machines().filter((m) => m.layout !== "unavailable").map((m) => m.name);
-      const found = [];
+      const ms = machines().map((m) => m.name);
+      const heard = {};
       let problem = null;
-      for (const on of ms.length ? ms : [null]) {
+      await Promise.all((ms.length ? ms : [null]).map(async (on) => {
+        const key = on ?? "";
         try {
           const r = await exec("drovr", ["ls", "--json"], { on, timeout: 10000 });
           if (r.code !== 0) throw new Error(r.stderr.trim() || `drovr exited ${r.code}`);
-          for (const t of JSON.parse(r.stdout)) found.push({ ...t, on });
+          heard[key] = JSON.parse(r.stdout).map((t) => ({ ...t, on }));
         } catch (e) {
-          if (on === null) problem = String(e?.message ?? e); // a machine without drovr is not a problem
+          // A machine that did not answer keeps what it last said; one without drovr is not a problem.
+          if (this.byMachine[key]) heard[key] = this.byMachine[key];
+          if (on === null) problem = String(e?.message ?? e);
         }
-      }
-      this.tasks = found;
+      }));
+      this.byMachine = heard;
+      this.tasks = Object.values(heard).flat();
       this.problem = problem;
-      this.name(found);
+      this.busy = false;
       cx.notify();
+      this.name(this.tasks);
     });
   }
 
@@ -52,19 +60,23 @@ export default class Tasks extends View {
       const pre = t.on ? `${t.on}/` : "";
       const space = all.find((s) => s.id === pre + t.space);
       if (!space) continue;
-      if (!space.named) run("space.rename", { id: space.id, name: t.repo_name });
       const tab = space.tabs.find((x) => x.id === pre + t.tab);
-      if (tab && !tab.named) run("tab.rename", { id: tab.id, name: t.name });
+      try {
+        if (!space.named) run("space.rename", { id: space.id, name: t.repo_name });
+        if (tab && !tab.named) run("tab.rename", { id: tab.id, name: t.name });
+      } catch {} // that machine's layout is not ready; the next look tries again
     }
   }
 
   show(t) {
     const pre = t.on ? `${t.on}/` : "";
     this.open = this.open === t.key ? null : t.key;
-    if (spaces().some((s) => s.id === pre + t.space)) {
-      run("space.select", { id: pre + t.space });
+    const space = spaces().find((s) => s.id === pre + t.space);
+    if (!space?.tabs.some((x) => x.id === pre + t.tab)) return; // its agents have ended: nothing to go to
+    try {
+      run("space.select", { id: space.id });
       run("tab.select", { id: pre + t.tab });
-    }
+    } catch {}
   }
 
   render(cx) {
@@ -72,7 +84,9 @@ export default class Tasks extends View {
     const here = focused()?.tab;
     const tasks = this.tasks.map((t) => ({ ...t, key: `${t.on ?? ""}:${t.id}` }));
     const need = tasks.filter((t) => t.mark === "you" || t.mark === "error");
-    const repos = [...new Set(tasks.map((t) => t.repo_name))].sort();
+    // Repos with something that needs you come first.
+    const needs = (repo) => need.some((t) => t.repo_name === repo);
+    const repos = [...new Set(tasks.map((t) => t.repo_name))].sort((a, b) => needs(b) - needs(a) || a.localeCompare(b));
 
     const row = (t) => {
       const mine = t.mark === "you" || t.mark === "error";
@@ -107,7 +121,8 @@ export default class Tasks extends View {
         .children(ts.map(row));
     };
 
-    const next = need[0];
+    // The one after the open task, so clicking again walks through all that need you.
+    const next = need[(need.findIndex((t) => t.key === this.open) + 1) % (need.length || 1)];
     return v_flex().id("drovr-root").size_full().bg(c.chrome).text_size(13).overflow_y_scrollbar()
       .child(h_flex().px(10).pt(10).pb(4).gap(6).items_center()
         .child(div().flex_1().font_semibold().text_color(c.foreground).child("Tasks"))

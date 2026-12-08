@@ -125,12 +125,15 @@ def all_tasks():
     return [t for t in (read_json(p) for p in sorted(TASKS.glob("*.json"))) if t]
 
 
-def live_terminals():
-    """Addresses of live terminals, or None when hc cannot say (never treat that as 'none')."""
+def live_terminals(agents=False):
+    """Addresses of live terminals, or None when hc cannot say (never treat that as 'none').
+
+    With agents, only those running an agent: after a reboot hc puts a plain shell at a lost terminal's address.
+    """
     r = hc_json("ls")
     if not isinstance(r, dict) or "terminals" not in r:
         return None
-    return {t["address"] for t in r["terminals"]}
+    return {t["address"] for t in r["terminals"] if not agents or t.get("status")}
 
 
 def guidance(task, everything=True):
@@ -199,9 +202,9 @@ def herdr_id(name):
 
 
 def launch(name, cwd, space, tab, labels, cmd):
-    """Start a program in a new hc terminal. The Herdr app shows it in the space and tab these labels name."""
+    """Start a program in a new hc terminal. The Herdr app shows it in the space and tab with these ids."""
     t = hc_json("run", "--bg", "--no-parent", "--no-notify", "--keep", "--name", name, "--cwd", str(cwd),
-                "--label", f"herdr.space={herdr_id(space)}", "--label", f"herdr.tab={herdr_id(tab)}",
+                "--label", f"herdr.space={space}", "--label", f"herdr.tab={tab}",
                 *[x for kv in labels for x in ("--label", kv)], *cmd)
     if not t:
         sys.exit(f"drovr: hc could not start {name}")
@@ -224,7 +227,7 @@ def start_agent(task, role, prompt, model=None):
     cmd = ["codex"] + (["-m", model] if model else []) + ([prompt] if prompt else [])
     started = time.time()
     # One space per repo, one tab per task.
-    terminal = launch(name, task["worktree"], Path(task["repo"]).name, task["id"],
+    terminal = launch(name, task["worktree"], herdr_id(Path(task["repo"]).name), herdr_id(task["id"]),
                       [f"drovr.task={task['id']}", f"drovr.role={role}"], cmd)
     taken = {x.get("log") for t in all_tasks() for x in t["agents"]}
     # The first prompt is not sent through hc, so note here who gave it.
@@ -648,7 +651,8 @@ def cmd_orchestrator(a):
     (ORCH / "AGENTS.md").write_text((PROMPTS / "orchestrator.md").read_text().strip()
                                   + f"\n- Always run drovr as `{shlex.quote(str(mine))}` and hc as plain `hc`. drovr and hc cannot work inside your sandbox; request to run them outside it.\n")
     started = time.time()
-    terminal = launch("drovr-orchestrator", ORCH, "drovr", "orchestrator", ["drovr.role=orchestrator"],
+    # Space and tab ids no repo or task can get.
+    terminal = launch("drovr-orchestrator", ORCH, "drovr", "drovr", ["drovr.role=orchestrator"],
                       ["codex"] + (["-m", a.model] if a.model else []))
     write_json(ORCH / "record.json", {"terminal": terminal, "started": started})
     print(f"orchestrator started ({terminal})")
@@ -713,18 +717,19 @@ def sweep(quiet=False):
 
     An ended agent stays in the record, marked, because its log is still the task's history.
     """
-    live = live_terminals()
+    live = live_terminals(agents=True)
     if live is None:  # hc is down or restarting: we know nothing, so change nothing
         return
+    young = time.time() - 60  # a terminal that just started may not show as an agent yet
     for task in all_tasks():
-        lost = [x["role"] for x in task["agents"] if not x.get("ended") and x["terminal"] not in live]
+        lost = [x["role"] for x in task["agents"] if not x.get("ended") and x["terminal"] not in live and x["started"] < young]
         gone = not os.path.isdir(task["worktree"])
         if not lost and gone == task.get("worktree_gone", False):
             continue
 
         def change(t):
             for x in t["agents"]:
-                if x["terminal"] not in live:
+                if x["terminal"] not in live and x["started"] < young:
                     x["ended"] = True
             t["worktree_gone"] = gone
             if lost:  # an agent that ends cannot say so; tell the person
