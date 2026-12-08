@@ -241,7 +241,7 @@ def watching():
     """Whether a watcher is running: it holds a lock on this file for as long as it lives."""
     try:
         with open(STATE / "watching") as f:
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)  # shared, so two asking at once do not see each other
         return False  # nobody held it
     except BlockingIOError:
         return True
@@ -249,9 +249,9 @@ def watching():
         return False
 
 
-def launch(name, cwd, space, tab, labels, cmd, agent=True):
+def launch(name, cwd, space, tab, labels, cmd, agent=True, replace=False):
     """Start a program in a new hc terminal. The Herdr app shows it in the space and tab with these ids."""
-    for t in (hc_json("ls") or {}).get("terminals", []):
+    for t in (hc_json("ls") or {}).get("terminals", []) if replace else []:
         if t.get("name") == name and not t.get("status"):  # the shell hc left where an earlier one was, for example after a reboot
             sh("hc", "kill", t["address"], check=False)
             sh("hc", "rm", t["address"], check=False)
@@ -764,7 +764,7 @@ def cmd_orchestrator(a):
     if not a.ensure and not watching():  # with --ensure it is the watcher asking
         env = [f"{k}={v}" for k, v in os.environ.items() if k.startswith("DROVR_") and k != "DROVR_FROM"]
         launch("drovr-watch", ORCH, "drovr", "drovr-watch", ["drovr.role=watch"],
-               ["env", *env, sys.executable, str(Path(__file__).resolve()), "watch", "--orchestrator"], agent=False)
+               ["env", *env, sys.executable, str(Path(__file__).resolve()), "watch", "--orchestrator"], agent=False, replace=True)
         print("watcher started")
 
 
@@ -781,6 +781,10 @@ def start_orchestrator(a):
 
 def launch_orchestrator(a):
     old = read_json(ORCH / "record.json") or {}
+    for t in (hc_json("ls") or {}).get("terminals", []):
+        if t.get("name") == "drovr-orchestrator" and t.get("status"):  # one runs that its starter died before recording
+            write_json(ORCH / "record.json", {"terminal": t["address"], "started": time.time(), "model": old.get("model")})
+            return
     model = a.model or old.get("model")
     ORCH.mkdir(parents=True, exist_ok=True)
     # Codex gives its shell a fresh environment, so the orchestrator gets its own way to call this
@@ -796,7 +800,7 @@ def launch_orchestrator(a):
     started = time.time()
     # Space and tab ids no repo or task can get.
     terminal = launch("drovr-orchestrator", ORCH, "drovr", "drovr", ["drovr.role=orchestrator"],
-                      ["codex"] + (["-m", model] if model else []))
+                      ["codex"] + (["-m", model] if model else []), replace=True)
     write_json(ORCH / "record.json", {"terminal": terminal, "started": started, "model": model})
     print(f"orchestrator started ({terminal})")
 
@@ -1023,6 +1027,8 @@ def cmd_watch(a):
     running, again, last_sweep = {}, set(), time.time()
     STATE.mkdir(parents=True, exist_ok=True)
     only = open(STATE / "watching", "w")
+    if watching():
+        print("drovr: another watcher is running; waiting for it to stop", file=sys.stderr, flush=True)
     fcntl.flock(only, fcntl.LOCK_EX)  # one watcher at a time: a second one waits here until the first is gone
 
     def start(task_id):
@@ -1112,6 +1118,8 @@ def cmd_resume(a):
                     try:
                         start_agent(load(task["id"]), x["role"], None, resume=True)
                         print(f"{task['id']}: {x['role']} resumed")
+                        with contextlib.suppress(Exception):
+                            refresh(task["id"], False)
                     except SystemExit as e:
                         print(e, file=sys.stderr)
         return
