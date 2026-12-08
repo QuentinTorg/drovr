@@ -408,7 +408,7 @@ def orchestrator_sends():
     sends = []
     if rec.get("log") and os.path.exists(rec["log"]):
         for line in open(rec["log"], errors="ignore"):
-            if "_call\"" not in line or "hc" not in line:
+            if "_call\"" not in line or ("hc" not in line and "send" not in line):
                 continue
             try:
                 r = json.loads(line)
@@ -418,8 +418,11 @@ def orchestrator_sends():
             if not str(p.get("type", "")).endswith("_call"):
                 continue
             # the terminal is the first word after the command and any options
-            targets = set(re.findall(r"hc\s+send\s+(?:--?[\w-]+\s+)*[\\\"']*(?:[\w-]+/)?([\w-]+)",
-                                     str(p.get("input") or p.get("arguments") or "")))
+            text = str(p.get("input") or p.get("arguments") or "")
+            targets = set(re.findall(r"hc\s+send\s+(?:--?[\w-]+\s+)*[\\\"']*(?:[\w-]+/)?([\w-]+)", text))
+            for task_name, role in re.findall(r"drovr\s+send\s+[\\\"']*([\w.-]+)[\\\"']*\s+[\\\"']*([\w-]+)", text):
+                task = read_json(TASKS / f"{resolve(task_name)}.json") or {}
+                targets |= {x for ag in task.get("agents", []) if ag["role"] == role for x in (ag["terminal"], ag.get("name"))}
             if targets:
                 sends.append((_epoch(r.get("timestamp", "")), targets))
     return sends
@@ -839,6 +842,51 @@ def launch_orchestrator(a):
     print(f"orchestrator started ({terminal})")
 
 
+def last_reply(agent):
+    """An agent's last finished answer, whole, from its own log."""
+    reply = None
+    if agent.get("log") and os.path.exists(agent["log"]):
+        for line in open(agent["log"], errors="ignore"):
+            if '"final_answer"' not in line:
+                continue
+            try:
+                p = json.loads(line).get("payload") or {}
+            except ValueError:
+                continue
+            if p.get("type") == "message" and p.get("role") == "assistant" and p.get("phase") == "final_answer":
+                reply = _text(p).strip() or reply
+    return reply
+
+
+def cmd_send(a):
+    """Write to one of a task's agents; with --forward, append another agent's last reply word for word.
+
+    The orchestrator uses this instead of `hc send`, so it never has to copy findings itself, and its
+    command stays plain enough for an approval rule to match.
+    """
+    task = load(a.task)
+    live = live_terminals(agents=True) or set()
+    to = next((ag for ag in reversed(task["agents"]) if ag["role"] == a.role and not ag.get("ended") and ag["terminal"] in live), None)
+    if not to:
+        sys.exit(f"drovr: '{a.task}' has no running {a.role}")
+    parts = [a.text or ""]
+    if a.file:
+        parts.append(Path(a.file).read_text())
+    if a.forward:
+        src = next((ag for ag in reversed(task["agents"]) if ag["role"] == a.forward and ag.get("log")), None)
+        said = last_reply(src) if src else None
+        if not said:
+            sys.exit(f"drovr: '{a.task}' has no reply from a {a.forward} to forward")
+        parts.append(said)
+    message = "\n\n".join(x.strip() for x in parts if x and x.strip())
+    if not message:
+        sys.exit("drovr: nothing to send")
+    r = sh("hc", "send", to["terminal"], message, check=False, timeout=120)
+    if r.returncode != 0:
+        sys.exit(f"drovr: hc send failed: {(r.stderr or r.stdout).strip()[-300:]}")
+    print(f"{a.task}: sent to {a.role} ({to['terminal']})")
+
+
 def cmd_chat(a):
     turns = chat_turns(load(a.task))
     print(render(turns[-a.last:] if a.last else turns))
@@ -1244,6 +1292,12 @@ def main():
     s.add_argument("--guidance", "-g", help="anything special about this task, in plain words")
     s.add_argument("--allow", action="append", choices=["review", "merge"], help="what may happen on this task without you (repeatable)")
     s.set_defaults(fn=cmd_new)
+
+    s = sub.add_parser("send", help="write to one of a task's agents, optionally passing on another's last reply")
+    s.add_argument("task"); s.add_argument("role"); s.add_argument("text", nargs="?")
+    s.add_argument("--forward", metavar="ROLE", help="append this agent's last reply, word for word")
+    s.add_argument("--file", help="append this file's text")
+    s.set_defaults(fn=cmd_send)
 
     s = sub.add_parser("add", help="add an agent (for example a reviewer) to a task")
     s.add_argument("task"); s.add_argument("role"); s.add_argument("prompt", nargs="?"); s.add_argument("--model")
