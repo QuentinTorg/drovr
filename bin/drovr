@@ -60,6 +60,7 @@ DEFAULTS = {
 }
 
 ENDED = " ended; decide what next"  # how the flag for agents that ended reads
+CHECKIN = " steps without you; continue?"  # and the check-in after that many steps
 
 
 def valid(key, value):
@@ -572,11 +573,11 @@ def refresh(task_id, settle, tries=2, force=False):
                 x["log"] = x.get("log") or logs.get(x["terminal"])
         update(task_id, keep)
     based = (task.get("status") or {}).get("updated")
-    # Each agent's turn count before the chat is read: a turn that ends after this is not in the new status.
-    seen = {k: v["turn"] for k, v in terminals().items()}
     status = None
     tries_log = 3 if settle else 1
     for attempt in range(tries_log):  # codex may write the turn to its log a moment after hc reports it
+        # Each agent's turn count before the chat is read: a turn that ends after this is not in the new status.
+        seen = {k: v["turn"] for k, v in terminals().items()}
         turns = chat_turns(task)
         states = agent_states(task)  # read after the chat, so a turn seen as finished is not paired with "working"
         status = next_status(task, turns, states, final=attempt == tries_log - 1, force=force)
@@ -584,7 +585,12 @@ def refresh(task_id, settle, tries=2, force=False):
             break
         time.sleep(3)
     if not status:
-        update(task_id, lambda t: t.pop("error", None) is not None)
+        def quiet(t):  # nothing new: every finished turn is covered, so the counts read now are covered too
+            moved = bool(t.get("status")) and bool(seen) and t["status"].get("seen") != seen
+            if moved:
+                t["status"]["seen"] = seen
+            return t.pop("error", None) is not None or moved
+        update(task_id, quiet)
         return
 
     heard = status.pop("heard")
@@ -607,7 +613,7 @@ def refresh(task_id, settle, tries=2, force=False):
         # Counted here, not left to a model, so a review loop cannot run on unnoticed. A round is two steps:
         # work to the reviewer, findings back to the author.
         if unseen > int(os.environ.get("DROVR_MAX_UNSEEN") or 2 * settings()["cycles"]):
-            status.update(next="you", flagged=True, ask=f"{unseen - 1} steps without you; continue? (drovr continue)")
+            status.update(next="you", flagged=True, ask=f"{unseen - 1}{CHECKIN} (drovr continue)")
             unseen = 0
         t["unseen"], t["status"] = unseen, status
         t["prs"] = judge(t.get("prs") or [], {r["pr"]: r["verdict"] for r in status.get("reviews") or []})
@@ -631,14 +637,16 @@ def cmd_status(a):
 
 def cmd_continue(a):
     """The person says carry on: let go of the flag, start the count of steps without them again, and look now."""
+    if CHECKIN not in (load(a.task).get("status") or {}).get("ask", ""):
+        sys.exit(f"drovr: '{a.task}' is not waiting at a check-in; tell the orchestrator what you want instead")
+
     def change(t):
         if t.get("status"):
             t["status"].update(flagged=False)
         t["unseen"] = 0
-    if not update(a.task, change):
-        sys.exit(f"drovr: no task '{a.task}'")
+    update(a.task, change)
     subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "status", a.task, "--force"],
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     print(f"{a.task}: carrying on")
 
 

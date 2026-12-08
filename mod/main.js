@@ -20,7 +20,8 @@ const working = (t) => /( working| finished)$/.test(t.doing ?? ""); // finished:
 const blocked = (t) => (t.doing ?? "").endsWith(" blocked");
 const OPEN = (p) => p.state === "open" || p.state === "draft";
 const opener = () => (window()?.platform === "macos" ? "open" : "xdg-open");
-const openUrl = (url) => exec(opener(), [url]).catch(() => {});
+// Web links only: agent text could otherwise hide a local file or another scheme behind a link.
+const openUrl = (url) => /^https?:\/\//i.test(url) && exec(opener(), [url]).catch(() => {});
 
 // Plain text as Markdown with its links live: web addresses, and "#599" for the task's own pull requests.
 function linked(text, prs = []) {
@@ -36,11 +37,11 @@ function parseChat(text) {
   for (const line of (text ?? "").split("\n")) {
     let m;
     if ((m = line.match(/^--- (.+) ---$/))) ts = m[1].slice(11);
-    else if ((m = line.match(/^TO (\w+) from the (\w+): ?(.*)$/))) out.push({ kind: "to", who: `${m[2] === "person" ? "you" : m[2]} → ${m[1].toLowerCase()}`, mine: m[2] === "person", body: m[3], ts });
-    else if ((m = line.match(/^(\w+) REPLY: ?(.*)$/))) out.push({ kind: "reply", who: m[1].toLowerCase(), body: m[2], ts });
-    else if ((m = line.match(/^(\w+) working note: ?(.*)$/))) out.push({ kind: "note", who: m[1].toLowerCase(), body: m[2], ts });
-    else if ((m = line.match(/^\((\w+) has not finished this turn\)$/))) out.push({ kind: "state", body: `${m[1].toLowerCase()} is still working…` });
-    else if ((m = line.match(/^\((\w+)'s turn was interrupted\)$/))) out.push({ kind: "state", body: `${m[1].toLowerCase()}'s turn was interrupted` });
+    else if ((m = line.match(/^TO ([\w-]+) from the ([\w-]+): ?(.*)$/))) out.push({ kind: "to", who: `${m[2] === "person" ? "you" : m[2]} → ${m[1].toLowerCase()}`, mine: m[2] === "person", body: m[3], ts });
+    else if ((m = line.match(/^([\w-]+) REPLY: ?(.*)$/))) out.push({ kind: "reply", who: m[1].toLowerCase(), body: m[2], ts });
+    else if ((m = line.match(/^([\w-]+) working note: ?(.*)$/))) out.push({ kind: "note", who: m[1].toLowerCase(), body: m[2], ts });
+    else if ((m = line.match(/^\(([\w-]+) has not finished this turn\)$/))) out.push({ kind: "state", body: `${m[1].toLowerCase()} is still working…` });
+    else if ((m = line.match(/^\(([\w-]+)'s turn was interrupted\)$/))) out.push({ kind: "state", body: `${m[1].toLowerCase()}'s turn was interrupted` });
     else if (out.length && out[out.length - 1].kind !== "state") out[out.length - 1].body += "\n" + line;
   }
   return out;
@@ -234,7 +235,7 @@ export default class Tasks extends View {
         .when(open, (el) => el.child(div().pl(16).pt(3).text_size(11).text_color(c.dim)
           .child((t.agents ?? []).map((a) => `${a.role} ${a.terminal}${a.ended ? " (ended)" : ""}`).join(" · ") || "no agents")))
         .when(open, (el) => el.child(h_flex().pl(11).pt(2).gap(4)
-          .when(!!s.flagged, (x) => x.child(word(`continue-${t.key}`, "continue", (cx) => this.act(t, "continue", cx))))
+          .when(!!s.flagged && / steps without you; continue\?/.test(s.ask ?? ""), (x) => x.child(word(`continue-${t.key}`, "continue", (cx) => this.act(t, "continue", cx))))
           .child(word(`chat-${t.key}`, "chat", () => openOverlay({ mod: "drovr", kind: "window", key: `drovr-chat`, width: 460, height: 560,
             props: { chat: { id: t.id, on: t.on ?? null, name: t.name } } })))
           .child((t.agents ?? []).some((a) => !a.ended)
@@ -314,7 +315,7 @@ export default class Tasks extends View {
     this.agents = [];
     this.to = null; // the terminal the box writes to; the author's unless another is picked
     this.hold = true; // a message to a working agent waits until it finishes
-    this.held = []; // messages waiting for that
+    this.held = []; // messages waiting for that, each with the terminal it is for
     this.screen = ""; // the end of the picked agent's terminal: its model, and any question it is stuck on
     this.showScreen = false;
     this.notes = false; // the agents' working notes, hidden unless asked for
@@ -323,7 +324,6 @@ export default class Tasks extends View {
     this.input.on("submit", (_e, cx) => this.send(cx));
     this.input.focus();
     this.handle = cx.focus_handle();
-    this.scroll = 0;
     cx.timer.every(EVERY, (cx) => this.loadChat(cx));
     this.loadChat(cx);
   }
@@ -350,12 +350,10 @@ export default class Tasks extends View {
           if (!this.agents.some((a) => a.terminal === this.to)) this.to = (this.agents.find((a) => a.role === "author") ?? this.agents[0])?.terminal ?? null;
         }
         this.said = chat.code === 0 ? null : chat.stderr.trim();
-        // Held messages go once the agent they are for has stopped working.
-        const target = this.agents.find((a) => a.terminal === this.to);
-        if (this.held.length && target && target.state !== "working") {
-          const message = this.held.join("\n\n");
-          this.held = [];
-          await this.deliver(message, cx);
+        // Held messages go to the agent they were written for, once it is idle; not into a question it is asking.
+        for (const to of [...new Set(this.held.map((h) => h.to))]) {
+          const state = this.agents.find((a) => a.terminal === to)?.state;
+          if (state === "idle" || state === "done") await this.release(to, cx);
         }
       } catch (e) {
         this.said = String(e?.message ?? e);
@@ -370,7 +368,7 @@ export default class Tasks extends View {
     if (!message || !this.to || this.sending) return;
     const target = this.agents.find((a) => a.terminal === this.to);
     if (this.hold && target?.state === "working") { // keep it here, out of the agent's prompt, until it finishes
-      this.held.push(message);
+      this.held.push({ to: this.to, text: message });
       this.input.set_value("");
       cx.notify();
       return;
@@ -383,10 +381,17 @@ export default class Tasks extends View {
     });
   }
 
-  async deliver(message, cx) {
+  // Send what is held for one terminal; kept if the send fails.
+  async release(to, cx) {
+    const mine = this.held.filter((h) => h.to === to);
+    this.held = this.held.filter((h) => h.to !== to);
+    if (!(await this.deliver(mine.map((h) => h.text).join("\n\n"), cx, to))) this.held = [...mine, ...this.held];
+  }
+
+  async deliver(message, cx, to = this.to) {
     try {
-      const text = this.to === "drovr-orchestrator" ? `About task ${this.chat.id} (${this.chat.name}): ${message}` : message;
-      const r = await exec("hc", ["send", this.to, text], { on: this.chat.on, timeout: 30000 });
+      const text = to === "drovr-orchestrator" ? `About task ${this.chat.id} (${this.chat.name}): ${message}` : message;
+      const r = await exec("hc", ["send", to, "--", text], { on: this.chat.on, timeout: 30000 });
       if (r.code !== 0) throw new Error(r.stderr.trim() || "hc send failed");
       this.said = null;
       return true;
@@ -449,8 +454,8 @@ export default class Tasks extends View {
           .children(["1", "2", "3", "y", "n", "enter", "esc", "up", "down"].map((k) => small(`key-${k}`, k, (cx) => this.keys(k, cx)))))))
       .when(!!this.said, (el) => el.child(div().px(12).py(4).text_size(12).text_color(c.blocked).child(this.said)))
       .when(this.held.length > 0, (el) => el.child(h_flex().px(12).py(2).gap(6).text_size(11).text_color(c.dim)
-        .child(div().flex_1().min_w(0).truncate().child(`held until ${target?.role ?? "it"} finishes: ${this.held.join(" / ")}`))
-        .child(small("held-now", "send now", (cx) => { const m = this.held.join("\n\n"); this.held = []; this.deliver(m, cx); }))
+        .child(div().flex_1().min_w(0).truncate().child(`held until ${[...new Set(this.held.map((h) => this.agents.find((a) => a.terminal === h.to)?.role ?? "it"))].join(", ")} finishes: ${this.held.map((h) => h.text).join(" / ")}`))
+        .child(small("held-now", "send now", (cx) => { cx.spawn(async (cx) => { for (const to of [...new Set(this.held.map((h) => h.to))]) await this.release(to, cx); }); }))
         .child(small("held-drop", "drop", (cx) => { this.held = []; cx.notify(); }))))
       .child(v_flex().p(10).gap(6)
         .child(h_flex().gap(4).items_center().text_size(11).text_color(c.dim).child(div().child("to"))
