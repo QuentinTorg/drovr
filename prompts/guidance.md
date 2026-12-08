@@ -7,4 +7,5 @@
 ## How to do the work
 
 - Each task gets its own worktree, and an independent reviewer when the review loop is on.
+- Finished work goes up as a draft pull request. If the author says it is done without one, have it push and open one.
 - Start agents with plain `codex` unless I say otherwise.
