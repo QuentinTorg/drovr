@@ -231,7 +231,7 @@ export default class Tasks extends View {
           .child(line("review rounds without me:",
             word(`set-less-${on}`, "−", (cx) => v.cycles > 1 && this.set(on, "cycles", v.cycles - 1, cx)),
             div().child(`${v.cycles}`),
-            word(`set-more-${on}`, "+", (cx) => this.set(on, "cycles", v.cycles + 1, cx))));
+            word(`set-more-${on}`, "+", (cx) => v.cycles < 20 && this.set(on, "cycles", v.cycles + 1, cx))));
       }));
   }
 }
