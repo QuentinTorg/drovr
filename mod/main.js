@@ -12,7 +12,12 @@ const EVERY = 4000; // ms between looks; reading the records costs no model call
 // The first sentence: what a glance shows. The whole ask is on hover and in `drovr show`.
 const brief = (text) => (text ?? "").match(/^(.+?[.?!])(\s|$)/s)?.[1] ?? (text ?? "");
 const ORDER = { error: 0, you: 1, waiting: 2, "": 3 };
+// ● needs you · ? an agent is asking (approval or question) · spinner: an agent is working
+// ○ a step waiting for the orchestrator · ! status failed · z parked · ✓ finished
 const MARK = { error: "!", you: "●", waiting: "○", parked: "z", "": "·" };
+const SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
+const working = (t) => /( working| finished)$/.test(t.doing ?? ""); // finished: a turn ended and the status is being read
+const blocked = (t) => (t.doing ?? "").endsWith(" blocked");
 const OPEN = (p) => p.state === "open" || p.state === "draft";
 const opener = () => (window()?.platform === "macos" ? "open" : "xdg-open");
 const openUrl = (url) => exec(opener(), [url]).catch(() => {});
@@ -45,6 +50,8 @@ export default class Tasks extends View {
     this.settings = null; // machine -> its drovr settings, read while the settings are unfolded
     this.said = null; // what the last park or resume answered, if it failed
     if (checking()) return;
+    this.frame = 0;
+    cx.timer.every(120, (cx) => { if (this.tasks.some(working)) { this.frame++; cx.notify(); } }); // only redraws while something works
     this.ticks = 0;
     cx.timer.every(EVERY, (cx) => {
       // Less often while the window is in the background, but still fresh when you come back.
@@ -192,11 +199,18 @@ export default class Tasks extends View {
         .on_click((_e, cx) => { this.show(t); cx.notify(); })
         .child(
           h_flex().gap(6).items_center()
-            .child(div().flex_none().w(10).text_color(t.mark === "error" ? c.blocked : mine ? c.accent : c.dim).child(MARK[t.mark] ?? "·"))
+            .child(div().flex_none().w(10).text_color(t.mark === "error" ? c.blocked : mine || blocked(t) ? c.accent : c.dim)
+              .child(t.mark === "error" || t.mark === "you" || t.mark === "parked" ? MARK[t.mark]
+                : blocked(t) ? "?" : working(t) ? SPIN[this.frame % SPIN.length]
+                : t.status?.next === "nobody" ? "✓" : MARK[t.mark] ?? "·"))
             .child(div().flex_1().min_w(0).truncate().text_color(mine ? c.foreground : c.muted).when(mine, (el) => el.font_semibold()).child(t.name)))
         .child(div().id(`ask-${t.key}`).pl(16).text_size(12).text_color(mine ? c.muted : c.dim).when(!open, (el) => el.truncate())
           .when(!t.error && !!s.ask && brief(s.ask) !== s.ask, (el) => el.tooltip(String(s.ask)))
-          .child(t.error ? `status failed: ${t.error}` : brief(s.ask) || "no status yet"))
+          .child(t.error ? `status failed: ${t.error}`
+            // While an agent works, what it does now says more than the ask it is answering.
+            : blocked(t) ? `${t.doing.split(" ")[0]} is asking something — open chat`
+            : working(t) && (t.mark === "" || t.mark === "waiting") ? `${t.doing}${t.doing.endsWith(" finished") ? " — reading…" : "…"}`
+            : brief(s.ask) || "no status yet"))
         .when(prs.length + folded > 0, (el) => el.child(h_flex().pl(16).gap(6).flex_wrap().items_center()
           .children(prs.map((p) => pr(t, p)))
           .when(folded > 0, (x) => x.child(div().text_size(11).text_color(c.dim).child(`+${folded} done`)))))
@@ -284,6 +298,10 @@ export default class Tasks extends View {
     this.text = "";
     this.agents = [];
     this.to = null; // the terminal the box writes to; the author's unless another is picked
+    this.hold = true; // a message to a working agent waits until it finishes
+    this.held = []; // messages waiting for that
+    this.screen = ""; // the end of the picked agent's terminal: its model, and any question it is stuck on
+    this.showScreen = false;
     this.input = InputState.new({ placeholder: "Message — Enter sends" });
     this.input.on("submit", (_e, cx) => this.send(cx));
     this.input.focus();
@@ -299,9 +317,11 @@ export default class Tasks extends View {
     const { id, on } = this.chat;
     cx.spawn(async (cx) => {
       try {
-        const [chat, show] = await Promise.all([
+        const [chat, show, screen] = await Promise.all([
           exec("drovr", ["chat", id, "--last", "3"], { on, timeout: 15000 }),
-          exec("drovr", ["ls", "--json"], { on, timeout: 10000 })]);
+          exec("drovr", ["ls", "--json"], { on, timeout: 10000 }),
+          this.to ? exec("hc", ["read", this.to], { on, timeout: 10000 }) : null]);
+        if (screen?.code === 0) this.screen = screen.stdout;
         if (chat.code === 0) this.text = chat.stdout;
         const t = show.code === 0 ? JSON.parse(show.stdout).find((x) => x.id === id) : null;
         if (t) {
@@ -309,6 +329,13 @@ export default class Tasks extends View {
           if (!this.agents.some((a) => a.terminal === this.to)) this.to = (this.agents.find((a) => a.role === "author") ?? this.agents[0])?.terminal ?? null;
         }
         this.said = chat.code === 0 ? null : chat.stderr.trim();
+        // Held messages go once the agent they are for has stopped working.
+        const target = this.agents.find((a) => a.terminal === this.to);
+        if (this.held.length && target && target.state !== "working") {
+          const message = this.held.join("\n\n");
+          this.held = [];
+          await this.deliver(message, cx);
+        }
       } catch (e) {
         this.said = String(e?.message ?? e);
       }
@@ -320,30 +347,56 @@ export default class Tasks extends View {
   send(cx) {
     const message = this.input.value().trim();
     if (!message || !this.to || this.sending) return;
+    const target = this.agents.find((a) => a.terminal === this.to);
+    if (this.hold && target?.state === "working") { // keep it here, out of the agent's prompt, until it finishes
+      this.held.push(message);
+      this.input.set_value("");
+      cx.notify();
+      return;
+    }
     this.sending = true;
     cx.spawn(async (cx) => {
-      try {
-        const r = await exec("hc", ["send", this.to, message], { on: this.chat.on, timeout: 30000 });
-        if (r.code !== 0) throw new Error(r.stderr.trim() || "hc send failed");
-        this.input.set_value("");
-        this.said = null;
-      } catch (e) {
-        this.said = String(e?.message ?? e); // the message stays in the box to try again
-      }
+      if (await this.deliver(message, cx)) this.input.set_value(""); // else it stays in the box to try again
       this.sending = false;
       this.loadChat(cx);
-      cx.notify();
     });
+  }
+
+  async deliver(message, cx) {
+    try {
+      const r = await exec("hc", ["send", this.to, message], { on: this.chat.on, timeout: 30000 });
+      if (r.code !== 0) throw new Error(r.stderr.trim() || "hc send failed");
+      this.said = null;
+      return true;
+    } catch (e) {
+      this.said = String(e?.message ?? e);
+      return false;
+    } finally {
+      cx.notify();
+    }
+  }
+
+  keys(key, cx) {
+    exec("hc", ["keys", this.to, key], { on: this.chat.on, timeout: 10000 }).then(() => this.loadChat(cx)).catch(() => {});
   }
 
   renderChat(cx) {
     const c = theme();
     const close = () => closeOverlay(props().overlay);
+    const target = this.agents.find((a) => a.terminal === this.to);
+    const lines = this.screen.split("\n").filter((l) => l.trim());
+    // Codex shows its model in the status line at the bottom, e.g. "GPT-6.2-Sol medium · Context 3% used".
+    const model = lines.slice(-4).join(" ").match(/\b((?:gpt|claude|o\d)[\w.-]*(?:\s+(?:minimal|low|medium|high|xhigh|max))?)\s+·/i)?.[1];
+    const asking = target?.state === "blocked";
+    const stop = (el) => el.on_mouse_down("left", (_e, cx) => cx.stop_propagation());
+    const small = (id, text, fn, on = false) => stop(div().id(id).flex_none().px(6).py(1).rounded(4).cursor_pointer().text_size(11)
+      .text_color(on ? c.foreground : c.accent).when(on, (el) => el.bg(c.selected)).hover((el) => el.bg(c.hover))
+      .on_click((_e, cx) => { cx.stop_propagation(); fn(cx); })).child(text);
     const pick = (a) => div().id(`to-${a.terminal}`).flex_none().px(6).rounded(4).cursor_pointer().text_size(11)
       .text_color(a.terminal === this.to ? c.foreground : c.dim).when(a.terminal === this.to, (el) => el.bg(c.selected))
       .hover((el) => el.bg(c.hover))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_click((_e, cx) => { this.to = a.terminal; cx.notify(); }).child(a.role);
+      .on_click((_e, cx) => { this.to = a.terminal; this.screen = ""; this.loadChat(cx); cx.notify(); }).child(a.role);
     return v_flex().id("drovr-chat").track_focus(this.handle)
       .on_key_down((e, cx) => { if (e.key === "escape") { close(); cx.stop_propagation(); } })
       .size_full().bg(c.popover).text_color(c.foreground).text_size(13)
@@ -356,10 +409,27 @@ export default class Tasks extends View {
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .child(TextView.markdown("chat-text", chatMarkdown(this.text) || "_nothing yet_").selectable(true)
           .on_link_click((url) => openUrl(url))))
+      // The agent's own screen: shown when it is stuck on a question or approval, or when asked for.
+      .when(asking || this.showScreen, (el) => el.child(v_flex().mx(10).mt(6).p(8).rounded(6).bg(c.background)
+        .when(asking, (x) => x.child(div().pb(4).text_size(11).text_color(c.accent).child(`${target.role} is asking — answer with the keys below`)))
+        .child(div().font_family("monospace").text_size(11).text_color(c.muted).children(lines.slice(-14).map((l) => div().child(l))))
+        .child(h_flex().pt(6).gap(4).flex_wrap()
+          .children(["1", "2", "3", "y", "n", "enter", "esc", "up", "down"].map((k) => small(`key-${k}`, k, (cx) => this.keys(k, cx)))))))
       .when(!!this.said, (el) => el.child(div().px(12).py(4).text_size(12).text_color(c.blocked).child(this.said)))
+      .when(this.held.length > 0, (el) => el.child(h_flex().px(12).py(2).gap(6).text_size(11).text_color(c.dim)
+        .child(div().flex_1().min_w(0).truncate().child(`held until ${target?.role ?? "it"} finishes: ${this.held.join(" / ")}`))
+        .child(small("held-now", "send now", (cx) => { const m = this.held.join("\n\n"); this.held = []; this.deliver(m, cx); }))
+        .child(small("held-drop", "drop", (cx) => { this.held = []; cx.notify(); }))))
       .child(v_flex().p(10).gap(6)
         .child(h_flex().gap(4).items_center().text_size(11).text_color(c.dim).child(div().child("to"))
-          .children(this.agents.map(pick)).when(!this.agents.length, (el) => el.child(div().child("no running agent"))))
+          .children(this.agents.map(pick)).when(!this.agents.length, (el) => el.child(div().child("no running agent")))
+          .child(div().flex_1())
+          .when(!!target, (x) => x
+            .child(div().text_color(c.dim).child([target?.state, model].filter(Boolean).join(" · ")))
+            .child(small("chat-screen", "screen", (cx) => { this.showScreen = !this.showScreen; cx.notify(); }, this.showScreen))
+            .child(small("chat-terminal", "terminal", () => { try { run("terminal.peek", { terminal: (this.chat.on ? `${this.chat.on}/` : "") + this.to }); } catch {} }))))
+        .child(h_flex().gap(4).items_center().text_size(11).text_color(c.dim)
+          .child(small("chat-hold", `${this.hold ? "☑" : "☐"} hold until it finishes`, (cx) => { this.hold = !this.hold; cx.notify(); })))
         .child(div().on_mouse_down("left", (_e, cx) => cx.stop_propagation())
           .child(Input.new(this.input).h(34).px(10).rounded(8).border_1().border_color(c.input).bg(c.background).text_size(12.5).text_color(c.foreground))));
   }
