@@ -235,8 +235,11 @@ function renderChat() {
     if (m.kind === "note") return `<div class="note">${esc(m.from)}, working: ${esc(m.text)}</div>`;
     const you = m.kind === "to" && m.from === "person";
     const head = m.kind === "to" ? `${you ? "you" : m.from} → ${m.to}` : m.from;
+    // What the page put in front of a message to the orchestrator shows as the same ▸ task chip as the box.
+    const about = m.kind === "to" && m.to === "orchestrator" ? m.text.match(/^About task (\S+) \([^)]*\): ([\s\S]*)$/) : null;
+    if (about) m = { ...m, text: about[2], about: about[1] };
     return `<div class="who ${you ? "mine" : ""}"><b>${esc(head)}</b> ${time(m.ts)}</div>
-      <div class="bub ${m.kind === "reply" ? "reply" : ""} ${you ? "mine" : ""}">${md(m.text, t?.prs)}</div>`;
+      <div class="bub ${m.kind === "reply" ? "reply" : ""} ${you ? "mine" : ""}">${m.about ? `<div class="about" style="padding:0 0 2px">▸ ${esc(m.about)}</div>` : ""}${md(m.text, t?.prs)}</div>`;
   }).join("");
   const held = agent ? S.held[agent.terminal] : 0;
   const scroller = $("#chat .scroll");
