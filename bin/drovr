@@ -268,7 +268,40 @@ def claude_trusts(path):
     projects = (read_json(HOME / ".claude.json") or {}).get("projects") or {}
     # Claude also takes trust from a folder above ("a folder above it is already trusted"), so walk up from both.
     seen = {str(q) for x in (str(path), repo) for q in [Path(x), *Path(x).parents] if str(q) != "/"}
-    return any((projects.get(os.path.realpath(x)) or projects.get(x) or {}).get("hasTrustDialogAccepted") for x in seen)
+    if any((projects.get(os.path.realpath(x)) or projects.get(x) or {}).get("hasTrustDialogAccepted") for x in seen):
+        return True
+    return trust_listed(os.path.realpath(repo))
+
+
+def trust_listed(repo):
+    """Say yes for the person when the repository is inside a folder they listed under "claude_trust" in drovr's
+    settings file: they have decided once for everything there. Kept out of `drovr set` and DEFAULTS so that only
+    the person widens it, never an agent. Recorded the way Claude Code records its own yes, at the repository's top,
+    which covers its worktrees."""
+    mine = read_json(CONFIG / "settings.json")
+    roots = mine.get("claude_trust") if isinstance(mine, dict) else None
+    roots = [os.path.realpath(os.path.expanduser(r)) for r in roots if isinstance(r, str) and r] if isinstance(roots, list) else []
+    if not any(repo == r or repo.startswith(r.rstrip("/") + "/") for r in roots):
+        return False
+    path = HOME / ".claude.json"
+    # Claude Code rewrites this file while it runs, so a write can be lost to one of its own; check, and try again.
+    for _ in range(5):
+        conf = read_json(path)
+        if not isinstance(conf, dict):
+            return False  # unreadable mid-write by Claude, or not there: leave it to the person
+        entry = conf.setdefault("projects", {}).setdefault(repo, {})
+        for k, v in (("allowedTools", []), ("mcpContextUris", []), ("mcpServers", {}),
+                     ("enabledMcpjsonServers", []), ("disabledMcpjsonServers", [])):
+            entry.setdefault(k, v)
+        entry["hasTrustDialogAccepted"] = True
+        tmp = path.with_name(f".claude.json.drovr{os.getpid()}")
+        tmp.write_text(json.dumps(conf, indent=2))
+        os.chmod(tmp, 0o600)  # it holds the person's account details
+        tmp.replace(path)
+        time.sleep(0.3)
+        if (((read_json(path) or {}).get("projects") or {}).get(repo) or {}).get("hasTrustDialogAccepted"):
+            return True
+    return False
 
 
 def claude_session(pid, since=None):
@@ -398,7 +431,7 @@ def start_agent(task, role, prompt, model=None, resume=False, kind=None):
             sh("hc", "rm", x["terminal"], check=False)
     sid = None
     if kind == "claude" and not claude_trusts(task["worktree"]):
-        sys.exit(f"drovr: Claude Code does not trust {task['repo']} yet; that is the person's call: they say yes once "
+        sys.exit(f"drovr: Claude Code does not trust {task['repo']} yet; that is the person's call: they list its folder under claude_trust in drovr's settings file, or say yes once "
                  "when Claude asks in that repository, then start the agent again")
     if kind == "claude":  # given its session id up front, so its log is known without searching
         sid = session[1] if session else str(uuid.uuid4())
@@ -454,7 +487,7 @@ def cmd_new(a):
     while task_id[:20] in others:
         task_id, n = f"{base[:17].rstrip('-')}-{n}", n + 1
     if (a.agent or settings()["agent"]) == "claude" and not claude_trusts(top):  # before any worktree is made
-        sys.exit(f"drovr: Claude Code does not trust {top} yet; that is the person's call: they say yes once "
+        sys.exit(f"drovr: Claude Code does not trust {top} yet; that is the person's call: they list its folder under claude_trust in drovr's settings file, or say yes once "
                  "when Claude asks in that repository, then start the task again")
     wt = WORKTREES / Path(top).name / task_id
     wt.parent.mkdir(parents=True, exist_ok=True)
@@ -1142,7 +1175,7 @@ def launch_orchestrator(a):
     model = a.model or (old.get("model") if old.get("kind", "codex") == kind else None)  # a model name is one tool's
     ORCH.mkdir(parents=True, exist_ok=True)
     if kind == "claude" and not claude_trusts(ORCH):
-        sys.exit(f"drovr: Claude Code does not trust {ORCH} yet; that is the person's call: they say yes once when "
+        sys.exit(f"drovr: Claude Code does not trust {ORCH} yet; that is the person's call: they list its folder under claude_trust in drovr's settings file, or say yes once when "
                  "Claude asks in that folder, or set the orchestrator back to codex")
     # Codex gives its shell a fresh environment, so the orchestrator gets its own way to call this
     # drovr: same state folders, and marked as the orchestrator so what it starts is recorded as its.
