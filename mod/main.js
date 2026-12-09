@@ -447,15 +447,21 @@ export default class Tasks extends View {
     this.input.on("submit", (e, cx) => { if (!e?.shift) this.send(cx); });
     if (checking()) return;
     this.ticks = 0;
-    // Opened from the task list: take the keyboard. Checked often, and cheaply: it reads one shared value.
-    cx.timer.every(250, () => {
+    // Opened from the task list: take the keyboard and show the newest messages. Checked often, and cheaply: it
+    // reads one shared value. The scroll is asked again on the next two checks, since long messages finish their
+    // layout after the first one and would leave the chat short of its end.
+    cx.timer.every(250, (cx) => {
       const at = shared(`drovr-focus:${this.view.tab}`);
-      if (at && at !== this.focusAt) { this.focusAt = at; this.input.focus(); }
+      if (at && at !== this.focusAt) { this.focusAt = at; this.input.focus(); this.toEnd(3); }
+      if (this.settle > 0) { this.settle--; this.atEnd = false; cx.notify(); }
     });
     // Often while its tab is shown; now and then otherwise, so held messages still go out.
     cx.timer.every(EVERY, (cx) => { if (focused()?.tab === this.view.tab || ++this.ticks % 5 === 0) this.loadView(cx); });
     this.loadView(cx);
   }
+
+  // Scroll to the newest message now and on the next few checks.
+  toEnd(times) { this.atEnd = false; this.settle = times; }
 
   atBottom() {
     const p = this.scroll;
@@ -511,7 +517,8 @@ export default class Tasks extends View {
           const turns = JSON.parse(chat.stdout);
           if (JSON.stringify(turns) !== JSON.stringify(this.turns)) {
             // Follow new messages only if you were at the end (or this is the first look); reading back stays put.
-            if (!this.turns.length || this.atBottom()) this.atEnd = false;
+            if (!this.turns.length) this.toEnd(3);
+            else if (this.atBottom()) this.atEnd = false;
             this.turns = turns;
           }
         }
