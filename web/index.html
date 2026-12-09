@@ -135,8 +135,8 @@
   .diff { overflow-x:auto; font-family:ui-monospace, monospace; font-size:12px; line-height:1.5; }
   .dl { display:grid; grid-template-columns:3.4em 3.4em max-content; min-width:100%; width:max-content; white-space:pre; }
   .dl .n { color:var(--dim); text-align:right; padding-right:8px; user-select:none; } .dl .c { padding:0 12px 0 4px; }
-  .dl.add { background:rgba(46,160,67,.15); } .dl.add .n { background:rgba(46,160,67,.25); color:#7ee787; }
-  .dl.del { background:rgba(248,81,73,.15); } .dl.del .n { background:rgba(248,81,73,.25); color:#ffa198; }
+  .dl.dla { background:rgba(46,160,67,.15); } .dl.dla .n { background:rgba(46,160,67,.25); color:#7ee787; }
+  .dl.dld { background:rgba(248,81,73,.15); } .dl.dld .n { background:rgba(248,81,73,.25); color:#ffa198; }
   .dl.hunk { background:rgba(56,139,253,.12); color:var(--dim); }
   .seclabel { font-size:15px; font-weight:600; margin:22px 0 4px; display:flex; gap:8px; align-items:baseline; }
   label.chk { display:flex; gap:6px; align-items:center; }
@@ -420,10 +420,10 @@ function diffHtml(diff) {
       const h = l.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)/);
       if (h) { o = +h[1]; n = +h[2]; return `<div class="dl hunk"><span class="n"></span><span class="n"></span><span class="c">${esc(l)}</span></div>`; }
       if (l.startsWith("\\")) return `<div class="dl"><span class="n"></span><span class="n"></span><span class="c dim">${esc(l)}</span></div>`;
-      const kind = l[0] === "+" ? "add" : l[0] === "-" ? "del" : "";
-      const row = `<div class="dl ${kind}"><span class="n">${kind === "add" ? "" : o}</span><span class="n">${kind === "del" ? "" : n}</span><span class="c">${esc(l) || " "}</span></div>`;
-      if (kind !== "add") o++;
-      if (kind !== "del") n++;
+      const kind = l[0] === "+" ? "dla" : l[0] === "-" ? "dld" : "";
+      const row = `<div class="dl ${kind}"><span class="n">${kind === "dla" ? "" : o}</span><span class="n">${kind === "dld" ? "" : n}</span><span class="c">${esc(l) || " "}</span></div>`;
+      if (kind !== "dla") o++;
+      if (kind !== "dld") n++;
       return row;
     }).join("");
     const bin = /^Binary files /m.test(f);
