@@ -852,6 +852,13 @@ def refresh(task_id, settle, tries=2, force=False):
     if status["next"] in ("author", "reviewer") and states and f"{status['next']}: working" not in states:
         status["next"] = "orchestrator"
     status["ready"] = bool(status.get("ready")) and status["next"] == "you"  # only a merge left, and it's yours
+    # While you are the one talking to the agents, the orchestrator stays out: it knows the task's brief, not where your
+    # conversation with the agent has got to, so stepping in pushed the old plan. Once it sends something itself (you
+    # asked it to), the usual steps are its again.
+    last = next((ln.split(" from the ", 1)[1].split(":", 1)[0] for t in reversed(turns) for ln in reversed(t["lines"])
+                 if ln.startswith("TO ") and " from the " in ln[:40]), None)
+    if status["next"] == "orchestrator" and last == "person":
+        status["next"] = "you"
     if task.get("adopted") and status["next"] == "orchestrator":  # an adopted session is never stepped on: what it needs goes to the person
         status["next"] = "you"
 
