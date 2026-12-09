@@ -135,6 +135,8 @@ export default class Tasks extends View {
         try { // only while the settings are unfolded
           const r = await exec("drovr", ["set", "--json"], { on, timeout: 10000 });
           if (r.code === 0 && this.settings) this.settings[key] = JSON.parse(r.stdout);
+          const w = await exec("drovr", ["web", "status", "--json"], { on, timeout: 15000 });
+          if (w.code === 0 && this.settings) (this.web ??= {})[key] = JSON.parse(w.stdout);
         } catch {}
       }));
       this.byMachine = heard;
@@ -219,6 +221,24 @@ export default class Tasks extends View {
       }
       this.acting = false;
       this.refresh(cx);
+      cx.notify();
+    });
+  }
+
+  // Put the phone page on this machine's tailnet, or take it off.
+  webSwitch(on, action, cx) {
+    if (this.webBusy) return;
+    this.webBusy = true;
+    this.said = null;
+    cx.spawn(async (cx) => {
+      try {
+        const r = await exec("drovr", ["web", action, "--json"], { on: on || null, timeout: 60000 });
+        if (r.code !== 0) this.said = r.stderr.trim().replace(/^drovr: /, "") || `could not turn it ${action}`;
+        else (this.web ??= {})[on] = JSON.parse(r.stdout);
+      } catch (e) {
+        this.said = String(e?.message ?? e);
+      }
+      this.webBusy = false;
       cx.notify();
     });
   }
@@ -458,7 +478,17 @@ export default class Tasks extends View {
           .child(line("review rounds without me:",
             word(`set-less-${on}`, "−", (cx) => v.cycles > 1 && this.set(on, "cycles", v.cycles - 1, cx)),
             div().child(`${v.cycles}`),
-            word(`set-more-${on}`, "+", (cx) => v.cycles < 20 && this.set(on, "cycles", v.cycles + 1, cx))));
+            word(`set-more-${on}`, "+", (cx) => v.cycles < 20 && this.set(on, "cycles", v.cycles + 1, cx))))
+          // The phone page: on this machine's tailnet address, for its Tailscale account only.
+          .child((() => {
+            const w = this.web?.[on];
+            const live = w?.running && w?.serving;
+            if (!w) return line("phone page:", div().text_color(c.dim).child("…"));
+            if (!w.tailscale) return line("phone page:", div().text_color(c.dim).child("needs Tailscale"));
+            return line("phone page:",
+              ...(live ? [word(`web-open-${on}`, w.url.replace(/^https:\/\/|\/$/g, ""), () => openUrl(w.url))] : []),
+              word(`web-${on}`, this.webBusy ? "…" : live ? "turn off" : "turn on", (cx) => this.webSwitch(on, live ? "off" : "on", cx)));
+          })());
       }));
   }
 

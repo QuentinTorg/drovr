@@ -36,7 +36,7 @@ EOF
 fi
 
 if [ "$1" = web ]; then
-    # The web page for your phone and other browsers, on this computer only; `tailscale serve` puts it on your tailnet.
+    # The web page for your phone and other browsers, on a socket only you can open; `drovr web on` puts it on your tailnet.
     unit="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/drovr-web.service"
     mkdir -p "$(dirname "$unit")"
     cat > "$unit" <<EOF
@@ -55,7 +55,7 @@ EOF
     systemctl --user daemon-reload
     systemctl --user enable drovr-web.service
     systemctl --user restart drovr-web.service
-    echo "service drovr-web started on 127.0.0.1:${DROVR_WEB_PORT:-8377}; to reach it from your devices: tailscale serve --bg ${DROVR_WEB_PORT:-8377}"
+    echo "service drovr-web started; \`drovr web on\` also puts it on your tailnet"
     exit 0
 fi
 

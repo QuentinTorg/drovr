@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """drovr's web page: the task list and chats, for a phone or any browser on your tailnet.
 
-It listens on this computer only. Tailscale Serve puts it on your tailnet over HTTPS and tells it who is
-asking (the Tailscale-User-Login header, which tailscaled sets and a client cannot); it answers only the
+It listens on a Unix socket only you can open, never on a network port. Tailscale Serve puts it on your
+tailnet over HTTPS and tells it who is asking (the Tailscale-User-Login header, which tailscaled sets and a client cannot); it answers only the
 Tailscale account this computer is logged in as, or DROVR_WEB_OWNER. Everything it does goes through the
 same `drovr` and `hc` commands the Herdr panel uses.
 """
@@ -13,13 +13,15 @@ import subprocess
 import sys
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
+from socketserver import ThreadingUnixStreamServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 HERE = Path(__file__).resolve().parent
 DROVR = str(HERE.parent / "bin" / "drovr")
-PORT = int(os.environ.get("DROVR_WEB_PORT", "8377"))
+STATE = Path(os.environ.get("DROVR_STATE", Path.home() / ".local/state/drovr"))
+SOCKET = STATE / "web.sock"  # `drovr web on` points Tailscale Serve here
 ORCH = "drovr-orchestrator"
 KEYS = {"1", "2", "3", "y", "n", "enter", "esc", "up", "down"}
 VERBS = {"park", "resume", "continue", "close", "allow"}
@@ -101,6 +103,9 @@ def release_held():
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "drovr-web"
+
+    def address_string(self):  # a Unix socket has no peer address
+        return "tailscale"
 
     def log_message(self, fmt, *args):  # quiet: the journal gets errors only
         pass
@@ -224,10 +229,13 @@ def main():
     who = owner()
     if not who:
         sys.exit("drovr web: cannot tell whose Tailscale account this is; set DROVR_WEB_OWNER")
-    srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    SOCKET.parent.mkdir(parents=True, exist_ok=True)
+    SOCKET.unlink(missing_ok=True)
+    os.umask(0o177)  # the socket is yours alone; Tailscale reaches it as root
+    srv = ThreadingUnixStreamServer(str(SOCKET), Handler)
     srv.owner = who
     threading.Thread(target=release_held, daemon=True).start()
-    print(f"drovr web on 127.0.0.1:{PORT}, for {who} only", flush=True)
+    print(f"drovr web on {SOCKET}, for {who} only", flush=True)
     srv.serve_forever()
 
 
