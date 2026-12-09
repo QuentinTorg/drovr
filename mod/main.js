@@ -784,43 +784,65 @@ export default class Tasks extends View {
     const lines = this.screen.split("\n").filter((l) => l.trim());
     const model = modelOf(this.screen);
     const asking = state === "blocked";
-    // Each message a bubble: yours on the right, everything said to or by the agents on the left.
+    // Laid out like a coding agent's own terminal: what was asked as a shaded bar, then how long the turn took,
+    // then the answer as plain text. Working notes only when asked for.
+    const many = this.agents.filter((a) => a.terminal !== "drovr-orchestrator").length > 1;
     const items = [];
     for (const t of this.turns) {
-      for (const m of t.msgs) if (this.notes || m.kind !== "note") items.push(m);
-      if (!t.done) items.push({ kind: "state", text: `${t.role} is working…` });
+      const asked = t.msgs.find((m) => m.kind === "to");
+      for (const m of t.msgs) {
+        if (m.kind === "note" && !this.notes) continue;
+        if (m.kind === "reply") items.push({ kind: "worked", role: t.role, from: asked?.ts, ts: m.ts });
+        items.push(m);
+      }
+      if (!t.done) items.push({ kind: "state", role: t.role, from: asked?.ts });
     }
     // Scroll to a marker after the last message: revealing a tall last message would stop at its top.
     if (!this.atEnd && items.length) { this.scroll.scroll_to_item(items.length); this.atEnd = true; }
-    const time = (ts) => (ts ?? "").slice(11, 16);
+    const clock = (ts) => { // local time, as the terminal shows it
+      const d = new Date(ts ?? "");
+      if (isNaN(d)) return "";
+      const h = d.getHours();
+      return `${h % 12 || 12}:${String(d.getMinutes()).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`;
+    };
+    const took = (a, b) => {
+      const s = Math.max(0, Math.round((new Date(b ?? Date.now()) - new Date(a ?? "")) / 1000));
+      if (isNaN(s)) return "";
+      return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor(s / 60) % 60}m`;
+    };
+    const gutter = (mark, color) => div().flex_none().w(sz(16)).text_color(color).child(mark);
+    const md = (i, text) => TextView.markdown(`msg-${i}`, mdLinked(text, this.task?.prs)).selectable(true).on_link_click((url, cx) => openUrl(url, cx));
     const keys = {};
     const keyOf = (m) => { const k = `${m.ts}|${m.kind}|${m.from ?? m.role ?? ""}`; keys[k] = (keys[k] ?? 0) + 1; return `${k}|${keys[k]}`; };
     const bubble = (m, i) => {
-      if (m.kind === "state") return div().pt(10).text_size(sz(11)).text_color(c.dim).flex().justify_center().child(m.text);
-      if (m.kind === "note") return div().pt(6).pl(10).text_size(sz(11.5)).text_color(c.dim)
-        .child(TextView.markdown(`msg-${i}`, `${m.from}, working: ${m.text}`).selectable(true));
-      const you = m.kind === "to" && m.from === "person";
-      const head = m.kind === "to" ? `${you ? "you" : m.from} → ${m.to}` : m.from;
-      return v_flex().pt(10).gap(2).when(you, (el) => el.items_end())
-        .child(h_flex().gap(6).text_size(sz(11)).px(4)
-          .child(div().font_semibold().text_color(you ? c.accent : m.kind === "reply" ? c.foreground : c.muted).child(head))
-          .child(div().text_color(c.dim).child(time(m.ts))))
-        .child(div().max_w("85%").px(10).py(6).rounded(10)
-          .bg(you ? c.selected : m.kind === "reply" ? c.background : c.hover)
-          .when(m.kind === "reply", (el) => el.border_1().border_color(c.input))
-          .child(TextView.markdown(`msg-${i}`, mdLinked(m.text, this.task?.prs)).selectable(true).on_link_click((url, cx) => openUrl(url, cx))));
+      const who = (r) => (many ? `${r} ` : "");
+      if (m.kind === "state") return h_flex().pt(sz(12)).text_color(c.dim)
+        .child(gutter("•", c.dim)).child(div().child(`${many ? m.role : "Working"}${many ? " working" : ""} for ${took(m.from)}…`));
+      if (m.kind === "worked") return h_flex().pt(sz(12)).text_color(c.dim)
+        .child(gutter("•", c.dim)).child(div().child(`${many ? `${m.role} worked` : "Worked"}${m.from ? ` for ${took(m.from, m.ts)}` : ""} · ${clock(m.ts)}`));
+      if (m.kind === "note") return h_flex().pt(sz(6)).items_start().text_color(c.dim).text_size(sz(12))
+        .child(gutter("·", c.dim)).child(div().flex_1().min_w(0).child(md(i, `${who(m.from)}${m.text}`)));
+      if (m.kind === "to") { // what was asked: you, or the orchestrator, or one agent to another
+        const you = m.from === "person";
+        return h_flex().mt(sz(14)).px(sz(8)).py(sz(8)).items_start().rounded(4).bg(c.hover)
+          .child(div().flex_none().pr(sz(8)).text_color(c.dim).child(`${you ? "" : `${m.from} `}${many ? `→ ${m.to} ` : ""}›`))
+          .child(div().flex_1().min_w(0).child(md(i, m.text)));
+      }
+      return h_flex().pt(sz(6)).items_start() // the answer
+        .child(gutter("•", c.foreground)).child(div().flex_1().min_w(0).child(md(i, m.text)));
     };
     const small = (id, text, fn, on = false) => div().id(id).flex_none().px(6).py(1).rounded(4).cursor_pointer().text_size(sz(11))
       .text_color(on ? c.foreground : c.accent).when(on, (el) => el.bg(c.selected)).hover((el) => el.bg(c.hover))
       .on_click((_e, cx) => { fn(cx); cx.notify(); }).child(text);
-    const pick = (a) => small(`to-${a.terminal}`, a.role, (cx) => { this.to = a.terminal; this.screen = ""; this.loadView(cx); }, a.terminal === this.to);
+    // The terminal's font, so the chat reads like the panes beside it.
     return v_flex().id("drovr-view").size_full().bg(c.background).text_color(c.foreground).text_size(sz(13))
+      .font_family(String(settings()?.font || "JetBrains Mono"))
       // The name, and the one switch: the chat, or the agent's terminal.
       .child(h_flex().px(12).pt(8).pb(6).gap(6).items_center().border_b_1().border_color(c.input).bg(c.chrome)
         .child(div().flex_1().min_w(0).truncate().font_semibold().child(this.view.kind === "orchestrator" ? "Orchestrator" : this.view.name))
         .child(small("mode-chat", "Chat", () => this.showChat(), chatting))
         .child(small("mode-terminal", "Terminal", () => this.showTerminal(), !chatting)))
-      .child(div().id("view-body").flex_1().min_h(0).px(14).pb(8).overflow_y_scrollbar().text_size(sz(12.5))
+      .child(div().id("view-body").flex_1().min_h(0).px(sz(12)).pb(sz(10)).overflow_y_scrollbar().text_size(sz(13))
         .track_scroll(this.scroll)
         // Each message keyed by what it is, not where it sits: the chat is the last 30 turns, so a new turn shifts
         // every position, and position keys made every message lay out again, jumping the scroll up.
@@ -838,16 +860,22 @@ export default class Tasks extends View {
         .child(div().flex_1().min_w(0).truncate().child(`held until ${[...new Set(this.held.map((h) => role(h.to)))].join(", ")} finishes: ${this.held.map((h) => h.text).join(" / ")}`))
         .child(small("held-now", "send now", (cx) => { cx.spawn(async (cx) => { for (const to of [...new Set(this.held.map((h) => h.to))]) await this.release(to, cx); }); }))
         .child(small("held-drop", "drop", () => { this.held = []; }))))
-      // The box: who it goes to, then the message.
-      .child(v_flex().px(10).pt(6).pb(10).gap(6).border_t_1().border_color(c.input).bg(c.chrome)
-        .child(h_flex().gap(4).items_center().text_size(sz(11)).text_color(c.dim)
-          .children(this.agents.map(pick))
+      // The box, as the agent's own prompt: a shaded bar that grows, and a status line under it with who it goes to
+      // (click to change), what that agent is doing, and its model.
+      .child(v_flex().px(sz(10)).pt(sz(8)).pb(sz(8)).gap(sz(4)).border_t_1().border_color(c.input)
+        .child(h_flex().w_full().px(sz(8)).py(sz(6)).items_start().rounded(4).bg(c.hover)
+          .child(div().flex_none().pr(sz(8)).pt(sz(2)).text_color(c.dim).child("›"))
+          .child(div().flex_1().min_w(0).child(Textarea.new(this.input).w_full().bg(c.hover).text_size(sz(13)).text_color(c.foreground))))
+        .child(h_flex().px(sz(2)).gap(sz(8)).items_center().text_size(sz(11.5)).text_color(c.dim)
+          .children(this.agents.map((a) => div().id(`to-${a.terminal}`).cursor_pointer()
+            .text_color(a.terminal === this.to ? c.accent : c.dim).hover((x) => x.text_color(c.foreground))
+            .on_click((_e, cx) => { this.to = a.terminal; this.screen = ""; this.loadView(cx); cx.notify(); }).child(a.role)))
           // From a task, the orchestrator gets the message about that task: shown as "▸ task" beside it.
           .when(this.to === "drovr-orchestrator" && this.view.kind === "task", (el) => el.child(div().text_color(c.muted).child(`▸ ${this.view.name}`)))
+          .when(!!(state || model), (el) => el.child(div().text_color(c.dim).child("·")))
+          .when(!!state, (el) => el.child(div().text_color(state === "working" ? c.accent : state === "blocked" ? c.blocked : c.dim).child(state)))
+          .when(!!model, (el) => el.child(div().text_color(c.muted).child(model)))
           .child(div().flex_1())
-          .child(div().text_color(c.dim).child([state, model].filter(Boolean).join(" · "))))
-        .child(Textarea.new(this.input).px(10).py(6).rounded(8).border_1().border_color(c.input).bg(c.background).text_size(sz(12.5)).text_color(c.foreground))
-        .child(h_flex().gap(4).items_center()
           // Mid-turn, Enter waits for the turn to end; "now" interrupts it on purpose.
           .when(state === "working", (el) => el
             .child(small("view-wait", "send when done", (cx) => this.send(cx)))
