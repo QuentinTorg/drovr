@@ -277,6 +277,8 @@ export default class Tasks extends View {
     const needs = (repo) => need.some((t) => where(t) === repo);
     const repos = [...new Set(tasks.map(where))].sort((a, b) => needs(b) - needs(a) || a.localeCompare(b));
 
+    // Tasks on another machine carry its name in a small tag; this computer's go untagged.
+    const onMachine = (on) => div().flex_none().px(5).rounded(4).bg(c.hover).text_size(10).text_color(c.muted).child(on);
     const row = (t) => {
       const mine = t.mark === "you" || t.mark === "error";
       const shown = here === (t.on ? `${t.on}/` : "") + t.tab;
@@ -305,8 +307,8 @@ export default class Tasks extends View {
                 : t.status?.next === "nobody" ? "✓" : MARK[t.mark] ?? "·"))
             .child(div().flex_1().min_w(0).truncate().text_color(mine ? c.foreground : c.muted).when(mine, (el) => el.font_semibold()).child(t.name))
             // In the status view the repo (and machine, when there are several) is on the row, since groups no longer say it.
-            .when(this.sort !== "repo", (el) => el.child(div().flex_none().max_w("40%").truncate().text_size(11).text_color(c.dim)
-              .child(machinesShown ? `${t.repo_name} · ${t.on ?? "this computer"}` : t.repo_name))))
+            .when(this.sort !== "repo", (el) => el.child(div().flex_none().max_w("35%").truncate().text_size(11).text_color(c.dim).child(t.repo_name)))
+            .when(!!t.on && machinesShown, (el) => el.child(onMachine(t.on))))
         .child(div().id(`ask-${t.key}`).pl(16).text_size(12).text_color(mine ? c.muted : c.dim).when(!open, (el) => el.truncate())
           .when(!t.error && !!s.ask && brief(s.ask) !== s.ask, (el) => el.tooltip(String(s.ask)))
           .child(t.error ? `status failed: ${t.error}`
@@ -382,7 +384,8 @@ export default class Tasks extends View {
       const n = ts.filter((t) => t.mark === "you" || t.mark === "error").length;
       return v_flex().gap(1)
         .child(h_flex().px(10).pt(8).pb(2).gap(6).text_size(11).text_color(c.dim)
-          .child(div().flex_1().min_w(0).truncate().child(repo.replace(/\n(.*)$/, (_m, on) => machinesShown ? ` · ${on || "this computer"}` : "")))
+          .child(div().flex_1().min_w(0).truncate().child(repo.replace(/\n.*$/, "")))
+          .when(machinesShown && !!repo.split("\n")[1], (el) => el.child(onMachine(repo.split("\n")[1])))
           .when(n > 0, (el) => el.child(div().flex_none().text_color(c.accent).child(`${n}`))))
         .children(ts.map(row));
     };
