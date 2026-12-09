@@ -363,13 +363,16 @@ export default class Tasks extends View {
     const repoOf = (p) => p.url.split("/pull/")[0].split("/").pop();
     const dots = (ps) => h_flex().gap(3).items_center().children(ps.slice(0, 12).map((p) => div().w(6).h(6).rounded(3).bg(prColor(p))))
       .when(ps.length > 12, (x) => x.child(div().text_size(10).text_color(c.dim).child(`+${ps.length - 12}`)));
+    // Whether the numbers fit on one line of the row: about 7 px a character at this size, 10 between, 16 indent.
+    const label = (t, p) => `${new Set((t.prs ?? []).map(repoOf)).size > 1 ? repoOf(p) : ""}#${p.number}${OPEN(p) && p.review === "passed" ? "✓" : ""}`;
+    const oneLine = (t, ps) => ps.reduce((w, p) => w + label(t, p).length * 7 + 10, 0) <= (this.width ?? 280) - 16 - 20;
     const pr = (t, p) => div().id(`pr-${t.key}-${p.url}`).flex_none().cursor_pointer().text_size(12)
       .text_color(prColor(p))
       .when(!OPEN(p), (el) => el.line_through())
       .hover((el) => el.underline())
       .tooltip([p.state, OPEN(p) && p.review === "passed" && "review passed", p.wait !== p.state && p.wait].filter(Boolean).join(", "))
       .on_click((_e, cx) => { this.linked = Date.now(); cx.stop_propagation(); openUrl(p.url, cx); })
-      .child(`${new Set((t.prs ?? []).map(repoOf)).size > 1 ? repoOf(p) : ""}#${p.number}${OPEN(p) && p.review === "passed" ? "✓" : ""}`);
+      .child(label(t, p));
     // The whole word is the target, not just its text: padding all round, and the press is kept from the row.
     // A small, plain button for what is rarely done.
     const quiet = (id, text, color, fn) => div().id(id).flex_none().px(7).py(1).rounded(4).bg(c.hover).cursor_pointer().text_size(11).text_color(color)
@@ -429,8 +432,8 @@ export default class Tasks extends View {
             : blocked(t) ? `${t.doing.split(" ")[0]} is asking something — open it to answer`
             : working(t) && (t.mark === "" || t.mark === "waiting") ? `${t.doing}${t.doing.endsWith(" finished") ? " — reading…" : "…"}`
             : brief(s.ask) || "no status yet"))
-        .when(!open && prs.length > 0, (el) => el.child(h_flex().pl(16).pt(2).child(dots(prs))))
-        .when(open && prs.length > 0, (el) => el.child(h_flex().pl(16).gap_x(10).gap_y(2).flex_wrap().items_center()
+        .when(!open && prs.length > 0 && !oneLine(t, prs), (el) => el.child(h_flex().pl(16).pt(2).child(dots(prs))))
+        .when(prs.length > 0 && (open || oneLine(t, prs)), (el) => el.child(h_flex().pl(16).gap_x(10).gap_y(2).flex_wrap().items_center()
           .children(prs.map((p) => pr(t, p)))))
         .when(open && !!s.summary, (el) => el.child(div().pl(16).pt(3).text_size(12).text_color(c.muted)
           .child(TextView.markdown(`summary-${t.key}`, linked(s.summary, t.prs))
@@ -526,7 +529,8 @@ export default class Tasks extends View {
 
     // The one after the open task, so clicking again walks through all that need you.
     const next = need[(need.findIndex((t) => t.key === this.open) + 1) % (need.length || 1)];
-    return v_flex().id("drovr-root").size_full().bg(c.chrome).text_size(13).overflow_y_scrollbar()
+    return v_flex().id("drovr-root").size_full()
+      .on_size_change(({ width }, cx) => { if (Math.abs(width - (this.width ?? 0)) > 4) { this.width = width; cx.notify(); } }).bg(c.chrome).text_size(13).overflow_y_scrollbar()
       .child(h_flex().px(10).pt(10).pb(4).gap(6).items_center()
         .child(div().flex_1().font_semibold().text_color(c.foreground).child("Tasks"))
         .when(!!next, (el) => el.child(div().id("drovr-next").flex_none().px(6).rounded(6).cursor_pointer()
