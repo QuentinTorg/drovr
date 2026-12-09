@@ -99,16 +99,46 @@
   .err { color:var(--bad); font-size:13px; padding:6px 14px; }
   .empty { color:var(--dim); padding:20px 14px; }
   .add { padding:14px; display:flex; flex-direction:column; gap:10px; max-width:640px; }
-  .prview { padding:4px 12px 24px; }
-  .mdh { display:block; font-size:15px; margin-top:4px; }
-  .sec { margin:12px 2px; } .sec h2 { font-size:13px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); margin:0 0 6px; }
-  .prtitle { font-size:18px; font-weight:600; margin-bottom:4px; } .dim { color:var(--dim); font-size:13px; }
-  .line { font-size:14px; padding:2px 0; overflow-wrap:anywhere; }
-  .dpath { font-family:ui-monospace, monospace; font-size:12.5px; } .da { color:var(--done); } .dd { color:var(--bad); } .dh { color:var(--accent); }
-  .dfile { margin:6px 0; border:1px solid var(--line); border-radius:8px; overflow:hidden; }
-  .dfile summary { padding:6px 10px; background:var(--panel); cursor:pointer; overflow-wrap:anywhere; }
-  pre.diff { margin:0; padding:6px 0; overflow-x:auto; font-size:12px; line-height:1.4; }
-  pre.diff span { display:block; padding:0 10px; white-space:pre; } pre.diff span.da { background:#16301f; color:var(--fg); } pre.diff span.dd { background:#3a1d24; color:var(--fg); }
+  /* The pull request, laid out the way GitHub does: a header, the description as a comment, a merge box, files. */
+  .prview { padding:12px 12px 32px; max-width:980px; }
+  .prh1 { font-size:20px; font-weight:600; line-height:1.3; margin:0 0 8px; } .prh1 .num { color:var(--dim); font-weight:400; }
+  .badge { display:inline-flex; align-items:center; gap:5px; padding:3px 10px; border-radius:999px; font-size:13px; font-weight:600; color:#fff; }
+  .b-open { background:#238636; } .b-draft { background:#6e7681; } .b-merged { background:#8957e5; } .b-closed { background:#da3633; }
+  .prmeta { display:flex; flex-wrap:wrap; align-items:center; gap:6px; color:var(--muted); font-size:13.5px; margin-bottom:14px; }
+  .ref { font-family:ui-monospace, monospace; font-size:12px; color:var(--accent); background:#1f2a3d; padding:1px 6px; border-radius:6px; }
+  .card { border:1px solid var(--line); border-radius:10px; margin:12px 0; overflow:hidden; background:var(--bg); }
+  .card > .ch { padding:8px 12px; background:var(--panel); border-bottom:1px solid var(--line); font-size:13px; color:var(--muted); display:flex; align-items:center; gap:8px; }
+  .card > .cb { padding:10px 14px; overflow-wrap:anywhere; }
+  .card > .cb p { margin:0 0 8px; } .card > .cb p:last-child { margin:0; }
+  .card pre { background:var(--panel); padding:8px; border-radius:8px; overflow-x:auto; font-size:12.5px; }
+  .card code { font-size:12.5px; background:var(--panel); padding:1px 4px; border-radius:4px; }
+  .mdh { display:block; font-size:16px; margin:6px 0 2px; padding-bottom:3px; border-bottom:1px solid var(--line); }
+  .mrow { display:flex; gap:12px; padding:12px 14px; border-bottom:1px solid var(--line); align-items:flex-start; }
+  .mrow:last-child { border-bottom:0; }
+  .mico { flex:none; width:28px; height:28px; border-radius:50%; display:flex; align-items:center; justify-content:center; font-weight:700; color:#fff; }
+  .i-ok { background:#238636; } .i-bad { background:#da3633; } .i-wait { background:#9e6a03; } .i-none { background:#30363d; color:var(--muted); }
+  .mtitle { font-weight:600; } .msub { font-size:13px; color:var(--muted); }
+  .mlist { margin-top:6px; font-size:13px; } .mlist div { padding:2px 0; display:flex; gap:6px; }
+  details.fold > summary { list-style:none; cursor:pointer; } details.fold > summary::-webkit-details-marker { display:none; }
+  .ok { color:#3fb950; } .bad { color:#f85149; } .wait { color:#d29922; } .dim { color:var(--dim); font-size:13px; }
+  .fstat { display:flex; align-items:center; gap:8px; padding:6px 0; font-size:13px; border-bottom:1px solid var(--line); }
+  .fstat:last-child { border-bottom:0; }
+  .fstat .dpath { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; direction:rtl; text-align:left; }
+  .blocks { display:inline-flex; gap:1px; } .blocks i { width:8px; height:8px; border-radius:1px; background:#30363d; }
+  .blocks i.a { background:#238636; } .blocks i.d { background:#da3633; }
+  .dpath { font-family:ui-monospace, monospace; font-size:12.5px; } .da { color:#3fb950; } .dd { color:#f85149; }
+  .dfile { border:1px solid var(--line); border-radius:10px; margin:10px 0; overflow:hidden; }
+  .dfile > summary { position:sticky; top:0; z-index:1; display:flex; gap:8px; align-items:center; padding:8px 12px; background:var(--panel); cursor:pointer; list-style:none; }
+  .dfile > summary::-webkit-details-marker { display:none; }
+  .dfile > summary .dpath { flex:1; min-width:0; overflow-wrap:anywhere; }
+  .dfile > summary::before { content:"▸"; color:var(--dim); } .dfile[open] > summary::before { content:"▾"; }
+  .diff { overflow-x:auto; font-family:ui-monospace, monospace; font-size:12px; line-height:1.5; }
+  .dl { display:grid; grid-template-columns:3.4em 3.4em max-content; min-width:100%; width:max-content; white-space:pre; }
+  .dl .n { color:var(--dim); text-align:right; padding-right:8px; user-select:none; } .dl .c { padding:0 12px 0 4px; }
+  .dl.add { background:rgba(46,160,67,.15); } .dl.add .n { background:rgba(46,160,67,.25); color:#7ee787; }
+  .dl.del { background:rgba(248,81,73,.15); } .dl.del .n { background:rgba(248,81,73,.25); color:#ffa198; }
+  .dl.hunk { background:rgba(56,139,253,.12); color:var(--dim); }
+  .seclabel { font-size:15px; font-weight:600; margin:22px 0 4px; display:flex; gap:8px; align-items:baseline; }
   label.chk { display:flex; gap:6px; align-items:center; }
 </style>
 </head>
@@ -370,54 +400,101 @@ const CHECK = { SUCCESS: ["✓", "var(--done)"], NEUTRAL: ["–", "var(--dim)"],
   CANCELLED: ["✗", "var(--bad)"], TIMED_OUT: ["✗", "var(--bad)"], ACTION_REQUIRED: ["!", "var(--bad)"], ERROR: ["✗", "var(--bad)"],
   PENDING: ["…", "var(--muted)"], EXPECTED: ["…", "var(--muted)"] };
 
+// Five little blocks of green and red, as GitHub shows a file's share of additions and deletions.
+function blocks(add, del) {
+  const n = add + del, a = n ? Math.round((add / n) * 5) : 0, d = n ? 5 - a : 0;
+  return `<span class="blocks">${"<i class=a></i>".repeat(a)}${"<i class=d></i>".repeat(d)}${"<i></i>".repeat(5 - a - d)}</span>`;
+}
+
 function diffHtml(diff) {
-  // One fold per file; big ones start shut so the page stays quick to scroll.
+  // One fold per file, with old and new line numbers; big files start shut so the page stays quick to scroll.
   return diff.split(/^(?=diff --git )/m).filter((f) => f.startsWith("diff --git ")).map((f) => {
     const path = f.match(/^diff --git a\/(.+?) b\/(.+)$/m)?.[2] ?? "file";
     const lines = f.split("\n");
-    const body = lines.slice(lines.findIndex((l) => l.startsWith("@@")) >= 0 ? lines.findIndex((l) => l.startsWith("@@")) : lines.length);
+    const start = lines.findIndex((l) => l.startsWith("@@"));
+    const body = start >= 0 ? lines.slice(start) : [];
+    if (body.length && body[body.length - 1] === "") body.pop();
     const add = body.filter((l) => l.startsWith("+")).length, del = body.filter((l) => l.startsWith("-")).length;
-    const rows = body.map((l) => `<span class="${l.startsWith("+") ? "da" : l.startsWith("-") ? "dd" : l.startsWith("@@") ? "dh" : ""}">${esc(l) || " "}</span>`).join("");
-    return `<details class="dfile" ${body.length < 400 ? "open" : ""}><summary><span class="dpath">${esc(path)}</span> <span class="da">+${add}</span> <span class="dd">−${del}</span></summary>
-      <pre class="diff">${rows || "(no text changes)"}</pre></details>`;
+    let o = 0, n = 0;
+    const rows = body.map((l) => {
+      const h = l.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)/);
+      if (h) { o = +h[1]; n = +h[2]; return `<div class="dl hunk"><span class="n"></span><span class="n"></span><span class="c">${esc(l)}</span></div>`; }
+      if (l.startsWith("\\")) return `<div class="dl"><span class="n"></span><span class="n"></span><span class="c dim">${esc(l)}</span></div>`;
+      const kind = l[0] === "+" ? "add" : l[0] === "-" ? "del" : "";
+      const row = `<div class="dl ${kind}"><span class="n">${kind === "add" ? "" : o}</span><span class="n">${kind === "del" ? "" : n}</span><span class="c">${esc(l) || " "}</span></div>`;
+      if (kind !== "add") o++;
+      if (kind !== "del") n++;
+      return row;
+    }).join("");
+    const bin = /^Binary files /m.test(f);
+    return `<details class="dfile" ${body.length < 400 ? "open" : ""}><summary><span class="dpath">${esc(path)}</span><span class="da">+${add}</span><span class="dd">−${del}</span>${blocks(add, del)}</summary>
+      <div class="diff">${rows || `<div class="dl"><span class="n"></span><span class="n"></span><span class="c dim">${bin ? "Binary file" : "No text changes"}</span></div>`}</div></details>`;
   }).join("");
+}
+
+// Each check as GitHub words it: passed, failed, or still running.
+function checkResult(c) {
+  if (c.__typename === "StatusContext") return c.state === "SUCCESS" ? "ok" : c.state === "FAILURE" || c.state === "ERROR" ? "bad" : "wait";
+  if (c.status !== "COMPLETED") return "wait";
+  return ["SUCCESS", "NEUTRAL", "SKIPPED"].includes(c.conclusion) ? "ok" : "bad";
 }
 
 function renderPR(r) {
   const t = S.tasks.find((x) => x.id === r.task);
   const d = S.prKey === `${r.task}/${r.pr}` ? S.prData : null;
   const pr = d?.pr, known = d?.known ?? (t?.prs ?? []).find((p) => String(p.number) === r.pr);
-  const head = `<header><button class="pill back" data-act="tochat" data-task="${esc(r.task)}">‹ Chat</button><h1>#${esc(r.pr)} ${esc(pr?.title ?? "")}</h1></header>`;
+  const head = `<header><button class="pill back" data-act="tochat" data-task="${esc(r.task)}">‹ Chat</button><h1>${esc(t?.name ?? r.task)} · #${esc(r.pr)}</h1></header>`;
   if (!d) { $("#chat").innerHTML = head + `<div class="empty">Fetching it…</div>`; return; }
-  let html;
-  if (!pr) {
-    html = `<div class="err">${esc(d.error ?? "could not fetch it")} — what drovr last saw:</div>
-      <div class="sec">${known ? `${esc(known.state)} · checks ${esc(known.checks ?? "?")} · review ${esc(known.review ?? "?")}${known.conflicts ? " · conflicts" : ""}${known.wait ? ` · waits for ${esc(known.wait)}` : ""}` : "nothing"}</div>`;
-  } else {
-    const state = pr.state === "MERGED" ? ["merged", "var(--accent)"] : pr.state === "CLOSED" ? ["closed", "var(--bad)"] : pr.isDraft ? ["draft", "var(--muted)"] : ["open", "var(--done)"];
-    const checks = (pr.statusCheckRollup ?? []).map((c) => {
-      const result = c.__typename === "StatusContext" ? (c.state === "SUCCESS" ? "SUCCESS" : c.state === "FAILURE" || c.state === "ERROR" ? "FAILURE" : "PENDING")
-        : c.status !== "COMPLETED" ? "PENDING" : c.conclusion;
-      const [mark, color] = CHECK[result] ?? ["?", "var(--dim)"];
-      return `<div class="line"><span style="color:${color};width:16px;display:inline-block">${mark}</span>${esc(c.name ?? c.context ?? "check")}${c.workflowName ? ` <span class="dim">${esc(c.workflowName)}</span>` : ""}</div>`;
-    });
-    const decision = { APPROVED: ["approved", "var(--done)"], CHANGES_REQUESTED: ["changes requested", "var(--bad)"], REVIEW_REQUIRED: ["review required", "var(--muted)"] }[pr.reviewDecision] ?? ["no review decision", "var(--dim)"];
-    const reviews = (pr.latestReviews ?? []).map((v) => `<div class="line">${esc(v.author?.login ?? "someone")}: <span style="color:${v.state === "APPROVED" ? "var(--done)" : v.state === "CHANGES_REQUESTED" ? "var(--bad)" : "var(--muted)"}">${esc(v.state.toLowerCase().replace(/_/g, " "))}</span></div>`);
-    const files = (pr.files ?? []).map((f) => `<div class="line"><span class="dpath">${esc(f.path)}</span> <span class="da">+${f.additions}</span> <span class="dd">−${f.deletions}</span></div>`);
-    html = `<div class="sec"><div class="prtitle">${esc(pr.title)}</div>
-        <div class="dim"><span style="color:${state[1]}">${state[0]}</span> · ${esc(pr.headRefName)} → ${esc(pr.baseRefName)} · ${esc(pr.author?.login ?? "")}${pr.mergeable === "CONFLICTING" ? ` · <span style="color:var(--bad)">conflicts</span>` : ""}</div></div>
-      <div class="sec bub reply" style="max-width:none">${md(pr.body || "_No description._", t?.prs, r.task)}</div>
-      <div class="sec"><h2>Checks</h2>${checks.join("") || `<div class="dim">none</div>`}</div>
-      <div class="sec"><h2>Approval</h2><div class="line" style="color:${decision[1]}">${decision[0]}</div>${reviews.join("")}</div>
-      <div class="sec"><h2>Files <span class="da">+${pr.additions}</span> <span class="dd">−${pr.deletions}</span></h2>${files.join("")}</div>
-      <div class="sec"><h2>Diff</h2>${diffHtml(pr.diff ?? "")}${pr.diff_cut ? `<div class="dim">The rest of the diff is too long to show here.</div>` : ""}</div>`;
-  }
   // Drawn again only when it was fetched again, so folds you opened or shut stay as they are.
   const drawn = `${r.task}/${r.pr}@${S.prAt}`;
   if (S.prDrawn === drawn && $("#chat .prview")) return;
   S.prDrawn = drawn;
+  let html;
+  if (!pr) {
+    html = `<div class="card"><div class="ch">GitHub could not be reached: ${esc(d.error ?? "")}</div><div class="cb">What drovr last saw: ${known
+      ? `${esc(known.state)} · checks ${esc(known.checks ?? "?")} · review ${esc(known.review ?? "?")}${known.conflicts ? " · conflicts" : ""}${known.wait ? ` · waits for ${esc(known.wait)}` : ""}` : "nothing"}</div></div>`;
+  } else {
+    const [label, cls, icon] = pr.state === "MERGED" ? ["Merged", "b-merged", "⮌"] : pr.state === "CLOSED" ? ["Closed", "b-closed", "✕"]
+      : pr.isDraft ? ["Draft", "b-draft", "◌"] : ["Open", "b-open", "⬤"];
+    const checks = (pr.statusCheckRollup ?? []).map((c) => ({ name: c.name ?? c.context ?? "check", flow: c.workflowName, res: checkResult(c) }));
+    const failed = checks.filter((c) => c.res === "bad").length, running = checks.filter((c) => c.res === "wait").length;
+    const checkRow = !checks.length ? ["i-none", "–", "No checks", "Nothing reports on this pull request."]
+      : failed ? ["i-bad", "✕", "Some checks were not successful", `${failed} failing, ${checks.length - failed - running} successful${running ? `, ${running} running` : ""}`]
+      : running ? ["i-wait", "●", "Some checks haven't completed yet", `${running} running, ${checks.length - running} successful`]
+      : ["i-ok", "✓", "All checks have passed", `${checks.length} successful check${checks.length > 1 ? "s" : ""}`];
+    const reviews = pr.latestReviews ?? [];
+    const reviewRow = pr.reviewDecision === "APPROVED" ? ["i-ok", "✓", "Changes approved", reviews.filter((v) => v.state === "APPROVED").map((v) => v.author?.login).join(", ") + " approved"]
+      : pr.reviewDecision === "CHANGES_REQUESTED" ? ["i-bad", "✕", "Changes requested", reviews.filter((v) => v.state === "CHANGES_REQUESTED").map((v) => v.author?.login).join(", ") + " requested changes"]
+      : pr.reviewDecision === "REVIEW_REQUIRED" ? ["i-wait", "●", "Review required", "At least one approving review is required."]
+      : ["i-none", "–", "No review required", reviews.length ? `${reviews.length} review${reviews.length > 1 ? "s" : ""}` : "Nobody has reviewed it."];
+    const conflictRow = pr.mergeable === "CONFLICTING" ? ["i-bad", "✕", "This branch has conflicts", "They must be resolved before it can merge."]
+      : pr.mergeable === "MERGEABLE" ? ["i-ok", "✓", "No conflicts with the base branch", "It can merge cleanly."]
+      : ["i-none", "?", "Conflicts not checked yet", "GitHub is still working it out."];
+    // Drovr's reviewer agents do not post GitHub reviews: say when one has passed it.
+    const agentPassed = known?.review === "passed";
+    const row = ([ic, sym, title, sub], extra = "") => `<div class="mrow"><span class="mico ${ic}">${sym}</span><div style="flex:1;min-width:0"><div class="mtitle">${esc(title)}</div><div class="msub">${esc(sub)}</div>${extra}</div></div>`;
+    const checkList = checks.length ? `<details class="fold"><summary class="msub" style="color:var(--accent)">${failed || running ? "Show" : "Show all"} checks</summary><div class="mlist">${checks
+      .sort((a, b) => ({ bad: 0, wait: 1, ok: 2 }[a.res] - { bad: 0, wait: 1, ok: 2 }[b.res]))
+      .map((c) => `<div><span class="${c.res}">${{ ok: "✓", bad: "✕", wait: "●" }[c.res]}</span><span>${esc(c.name)}${c.flow && c.flow !== c.name ? ` <span class="dim">${esc(c.flow)}</span>` : ""}</span></div>`).join("")}</div></details>` : "";
+    const reviewList = reviews.length ? `<div class="mlist">${reviews.map((v) => `<div><span class="${v.state === "APPROVED" ? "ok" : v.state === "CHANGES_REQUESTED" ? "bad" : "dim"}">${v.state === "APPROVED" ? "✓" : v.state === "CHANGES_REQUESTED" ? "✕" : "💬"}</span>${esc(v.author?.login ?? "someone")}</div>`).join("")}</div>` : "";
+    const files = pr.files ?? [];
+    html = `<h2 class="prh1">${esc(pr.title)} <span class="num">#${pr.number}</span></h2>
+      <div class="prmeta"><span class="badge ${cls}">${icon} ${label}</span>
+        <span><b>${esc(pr.author?.login ?? "")}</b> wants to merge into <span class="ref">${esc(pr.baseRefName)}</span> from <span class="ref">${esc(pr.headRefName)}</span></span></div>
+      <div class="card"><div class="ch"><b style="color:var(--fg)">${esc(pr.author?.login ?? "")}</b> commented</div>
+        <div class="cb">${md(pr.body || "_No description provided._", t?.prs, r.task)}</div></div>
+      ${pr.state === "OPEN" ? `<div class="card">
+        ${row(checkRow, checkList)}
+        ${row(reviewRow, reviewList + (agentPassed ? `<div class="msub ok" style="margin-top:4px">✓ drovr's reviewer agent passed it</div>` : ""))}
+        ${row(conflictRow)}
+        <div id="mergebox"></div>
+      </div>` : ""}
+      <div class="seclabel">Files changed <span class="dim">${files.length}</span> <span class="da" style="font-size:13px">+${pr.additions}</span><span class="dd" style="font-size:13px">−${pr.deletions}</span></div>
+      <div class="card"><div class="cb" style="padding:4px 12px">${files.map((f) => `<div class="fstat"><span class="dpath" title="${esc(f.path)}">${esc(f.path)}</span><span class="da">+${f.additions}</span><span class="dd">−${f.deletions}</span>${blocks(f.additions, f.deletions)}</div>`).join("") || `<span class="dim">none</span>`}</div></div>
+      ${diffHtml(pr.diff ?? "")}${pr.diff_cut ? `<div class="dim">The rest of the diff is too long to show here.</div>` : ""}`;
+  }
   const sc = $("#chat .scroll"), top = sc && S.prShown === r.pr ? sc.scrollTop : 0;
-  $("#chat").innerHTML = head + `<div class="scroll prview">${html}</div>`;
+  $("#chat").innerHTML = head + `<div class="scroll"><div class="prview">${html}</div></div>`;
   $("#chat .scroll").scrollTop = top; // a redraw keeps your place
   S.prShown = r.pr;
 }
