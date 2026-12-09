@@ -141,7 +141,18 @@ function route() {
   if (h[0] === "t" && h[1]) return { task: h[1], role: h[2] || null };
   return null;
 }
-const go = (task, role) => { location.hash = task === "orchestrator" ? "#orchestrator" : `#t/${encodeURIComponent(task)}${role ? "/" + encodeURIComponent(role) : ""}`; };
+// History: the list, then one entry per thing opened from it. Switching chat tabs replaces the entry, so the
+// browser's back goes from any chat straight to the list. Each entry remembers the one behind it (state.from).
+function nav(hash, replace) {
+  const from = replace ? history.state?.from ?? null : location.hash;
+  history[replace ? "replaceState" : "pushState"]({ from }, "", hash || location.pathname);
+  routed();
+}
+const inChat = (r) => r && !r.pr && !r.file;
+const chatHash = (task, role) => (task === "orchestrator" ? "#orchestrator" : `#t/${encodeURIComponent(task)}${role ? "/" + encodeURIComponent(role) : ""}`);
+const go = (task, role) => nav(chatHash(task, role), inChat(route()));
+// Back to whatever is behind, if it is what we want; otherwise go there in place.
+function backTo(hash) { if ((history.state?.from ?? null) === hash) history.back(); else nav(hash, true); }
 
 // ---------- the list ----------
 
@@ -358,7 +369,7 @@ document.addEventListener("click", async (ev) => {
     case "open": S.open = S.open === d.task ? null : d.task; S.confirm = null; if (window.innerWidth >= 900 && S.open) go(d.task); render(); break;
     case "chat": go(d.task); break;
     case "orch": go("orchestrator"); break;
-    case "back": location.hash = ""; break;
+    case "back": backTo(""); break;
     case "notes": S.notes = !S.notes; renderChat(); break;
     case "sort": S.sort = localStorage.sort = d.sort; render(); break;
     case "tab": go(r.task, d.role); break;
@@ -412,7 +423,14 @@ document.addEventListener("submit", async (ev) => {
   }
 });
 
-window.addEventListener("hashchange", () => { S.chat = []; S.screen = ""; S.err = null; render(); tick(); });
+function routed() { S.chat = []; S.screen = ""; S.err = null; render(); tick(); }
+window.addEventListener("popstate", routed);
+// In-page links (pull requests, files) go through nav too, so they record what is behind them.
+document.addEventListener("click", (ev) => {
+  const a = ev.target.closest?.('a[href^="#"]');
+  if (!a || ev.metaKey || ev.ctrlKey || ev.shiftKey) return;
+  ev.preventDefault(); nav(a.getAttribute("href"), false);
+}, true);
 setInterval(() => { if (!document.hidden) tick(); }, 4000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) tick(); });
 tick();
