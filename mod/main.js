@@ -38,6 +38,16 @@ function chatPane(tab, view) {
   return me ?? null;
 }
 
+// Chat and Terminal are two ways to look at one agent, so each fills the tab rather than sitting side by side:
+// show only this pane of its tab, un-zooming whichever other pane filled it.
+function fill(tab, pane) {
+  try {
+    for (const p of panes()) if (p.tab === tab && p.zoomed && p.pane !== pane) run("pane.zoom", { pane: p.pane });
+    if (!panes().find((p) => p.pane === pane)?.zoomed) run("pane.zoom", { pane });
+    run("pane.focus", { pane });
+  } catch {}
+}
+
 // Show a tab and its chat filling it.
 function openChat(space, tab, view) {
   try {
@@ -46,11 +56,20 @@ function openChat(space, tab, view) {
   } catch { return false; }
   const me = chatPane(tab, view);
   if (!me) return false;
-  try {
-    if (!me.zoomed) run("pane.zoom", { pane: me.pane });
-    run("pane.focus", { pane: me.pane });
-  } catch {}
+  fill(tab, me.pane);
   setShared(`drovr-focus:${tab}`, Date.now()); // the chat puts the cursor in its box, so you can type at once
+  return true;
+}
+
+// Show a tab with one agent's terminal filling it.
+function openTerminal(space, tab, address) {
+  const pane = panes().find((p) => p.tab === tab && p.terminal === address);
+  if (!pane) return false;
+  try {
+    run("space.select", { id: space });
+    run("tab.select", { id: tab });
+  } catch { return false; }
+  fill(tab, pane.pane);
   return true;
 }
 
@@ -188,6 +207,10 @@ export default class Tasks extends View {
 
   // Open a task: its row unfolds and its tab shows its chat. Open again: it folds, and the orchestrator's chat shows.
   show(t) {
+    // An open task showing a terminal goes back to its chat; showing its chat, it folds.
+    const at = this.open === t.key && place(t);
+    const chat = at && panes().find((p) => p.tab === at.tab && p.mod === "drovr");
+    if (chat && !chat.zoomed) return this.openTask(t);
     this.open = this.open === t.key ? null : t.key;
     this.confirming = this.forceFor = this.refusal = null; // a close question belongs to the moment it was asked
     if (!this.open) return this.showOrchestrator(t.on);
@@ -204,6 +227,12 @@ export default class Tasks extends View {
   showAgent(t, a) {
     setShared(`drovr-pick:${t.on ?? ""}:${t.id}`, { to: a.terminal, at: Date.now() });
     this.openTask(t);
+  }
+
+  // An agent's >_ in a task: its terminal, filling the tab.
+  showAgentTerminal(t, a) {
+    const at = place(t), pre = t.on ? `${t.on}/` : "";
+    this.said = at && openTerminal(at.space, at.tab, pre + a.terminal) ? null : `${t.name}: its terminal isn't open in this window`;
   }
 
   showOrchestrator(on = null) {
@@ -367,7 +396,14 @@ export default class Tasks extends View {
               .tooltip(`write to the ${a.role}`)
               .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
               .on_click((_e, cx) => { this.linked = Date.now(); cx.stop_propagation(); this.showAgent(t, a); })
-              .child(a.role)))))
+              .child(a.role)))
+          // ...and its >_ to its terminal.
+          .children((t.agents ?? []).filter((a) => !a.ended).map((a) => div().id(`term-${t.key}-${a.role}`).cursor_pointer()
+            .font_family("monospace").text_color(c.dim).hover((x) => x.text_color(c.foreground))
+            .tooltip(`the ${a.role}'s terminal`)
+            .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+            .on_click((_e, cx) => { this.linked = Date.now(); cx.stop_propagation(); this.showAgentTerminal(t, a); })
+            .child(`${(t.agents ?? []).filter((x) => !x.ended).length > 1 ? `${a.role} ` : ""}>_`)))))
         .when(open && this.confirming === t.key, (el) => el.child(v_flex().ml(16).mt(4).p(6).gap(4).rounded(6).bg(c.hover)
           .child(div().text_size(11).text_color(c.foreground)
             .child(this.forceFor === t.key ? `${this.refusal ?? "It has unsaved work"}. Discard it?`
@@ -516,7 +552,7 @@ export default class Tasks extends View {
   }
 
   // ---------- the chat pane: in a task's tab (or the orchestrator's), its chat as bubbles and one box to write ----------
-  // Chat fills the tab; Terminal shows the tab's panes with the picked agent's terminal focused, for keys.
+  // Chat fills the tab; Terminal makes the picked agent's terminal fill it instead.
 
   initView(cx) {
     this.turns = [];
@@ -565,22 +601,18 @@ export default class Tasks extends View {
   showChat() {
     const me = this.mine();
     if (!me) return;
-    try {
-      if (!me.zoomed) run("pane.zoom", { pane: me.pane });
-      run("pane.focus", { pane: me.pane });
-    } catch {}
+    fill(me.tab, me.pane);
     this.input.focus();
   }
 
+  // The picked agent's terminal fills the tab; the task in the sidebar (or the orchestrator's row) brings the chat back.
   showTerminal() {
     const me = this.mine();
     if (!me || !this.to) return;
     const pre = this.view.on ? `${this.view.on}/` : "";
     const term = this.to === "drovr-orchestrator" ? this.orchTerminal() : this.to;
-    try {
-      if (me.zoomed) run("pane.zoom", { pane: me.pane });
-      if (term) run("pane.focus", { terminal: pre + term });
-    } catch {}
+    const pane = term && panes().find((p) => p.tab === me.tab && p.terminal === pre + term);
+    if (pane) fill(me.tab, pane.pane);
   }
 
   orchTerminal() {
