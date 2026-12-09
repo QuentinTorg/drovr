@@ -793,7 +793,11 @@ export default class Tasks extends View {
     return t?.status ?? t?.state ?? null;
   }
 
-  send(cx, now = false) {
+  // Enter's default: an agent gets it at once (a working one takes it in as it goes), the orchestrator once it
+  // finishes, since it is usually mid-way through acting on something else. The other choice sits beside the box.
+  holdsByDefault() { return this.to === "drovr-orchestrator"; }
+
+  send(cx, now = !this.holdsByDefault()) {
     // Pasted images go as their paths on the agent's machine, one per line, which agents open as images.
     const images = [...this.images];
     const message = [this.input.value().trim(), ...images].filter(Boolean).join("\n");
@@ -814,6 +818,26 @@ export default class Tasks extends View {
       this.sending = false;
       this.loadView(cx);
     });
+  }
+
+  // A held message back into the box (after anything already there), to be changed and sent again.
+  unhold(n, cx) {
+    const h = this.held[n];
+    if (!h) return;
+    this.held = this.held.filter((_x, i) => i !== n);
+    this.to = h.to;
+    const now = this.input.value().trim();
+    this.input.set_value(now ? `${now}\n${h.text}` : h.text);
+    this.input.focus();
+    cx.notify();
+  }
+
+  // One held message, sent at once; kept if the send fails.
+  async releaseOne(n, cx) {
+    const h = this.held[n];
+    if (!h) return;
+    this.held = this.held.filter((_x, i) => i !== n);
+    if (!(await this.deliver(h.text, cx, h.to))) this.held = [h, ...this.held];
   }
 
   // Send what is held for one terminal; kept if the send fails.
@@ -935,10 +959,14 @@ export default class Tasks extends View {
           .children(["1", "2", "3", "y", "n", "enter", "esc", "up", "down"].map((k) => small(`key-${k}`, k, (cx) => this.keys(k, cx)))))))
       .when(!!this.said, (el) => el.child(div().px(12).py(4).text_size(sz(12)).text_color(c.blocked).child(this.said)))
       .when(!!this.paneSaid, (el) => el.child(div().px(12).py(4).text_size(sz(12)).text_color(c.blocked).child(this.paneSaid)))
-      .when(this.held.length > 0, (el) => el.child(h_flex().px(12).py(2).gap(6).text_size(sz(11)).text_color(c.dim)
-        .child(div().flex_1().min_w(0).truncate().child(`held until ${[...new Set(this.held.map((h) => role(h.to)))].join(", ")} finishes: ${this.held.map((h) => h.text).join(" / ")}`))
-        .child(small("held-now", "send now", (cx) => { cx.spawn(async (cx) => { for (const to of [...new Set(this.held.map((h) => h.to))]) await this.release(to, cx); }); }))
-        .child(small("held-drop", "drop", () => { this.held = []; }))))
+      // Each held message: click it to take it back into the box and change it; or send it now; or drop it.
+      .children(this.held.map((h, n) => h_flex().id(`held-${n}`).mx(sz(10)).mt(sz(4)).px(sz(8)).py(sz(3)).gap(sz(8)).items_center()
+        .rounded(4).border_1().border_color(c.input).text_size(sz(11.5)).text_color(c.muted)
+        .child(div().flex_none().text_color(c.dim).child(`⏸ ${role(h.to)}`))
+        .child(div().id(`held-edit-${n}`).flex_1().min_w(0).truncate().cursor_pointer().hover((x) => x.text_color(c.foreground))
+          .tooltip("change it").on_click((_e, cx) => this.unhold(n, cx)).child(h.text))
+        .child(small(`held-now-${n}`, "send now", (cx) => cx.spawn(async (cx) => this.releaseOne(n, cx))))
+        .child(small(`held-drop-${n}`, "×", () => { this.held = this.held.filter((_x, i) => i !== n); }))))
       // The box, as the agent's own prompt: a shaded bar that grows, and a status line under it with who it goes to
       // (click to change), what that agent is doing, and its model.
       .child(v_flex().px(sz(10)).pt(sz(8)).pb(sz(8)).gap(sz(4)).border_t_1().border_color(c.input)
@@ -962,8 +990,9 @@ export default class Tasks extends View {
           .child(div().flex_1())
           // Mid-turn, Enter waits for the turn to end; "now" interrupts it on purpose.
           .when(state === "working", (el) => el
-            .child(small("view-wait", "send when done", (cx) => this.send(cx)))
-            .child(small("view-now", "now", (cx) => this.send(cx, true))))
+            .child(this.holdsByDefault()
+              ? small("view-now", "send now", (cx) => this.send(cx, true))
+              : small("view-wait", "send when done", (cx) => this.send(cx, false))))
           .child(small("view-notes", "notes", () => { this.notes = !this.notes; this.atEnd = false; }, this.notes))));
   }
 }
