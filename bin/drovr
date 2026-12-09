@@ -17,6 +17,9 @@ PROMPTS = Path(__file__).resolve().parent.parent / "prompts"
 CONFIG = Path(os.environ.get("DROVR_CONFIG", HOME / ".config/drovr"))
 STATUS_MODEL = os.environ.get("DROVR_STATUS_MODEL", "gpt-6-luna")
 CATCHUP_MODEL = os.environ.get("DROVR_CATCHUP_MODEL", "gpt-6.2-sol")
+# The same jobs when the summary setting is claude.
+CLAUDE_STATUS_MODEL = os.environ.get("DROVR_CLAUDE_STATUS_MODEL", "sonnet")
+CLAUDE_CATCHUP_MODEL = os.environ.get("DROVR_CLAUDE_CATCHUP_MODEL", "opus")
 
 # Settings that strip codex exec down to a plain model call (about 4,800 tokens
 # of fixed overhead instead of 12,800 on codex 0.174). Feature names can change
@@ -57,9 +60,16 @@ DEFAULTS = {
     "method": "squash",  # how it merges: squash, merge or rebase
     "cycles": 4,         # review rounds in a row without the person before they are flagged anyway
     "prefix": "",        # put before a new task's branch name, for example "qtorgerson/"
-    "agent": "codex",    # what a task's agents run unless told otherwise: codex or claude
+    "agent": "codex",         # what a task's agents run unless told otherwise: codex or claude
+    "orchestrator": "codex",  # what the orchestrator runs (takes effect when it next starts)
+    "summary": "codex",       # what writes drovr's status summaries and catch-ups
 }
 AGENTS = ("codex", "claude")
+# Claude Code started by drovr, with its one-off extras off (surveys, prompt suggestions, tips, the away recap),
+# since typing into a terminal that shows one answers it. Only documented switches, for drovr's agents only;
+# its auto-mode setup question has none, which is why drovr send also looks for a question first.
+CLAUDE = ["env", "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1", "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false", "claude",
+          "--settings", json.dumps({"spinnerTipsEnabled": False, "awaySummaryEnabled": False})]
 
 ENDED = " ended; decide what next"  # how the flag for agents that ended reads
 CHECKIN = " steps without you; continue?"  # and the check-in after that many steps
@@ -67,7 +77,7 @@ CHECKIN = " steps without you; continue?"  # and the check-in after that many st
 
 def valid(key, value):
     return (value in ("squash", "merge", "rebase") if key == "method"
-            else value in AGENTS if key == "agent"
+            else value in AGENTS if key in ("agent", "orchestrator", "summary")
             else type(value) is int and 1 <= value <= 20 if key == "cycles"
             else type(value) is str and (value == "" or value.endswith("/") and sh(
                 "git", "check-ref-format", "--branch", value + "x", check=False).returncode == 0) if key == "prefix"
@@ -354,7 +364,7 @@ def start_agent(task, role, prompt, model=None, resume=False, kind=None):
                  "when Claude asks in that repository, then start the agent again")
     if kind == "claude":  # given its session id up front, so its log is known without searching
         sid = session[1] if session else str(uuid.uuid4())
-        cmd = ["claude", *(["--resume", sid] if session else ["--session-id", sid])] + (["--model", model] if model else []) + ([prompt] if prompt else [])
+        cmd = [*CLAUDE, *(["--resume", sid] if session else ["--session-id", sid])] + (["--model", model] if model else []) + ([prompt] if prompt else [])
     else:
         cmd = ["codex"] + (["resume", session[1]] if session else []) + (["-m", model] if model else []) + ([prompt] if prompt else [])
     started = time.time()
@@ -458,7 +468,7 @@ def orchestrator_sends():
     """
     rec = read_json(ORCH / "record.json") or {}
     if not rec.get("log") and rec.get("started"):
-        log = find_session_log(ORCH, rec["started"], set())
+        log = claude_log(rec["session"]) if rec.get("session") else find_session_log(ORCH, rec["started"], set())
         if log:
             with locked():
                 now_rec = read_json(ORCH / "record.json") or {}
@@ -468,17 +478,23 @@ def orchestrator_sends():
     sends = []
     if rec.get("log") and os.path.exists(rec["log"]):
         for line in open(rec["log"], errors="ignore"):
-            if "_call\"" not in line or ("hc" not in line and "send" not in line):
+            if ("_call\"" not in line and "\"tool_use\"" not in line) or ("hc" not in line and "send" not in line):
                 continue
             try:
                 r = json.loads(line)
             except ValueError:
                 continue
             p = r.get("payload") or {}
-            if not str(p.get("type", "")).endswith("_call"):
+            if rec.get("kind") == "claude":  # its commands are tool_use blocks of an assistant message
+                text = " ".join(json.dumps(b.get("input")) for b in (r.get("message") or {}).get("content") or []
+                                if isinstance(b, dict) and b.get("type") == "tool_use")
+                if not text:
+                    continue
+            elif not str(p.get("type", "")).endswith("_call"):
                 continue
+            else:
+                text = str(p.get("input") or p.get("arguments") or "")
             # the terminal is the first word after the command and any options
-            text = str(p.get("input") or p.get("arguments") or "")
             targets = set(re.findall(r"hc\s+send\s+(?:--?[\w-]+\s+)*[\\\"']*(?:[\w-]+/)?([\w-]+)", text))
             # The task may be a quoted name with spaces. Looked up by its file first: resolving every old line
             # of a log that keeps growing would read all records each time. Only a numbered id (see cmd_new),
@@ -503,7 +519,7 @@ def orchestrator_turns():
     rec = read_json(ORCH / "record.json") or {}
     orchestrator_sends()  # finds and records its log if it is not known yet
     rec = read_json(ORCH / "record.json") or rec
-    return agents_turns([{"role": "orchestrator", "terminal": rec.get("terminal"), "log": rec.get("log")}])
+    return agents_turns([{"role": "orchestrator", "terminal": rec.get("terminal"), "log": rec.get("log"), "kind": rec.get("kind", "codex")}])
 
 
 def codex_events(path):
@@ -623,6 +639,8 @@ def render(turns):
 # ---------- model calls ----------
 
 def model_call(prompt_file, text, model, schema=None):
+    if settings()["summary"] == "claude":
+        return claude_call(prompt_file, text, {STATUS_MODEL: CLAUDE_STATUS_MODEL}.get(model, CLAUDE_CATCHUP_MODEL), schema)
     with tempfile.TemporaryDirectory() as d:
         out = Path(d) / "out"
         cmd = ["codex", "exec", "--ephemeral", "--skip-git-repo-check", "-s", "read-only", "-m", model,
@@ -634,6 +652,24 @@ def model_call(prompt_file, text, model, schema=None):
         if not out.exists():
             raise RuntimeError(r.stderr.strip()[-400:] or "no output from codex exec")
         return out.read_text().strip()
+
+
+def claude_call(prompt_file, text, model, schema=None):
+    """The same plain model call through Claude Code: no tools, nothing saved, and safe mode so the person's
+    CLAUDE.md, hooks and plugins stay out of it."""
+    with tempfile.TemporaryDirectory() as d:
+        cmd = ["claude", "-p", "--safe-mode", "--model", model, "--tools", "", "--no-session-persistence", "--strict-mcp-config",
+               "--system-prompt", (PROMPTS / prompt_file).read_text(), "--output-format", "json"]
+        if schema:
+            cmd += ["--json-schema", json.dumps(schema)]
+        r = sh(*cmd, stdin=text, cwd=d, check=False, timeout=600)
+        try:
+            out = json.loads(r.stdout)
+        except ValueError:
+            raise RuntimeError((r.stderr or r.stdout).strip()[-400:] or "no output from claude -p")
+        if out.get("is_error"):
+            raise RuntimeError(str(out.get("result"))[-400:])
+        return json.dumps(out["structured_output"]) if schema else str(out.get("result", "")).strip()
 
 
 def agent_states(task):
@@ -981,10 +1017,15 @@ def launch_orchestrator(a):
     old = read_json(ORCH / "record.json") or {}
     for t in (hc_json("ls") or {}).get("terminals", []):
         if t.get("name") == "drovr-orchestrator" and t.get("status"):  # one runs that its starter died before recording
-            write_json(ORCH / "record.json", {"terminal": t["address"], "started": time.time(), "model": old.get("model")})
+            write_json(ORCH / "record.json", {**{k: old[k] for k in ("model", "kind", "session") if k in old},
+                                              "terminal": t["address"], "started": time.time()})
             return
-    model = a.model or old.get("model")
+    kind = settings()["orchestrator"]
+    model = a.model or (old.get("model") if old.get("kind", "codex") == kind else None)  # a model name is one tool's
     ORCH.mkdir(parents=True, exist_ok=True)
+    if kind == "claude" and not claude_trusts(ORCH):
+        sys.exit(f"drovr: Claude Code does not trust {ORCH} yet; that is the person's call: they say yes once when "
+                 "Claude asks in that folder, or set the orchestrator back to codex")
     # Codex gives its shell a fresh environment, so the orchestrator gets its own way to call this
     # drovr: same state folders, and marked as the orchestrator so what it starts is recorded as its.
     env = {k: v for k, v in os.environ.items() if k.startswith("DROVR_")} | {"DROVR_FROM": "orchestrator"}
@@ -992,16 +1033,27 @@ def launch_orchestrator(a):
     mine.write_text("#!/bin/sh\nexec env " + " ".join(f"{k}={shlex.quote(v)}" for k, v in env.items())
                     + f" {shlex.quote(str(Path(__file__).resolve()))} \"$@\"\n")
     mine.chmod(0o755)
-    # Its standing rules. Codex reads AGENTS.md from where it starts and puts it back after every compaction.
-    (ORCH / "AGENTS.md").write_text((PROMPTS / "orchestrator.md").read_text().strip()
-                                  + f"\n- Always run drovr as `{shlex.quote(str(mine))}` and hc as plain `hc`. drovr, hc and gh cannot work inside your sandbox. Run them plainly first, as a rule may already let them out of it; request to run them outside it only if that fails.\n"
-                                  + f"- When the person asks you for something directly, first read their guidance in `{CONFIG / 'guidance.md'}` "
-                                  "(drovr's steps already carry it): how they like work done, where their repos are, which agents to use.\n")
+    # Its standing rules, read from where it starts and kept across compaction: AGENTS.md for Codex, CLAUDE.md for Claude.
+    how = (f"\n- Always run drovr as `{shlex.quote(str(mine))}` and hc as plain `hc`. drovr, hc and gh cannot work inside your sandbox. Run them plainly first, as a rule may already let them out of it; request to run them outside it only if that fails.\n"
+           if kind == "codex" else f"\n- Always run drovr as `{shlex.quote(str(mine))}` and hc as plain `hc`.\n")
+    (ORCH / ("AGENTS.md" if kind == "codex" else "CLAUDE.md")).write_text(
+        (PROMPTS / "orchestrator.md").read_text().strip() + how
+        + f"- When the person asks you for something directly, first read their guidance in `{CONFIG / 'guidance.md'}` "
+        "(drovr's steps already carry it): how they like work done, where their repos are, which agents to use.\n")
+    sid = None
+    if kind == "claude":
+        # The same approvals the Codex rule file gives, in this folder's own settings so nothing else gets them:
+        # its drovr, and looking at and messaging terminals. Starting, killing and keys still ask.
+        (ORCH / ".claude").mkdir(exist_ok=True)
+        write_json(ORCH / ".claude/settings.json", {"permissions": {"allow": [f"Bash({mine}:*)"] + [f"Bash(hc {c}:*)" for c in ("ls", "get", "read", "send")]}})
+        sid = str(uuid.uuid4())
+        cmd = [*CLAUDE, "--session-id", sid] + (["--model", model] if model else [])
+    else:
+        cmd = ["codex"] + (["-m", model] if model else [])
     started = time.time()
     # Space and tab ids no repo or task can get.
-    terminal = launch("drovr-orchestrator", ORCH, "drovr", "drovr", ["drovr.role=orchestrator"],
-                      ["codex"] + (["-m", model] if model else []), replace=True)
-    write_json(ORCH / "record.json", {"terminal": terminal, "started": started, "model": model})
+    terminal = launch("drovr-orchestrator", ORCH, "drovr", "drovr", ["drovr.role=orchestrator"], cmd, replace=True, trust=kind == "codex")
+    write_json(ORCH / "record.json", {"terminal": terminal, "started": started, "model": model, "kind": kind, **({"session": sid} if sid else {})})
     print(f"orchestrator started ({terminal})")
 
 

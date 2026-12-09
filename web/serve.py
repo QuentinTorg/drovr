@@ -341,7 +341,10 @@ class Handler(BaseHTTPRequestHandler):
                 if not t or not re.fullmatch(r"[a-z][a-z0-9-]{0,19}", role):
                     return self.reply(400, {"error": "a task and a short role name (letters, digits, -)"})
                 prompt = str(body.get("prompt") or "").strip()
-                code, out, err = run(DROVR, "add", t["id"], role, *([prompt] if prompt else []), timeout=180)
+                agent = body.get("agent")
+                if agent not in (None, "", "codex", "claude"):
+                    return self.reply(400, {"error": "agent is codex or claude"})
+                code, out, err = run(DROVR, "add", t["id"], role, *([prompt] if prompt else []), *(["--agent", agent] if agent else []), timeout=180)
                 return self.reply(200, {"ok": True}) if code == 0 else self.reply(400, {"error": err})
             self.reply(404, {"error": "no such action"})
         except (ValueError, RuntimeError, TypeError) as e:
