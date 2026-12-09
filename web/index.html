@@ -80,7 +80,8 @@
   .compose .to { font-size:12px; color:var(--dim); margin:0 2px 6px; display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
   /* The message gets the full width; the chip and the buttons sit under it. */
   .compose form { display:flex; flex-direction:column; gap:6px; }
-  .compose form textarea { width:100%; box-sizing:border-box; }
+  /* flex:none: in this column, flex:1 would size the box itself and undo the height it grows to as you type. */
+  .compose form textarea { width:100%; box-sizing:border-box; flex:none; }
   .sendrow { display:flex; gap:8px; align-items:center; justify-content:flex-end; }
   .about { flex:1; min-width:0; font-size:12px; color:var(--accent); padding:0 4px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .asking { border:1px solid var(--accent); }
@@ -310,7 +311,8 @@ if (window.visualViewport) {
   visualViewport.addEventListener("scroll", () => window.scrollTo(0, 0));
 }
 
-function grow(el) { el.style.height = "auto"; el.style.height = Math.min(el.scrollHeight, window.innerHeight * 0.4) + "px"; }
+// The text's height plus the border (the box is border-box), so a few lines never show a scrollbar.
+function grow(el) { el.style.height = "auto"; el.style.height = Math.min(el.scrollHeight + el.offsetHeight - el.clientHeight, window.innerHeight * 0.4) + "px"; }
 
 // ---------- loading ----------
 
