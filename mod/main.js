@@ -33,7 +33,9 @@ const goTo = (on, space, tab, terminal) => {
   }
 };
 
-const openUrl = (url) => /^https?:\/\//i.test(url) && exec(opener(), [url]).catch(() => {});
+// Through Herdr when there's a context: it asks the desktop properly, so the browser comes to the front. A browser
+// started by xdg-open as a program of its own is kept behind the window you are in (GNOME's focus guard).
+const openUrl = (url, cx) => /^https?:\/\//i.test(url) && (cx?.open_url ? cx.open_url(url) : exec(opener(), [url]).catch(() => {}));
 
 // Plain text as Markdown with its links live: web addresses, and "#599" for the task's own pull requests.
 function linked(text, prs = []) {
@@ -198,7 +200,7 @@ export default class Tasks extends View {
       .when(!OPEN(p), (el) => el.line_through())
       .hover((el) => el.underline())
       .tooltip([p.state, OPEN(p) && p.review === "passed" && "review passed", p.wait !== p.state && p.wait].filter(Boolean).join(", "))
-      .on_click((_e, cx) => { this.linked = Date.now(); cx.stop_propagation(); openUrl(p.url); })
+      .on_click((_e, cx) => { this.linked = Date.now(); cx.stop_propagation(); openUrl(p.url, cx); })
       .child(`#${p.number}${OPEN(p) && p.review === "passed" ? "✓" : ""}`);
     // The whole word is the target, not just its text: padding all round, and the press is kept from the row.
     const word = (id, text, fn) => div().id(id).flex_none().px(6).py(2).rounded(4).cursor_pointer().text_size(11).text_color(c.accent)
@@ -248,7 +250,7 @@ export default class Tasks extends View {
           .when(folded > 0, (x) => x.child(div().text_size(11).text_color(c.dim).child(`+${folded} done`)))))
         .when(open && !!s.summary, (el) => el.child(div().pl(16).pt(3).text_size(12).text_color(c.muted)
           .child(TextView.markdown(`summary-${t.key}`, linked(s.summary, t.prs))
-            .on_link_click((url, cx) => { this.linked = Date.now(); cx.stop_propagation(); openUrl(url); }))))
+            .on_link_click((url, cx) => { this.linked = Date.now(); cx.stop_propagation(); openUrl(url, cx); }))))
         // Its agents by role; a click on a running one goes to its terminal.
         .when(open, (el) => el.child(h_flex().pl(16).pt(3).gap(8).flex_wrap().text_size(11).text_color(c.dim)
           .when(!(t.agents ?? []).length, (x) => x.child("no agents"))
@@ -468,7 +470,7 @@ export default class Tasks extends View {
               .child(div().font_semibold().text_color(m.mine ? c.accent : m.kind === "reply" ? c.foreground : c.dim).child(m.kind === "note" ? `${m.who}, working` : m.who))
               .child(div().text_color(c.dim).child(m.ts ?? "")))
             .child(div().text_color(m.kind === "note" ? c.dim : c.foreground).when(m.kind === "note", (el) => el.text_size(11.5))
-              .child(TextView.markdown(`msg-${i}`, m.body.trim()).selectable(true).on_link_click((url) => openUrl(url))))))
+              .child(TextView.markdown(`msg-${i}`, m.body.trim()).selectable(true).on_link_click((url, cx) => openUrl(url, cx))))))
         .when(!shown.length, (el) => el.child(div().pt(10).text_color(c.dim).child("nothing yet"))))
       // The agent's own screen: shown when it is stuck on a question or approval, or when asked for.
       .when(asking || this.showScreen, (el) => el.child(v_flex().mx(10).mt(6).p(8).rounded(6).bg(c.background)
