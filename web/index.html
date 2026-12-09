@@ -515,22 +515,18 @@ function renderMerge(r) {
   const verb = { squash: "Squash and merge", merge: "Create a merge commit", rebase: "Rebase and merge" }[how] ?? "Merge";
   const { base, draft, blocked, conflicts } = box.dataset;
   const stacked = base && !["main", "master"].includes(base);
+  // Show, don't tell: the button's colour says whether the rules are met, red when they are bypassed.
   let inner;
   if (draft) {
-    inner = `<div class="mtitle">This pull request is still a draft</div><div class="msub">It can't be merged until it's marked ready for review.</div>
-      <div class="controls"><button class="btn" data-act="ready">Ready for review</button></div>`;
+    inner = `<div class="controls"><button class="btn mergego muted" data-act="ready" ${m.busy ? "disabled" : ""}>Ready for review</button></div>`;
   } else if (conflicts) {
-    inner = `<div class="mtitle">Resolve the conflicts first</div><div class="msub">Ask its author to bring the branch up to date with ${esc(base)}.</div>`;
+    inner = `<div class="controls"><button class="btn mergego muted" disabled>${verb}</button></div>`;
   } else if (m.confirm) {
-    inner = `<div class="mtitle">${m.admin ? "Bypass the rules and merge" : verb} #${esc(r.pr)} into ${esc(base)}?</div>
-      <div class="msub">${how === "rebase" ? "Each commit keeps its own message." : "The commit message is the pull request's title, with nothing else."}</div>
-      <div class="controls"><button class="btn mergego ${m.admin ? "danger" : ""}" data-act="merge-go" ${m.busy ? "disabled" : ""}>${m.busy ? "Merging…" : "Confirm merge"}</button>
+    inner = `<div class="controls"><button class="btn mergego ${m.admin ? "danger" : ""}" data-act="merge-go" ${m.busy ? "disabled" : ""}>${m.busy ? "Merging…" : `Confirm ${m.admin ? "bypass" : verb.toLowerCase()}`}</button>
         <button class="btn" data-act="merge-cancel">Cancel</button></div>`;
   } else {
-    inner = `${blocked && !m.admin ? `<div class="msub" style="margin-bottom:6px">Its rules aren't met yet, so GitHub may refuse a normal merge.</div>` : ""}
-      ${stacked ? `<div class="msub" style="margin-bottom:6px">Its base is ${esc(base)}: merge that one first, so this one lands on main.</div>` : ""}
-      <div class="controls"><button class="btn mergego ${m.admin ? "danger" : blocked ? "muted" : ""}" data-act="merge-ask">${m.admin ? "Bypass rules and merge" : verb}</button></div>
-      <label class="chk msub" style="margin-top:8px"><input type="checkbox" id="merge-admin" ${m.admin ? "checked" : ""} style="flex:none"> Merge without waiting for requirements to be met (bypass branch rules)</label>`;
+    inner = `<div class="controls" style="align-items:center"><button class="btn mergego ${m.admin ? "danger" : blocked ? "muted" : ""}" data-act="merge-ask">${verb}${stacked ? ` → ${esc(base)}` : ""}</button>
+      <label class="chk msub"><input type="checkbox" id="merge-admin" ${m.admin ? "checked" : ""} style="flex:none"> bypass rules</label></div>`;
   }
   box.innerHTML = `<div class="mrow" style="border-top:1px solid var(--line)"><div style="flex:1;min-width:0">${inner}${m.msg ? `<div class="err" style="padding:6px 0 0">${esc(m.msg)}</div>` : ""}</div></div>`;
 }
