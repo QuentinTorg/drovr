@@ -31,7 +31,8 @@ function chatPane(tab, view) {
   if (!me) {
     const by = panes().find((p) => p.tab === tab && p.terminal);
     if (!by) return null;
-    try { run("pane.split", { pane: by.pane, direction: "right", mod: "drovr", props: { view: { ...view, tab } } }); } catch { return null; }
+    try { run("pane.split", { pane: by.pane, direction: "right", mod: "drovr", props: { view: { ...view, tab } } }); }
+    catch (e) { chatPane.why = String(e?.message ?? e); return null; }
     me = find();
     if (me) try { run("pane.rename", { pane: me.pane, name: CHAT }); } catch {}
   }
@@ -48,14 +49,14 @@ function fill(tab, pane) {
   } catch {}
 }
 
-// Show a tab and its chat filling it.
+// Show a tab and its chat filling it. True, or what went wrong.
 function openChat(space, tab, view) {
   try {
     run("space.select", { id: space });
     run("tab.select", { id: tab });
-  } catch { return false; }
+  } catch (e) { return `can't show its tab: ${e?.message ?? e}`; }
   const me = chatPane(tab, view);
-  if (!me) return false;
+  if (!me) return `can't add its chat beside the terminal: ${chatPane.why ?? "no terminal in its tab"}`;
   fill(tab, me.pane);
   setShared(`drovr-focus:${tab}`, Date.now()); // the chat puts the cursor in its box, so you can type at once
   return true;
@@ -219,8 +220,8 @@ export default class Tasks extends View {
 
   openTask(t) {
     const at = place(t);
-    this.said = at && openChat(at.space, at.tab, { kind: "task", id: t.id, on: t.on ?? null, name: t.name })
-      ? null : `${t.name}: its terminal isn't open in this window`;
+    const ok = at ? openChat(at.space, at.tab, { kind: "task", id: t.id, on: t.on ?? null, name: t.name }) : null;
+    this.said = ok === true ? null : `${t.name}: ${ok ?? `its terminal (${t.on ? `${t.on}/` : ""}${(t.agents ?? []).map((a) => a.terminal).join(", ")}) isn't open in this window`}`;
   }
 
   // An agent's name in a task: its chat, with the box writing to that agent.
