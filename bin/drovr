@@ -541,7 +541,7 @@ def codex_events(path):
 
 
 # What Claude Code puts in a transcript as the user's but nobody typed: slash commands, hooks, reminders.
-CLAUDE_WRAPPERS = ("<command-", "<local-command", "<system-reminder", "<bash-", "Caveat:", "<user-prompt-submit-hook")
+CLAUDE_WRAPPERS = ("<command-", "<local-command", "<system-reminder", "<bash-", "Caveat:", "<user-prompt-submit-hook", "<agent-message", "<task-notification")
 
 
 def claude_events(path):
@@ -552,12 +552,21 @@ def claude_events(path):
     the turn ends at the first record after that message, or at the end of the file.
     """
     ending = None  # (message id, timestamp) of a message that ends the turn
+    queued = []  # texts that arrived mid-turn, in case one is also written later as an ordinary prompt
     for line in open(path, errors="ignore"):
         try:
             r = json.loads(line)
         except ValueError:
             continue
         m, ts = r.get("message") or {}, r.get("timestamp", "")
+        # A message sent while Claude works is queued, and the transcript records only that ("enqueue"), never a
+        # user message: without this, what you sent mid-turn would never show in the chat.
+        if r.get("type") == "queue-operation" and r.get("operation") == "enqueue" and not r.get("isSidechain"):
+            q = str(r.get("content") or "").strip()
+            if q and not q.startswith(CLAUDE_WRAPPERS):
+                queued.append(q)
+                yield "asked", ts, q
+            continue
         if r.get("isSidechain") or r.get("isMeta") or r.get("type") not in ("user", "assistant"):
             continue  # subagents' own turns, and bookkeeping
         if ending and m.get("id") != ending[0]:
@@ -571,6 +580,8 @@ def claude_events(path):
                 continue  # a tool's output coming back, not a person
             if s.startswith("[Request interrupted by user"):
                 yield "aborted", ts, None
+            elif s in queued:
+                queued.remove(s)  # already shown when it was queued
             elif s and not s.startswith(CLAUDE_WRAPPERS):
                 yield "asked", ts, s
         else:
