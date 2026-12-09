@@ -408,8 +408,7 @@ export default class Tasks extends View {
     this.agents = [];
     this.to = this.view.kind === "orchestrator" ? "drovr-orchestrator" : null; // the terminal the box writes to
     this.picked = null; // the last pick the task list made for this view, so a new one is taken once
-    this.hold = true; // a message to a working agent waits until it finishes
-    this.held = []; // messages waiting for that, each with the terminal it is for
+    this.held = []; // a message to a working agent waits here until it finishes, unless sent with "now" // messages waiting for that, each with the terminal it is for
     this.screen = ""; // the end of the picked agent's terminal: its model, and any question it is stuck on
     this.notes = false; // the agents' working notes, hidden unless asked for
     this.scroll = ScrollHandle.new();
@@ -504,10 +503,10 @@ export default class Tasks extends View {
     return t?.status ?? t?.state ?? null;
   }
 
-  send(cx) {
+  send(cx, now = false) {
     const message = this.input.value().trim();
     if (!message || !this.to || this.sending) return;
-    if (this.hold && this.state(this.to) === "working") { // kept here, out of the agent's prompt, until it finishes
+    if (!now && this.state(this.to) === "working") { // kept here, out of the agent's prompt, until it finishes
       this.held.push({ to: this.to, text: message });
       this.input.set_value("");
       cx.notify();
@@ -615,7 +614,10 @@ export default class Tasks extends View {
           .child(div().text_color(c.dim).child([state, model].filter(Boolean).join(" · "))))
         .child(Input.new(this.input).h(34).px(10).rounded(8).border_1().border_color(c.input).bg(c.background).text_size(12.5).text_color(c.foreground))
         .child(h_flex().gap(4).items_center()
-          .child(small("view-hold", `${this.hold ? "☑" : "☐"} hold until it finishes`, () => { this.hold = !this.hold; }))
+          // Mid-turn, Enter waits for the turn to end; "now" interrupts it on purpose.
+          .when(state === "working", (el) => el
+            .child(small("view-wait", "send when done", (cx) => this.send(cx)))
+            .child(small("view-now", "now", (cx) => this.send(cx, true))))
           .child(small("view-notes", `${this.notes ? "☑" : "☐"} working notes`, () => { this.notes = !this.notes; this.atEnd = false; }))));
   }
 }
