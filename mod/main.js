@@ -930,9 +930,16 @@ export default class Tasks extends View {
     const asking = state === "blocked";
     // Laid out like a coding agent's own terminal: what was asked as a shaded bar, then how long the turn took,
     // then the answer as plain text. Working notes only when asked for.
-    const many = this.agents.filter((a) => a.terminal !== "drovr-orchestrator").length > 1;
+    // One agent's chat at a time: the one you write to, or, while writing to the orchestrator, the one you last
+    // wrote to (the author at first). Mixing several agents' turns made you work out who said what before reading.
+    const workers = this.agents.filter((a) => a.terminal !== "drovr-orchestrator");
+    const picked = workers.find((a) => a.terminal === this.to);
+    if (picked) this.shownRole = picked.role;
+    const shown = workers.length > 1 ? (workers.find((a) => a.role === this.shownRole) ?? workers.find((a) => a.role === "author") ?? workers[0]).role : null;
+    if (shown !== this.lastShown) { if (this.lastShown !== undefined) this.toEnd(3); this.lastShown = shown; }
     const items = [];
     for (const t of this.turns) {
+      if (shown && t.role !== shown) continue;
       const asked = t.msgs.find((m) => m.kind === "to");
       for (const m of t.msgs) {
         if (m.kind === "note" && !this.notes) continue;
@@ -961,17 +968,16 @@ export default class Tasks extends View {
     const keys = {};
     const keyOf = (m) => { const k = `${m.ts}|${m.kind}|${m.from ?? m.role ?? ""}`; keys[k] = (keys[k] ?? 0) + 1; return `${k}|${keys[k]}`; };
     const bubble = (m, i) => {
-      const who = (r) => (many ? `${r} ` : "");
       if (m.kind === "state") return h_flex().pt(sz(12)).text_color(c.dim)
-        .child(gutter("•", c.dim)).child(div().child(`${many ? m.role : "Working"}${many ? " working" : ""}${running(m.from)}…`));
+        .child(gutter("•", c.dim)).child(div().child(`Working${running(m.from)}…`));
       if (m.kind === "worked") return h_flex().pt(sz(12)).text_color(c.dim)
-        .child(gutter("•", c.dim)).child(div().child(`${many ? `${m.role} worked` : "Worked"}${m.from ? ` for ${took(m.from, m.ts)}` : ""} · ${clock(m.ts)}`));
+        .child(gutter("•", c.dim)).child(div().child(`Worked${m.from ? ` for ${took(m.from, m.ts)}` : ""} · ${clock(m.ts)}`));
       if (m.kind === "note") return h_flex().pt(sz(6)).items_start().text_color(c.dim).text_size(sz(12))
-        .child(gutter("·", c.dim)).child(div().flex_1().min_w(0).child(md(i, `${who(m.from)}${m.text}`)));
-      if (m.kind === "to") { // what was asked: you, or the orchestrator, or one agent to another
+        .child(gutter("·", c.dim)).child(div().flex_1().min_w(0).child(md(i, m.text)));
+      if (m.kind === "to") { // what was asked: by you, or by the orchestrator or another agent (named)
         const you = m.from === "person";
         return h_flex().mt(sz(14)).px(sz(8)).py(sz(8)).items_start().rounded(4).bg(c.hover)
-          .child(div().flex_none().pr(sz(8)).text_color(c.dim).child(`${you ? "" : `${m.from} `}${many ? `→ ${m.to} ` : ""}›`))
+          .child(div().flex_none().pr(sz(8)).text_color(c.dim).child(`${you ? "" : `${m.from} `}›`))
           .child(div().flex_1().min_w(0).child(md(i, m.text)));
       }
       return h_flex().pt(sz(6)).items_start() // the answer
