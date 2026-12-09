@@ -567,8 +567,9 @@ def claude_events(path):
                 queued.append(q)
                 yield "asked", ts, q
             continue
-        if r.get("isSidechain") or r.get("isMeta") or r.get("type") not in ("user", "assistant"):
-            continue  # subagents' own turns, and bookkeeping
+        if (r.get("isSidechain") or r.get("isMeta") or r.get("isCompactSummary") or r.get("isVisibleInTranscriptOnly")
+                or r.get("type") not in ("user", "assistant")):
+            continue  # subagents' own turns, and bookkeeping (a compaction's summary is filed as a user message)
         if ending and m.get("id") != ending[0]:
             yield "end", ending[1], None
             ending = None
