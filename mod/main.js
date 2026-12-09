@@ -146,7 +146,7 @@ export default class Tasks extends View {
       this.problem = answered === 0 && failed.length ? failed[0] : null;
       this.busy = false;
       // Redraw only when something changed (see the spinner above for why that matters).
-      const seen = JSON.stringify([this.tasks, this.problem, this.settings]);
+      const seen = JSON.stringify([this.tasks, this.problem, this.settings, this.web]);
       if (seen !== this.seen) { this.seen = seen; cx.notify(); }
       this.name(this.tasks);
     });
