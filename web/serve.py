@@ -120,6 +120,28 @@ def pull_request(url):
     return pr
 
 
+# Files the page may show: anything in the task's worktree, and outside it only images its chat names
+# (an agent's screenshot in /tmp, say). Never a path nobody mentioned.
+IMAGES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".svg": "image/svg+xml"}
+TEXT_LIMIT, IMAGE_LIMIT = 400_000, 15_000_000
+
+
+def task_file(t, path):
+    """The real path of a file the page may show for this task, or an error saying why not."""
+    wt = Path(t["worktree"]).resolve()
+    want = Path(path).expanduser()
+    real = (want if want.is_absolute() else wt / want).resolve()
+    if not real.is_file():
+        raise ValueError("no such file")
+    if real.is_relative_to(wt):
+        return real
+    if real.suffix.lower() in IMAGES:
+        code, out, _ = run(DROVR, "chat", t["id"], "--json", timeout=30)
+        if code == 0 and (str(want) in out or str(real) in out):
+            return real
+    raise ValueError("only files in the task's worktree, or images its chat mentions")
+
+
 def release_held():
     while True:
         time.sleep(3)
@@ -160,6 +182,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Frame-Options", "DENY")
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'")
         self.end_headers()
         self.wfile.write(data)
@@ -196,6 +219,23 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(200, {"pr": pull_request(known["url"]), "known": known})
                 except (RuntimeError, ValueError) as e:  # GitHub out of reach: what drovr last saw still helps
                     return self.reply(200, {"pr": None, "known": known, "error": str(e)})
+            if url.path in ("/api/file", "/api/raw"):
+                t = task(q.get("task", ""))
+                if not t:
+                    return self.reply(404, {"error": "no such task"})
+                real = task_file(t, q.get("path", ""))
+                kind = IMAGES.get(real.suffix.lower())
+                if url.path == "/api/raw":  # the image itself, for <img>
+                    if not kind or real.stat().st_size > IMAGE_LIMIT:
+                        return self.reply(400, {"error": "not an image this page shows"})
+                    return self.reply(200, real.read_bytes(), kind)
+                if kind:
+                    return self.reply(200, {"kind": "image", "path": str(real), "size": real.stat().st_size})
+                data = real.read_bytes()[:TEXT_LIMIT]
+                if b"\0" in data[:8000]:
+                    return self.reply(200, {"kind": "binary", "path": str(real), "size": real.stat().st_size})
+                return self.reply(200, {"kind": "text", "path": str(real), "text": data.decode(errors="replace"),
+                                        "cut": real.stat().st_size > TEXT_LIMIT})
             if url.path == "/api/settings":
                 code, out, err = run(DROVR, "set", "--json", timeout=15)
                 return self.reply(200, json.loads(out)) if code == 0 else self.reply(400, {"error": err})
