@@ -231,7 +231,8 @@ export default class Tasks extends View {
         .child(
           h_flex().gap(6).items_center()
             .child(div().flex_none().w(10).text_color(t.mark === "error" ? c.blocked : mine || blocked(t) ? c.accent : c.dim)
-              .child(t.mark === "error" || t.mark === "you" || t.mark === "parked" ? MARK[t.mark]
+              // A working agent spins even when its last summary asked you something: the summary is a turn behind.
+              .child(t.mark === "error" || t.mark === "parked" ? MARK[t.mark]
                 : blocked(t) ? "?" : working(t) ? SPIN[this.frame % SPIN.length]
                 : t.status?.next === "nobody" ? "✓" : MARK[t.mark] ?? "·"))
             .child(div().flex_1().min_w(0).truncate().text_color(mine ? c.foreground : c.muted).when(mine, (el) => el.font_semibold()).child(t.name)))
