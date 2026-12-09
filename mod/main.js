@@ -69,6 +69,10 @@ const mdLinked = (text, prs = []) => {
   return (text ?? "").replace(/(^|[\s(])#(\d+)\b/g, (m, pre, n) => (url[n] ? `${pre}[#${n}](${url[n]})` : m));
 };
 
+// Codex shows its model in the status line at the bottom, e.g. "GPT-6.2-Sol medium · Context 3% used".
+const modelOf = (screen) => screen.split("\n").filter((l) => l.trim()).slice(-4).join(" ")
+  .match(/\b((?:gpt|claude|o\d)[\w.-]*(?:\s+(?:minimal|low|medium|high|xhigh|max))?)\s+·/i)?.[1];
+
 export default class Tasks extends View {
   init(_props, cx) {
     this.view = props()?.view ?? null; // a chat pane in a task's (or the orchestrator's) tab
@@ -511,7 +515,13 @@ export default class Tasks extends View {
         this.said = String(e?.message ?? e);
       }
       this.loading = false;
-      cx.notify();
+      // Redraw only when what the pane shows changed. Mods draw on the window's own thread, so a redraw of a long
+      // chat every few seconds delays typing in every terminal. The screen counts only for what is drawn from it:
+      // the question an agent is stuck on, or its model; a working agent's spinner changes it constantly.
+      const state = this.to ? this.state(this.to) : null;
+      const seen = JSON.stringify([this.turns, this.said, this.task, this.agents, this.to, state, this.held.length,
+        state === "blocked" ? this.screen : modelOf(this.screen)]);
+      if (seen !== this.seen) { this.seen = seen; cx.notify(); }
     });
   }
 
@@ -578,8 +588,7 @@ export default class Tasks extends View {
     const target = this.agents.find((a) => a.terminal === this.to);
     const state = this.to ? this.state(this.to) : null;
     const lines = this.screen.split("\n").filter((l) => l.trim());
-    // Codex shows its model in the status line at the bottom, e.g. "GPT-6.2-Sol medium · Context 3% used".
-    const model = lines.slice(-4).join(" ").match(/\b((?:gpt|claude|o\d)[\w.-]*(?:\s+(?:minimal|low|medium|high|xhigh|max))?)\s+·/i)?.[1];
+    const model = modelOf(this.screen);
     const asking = state === "blocked";
     // Each message a bubble: yours on the right, everything said to or by the agents on the left.
     const items = [];
