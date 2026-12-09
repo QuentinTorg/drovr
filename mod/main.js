@@ -63,6 +63,12 @@ function linked(text, prs = []) {
     : part.replace(/[\\`*_[\]<>]/g, "\\$&").replace(/#(\d+)\b/g, (m, n) => (url[n] ? `[#${n}](${url[n]})` : m))).join("");
 }
 
+// An agent's own Markdown, kept as it wrote it, with "#599" linked for the task's own pull requests.
+const mdLinked = (text, prs = []) => {
+  const url = Object.fromEntries(prs.map((p) => [String(p.number), p.url]));
+  return (text ?? "").replace(/(^|[\s(])#(\d+)\b/g, (m, pre, n) => (url[n] ? `${pre}[#${n}](${url[n]})` : m));
+};
+
 export default class Tasks extends View {
   init(_props, cx) {
     this.view = props()?.view ?? null; // a chat pane in a task's (or the orchestrator's) tab
@@ -573,7 +579,7 @@ export default class Tasks extends View {
         .child(div().max_w("85%").px(10).py(6).rounded(10)
           .bg(you ? c.selected : m.kind === "reply" ? c.background : c.hover)
           .when(m.kind === "reply", (el) => el.border_1().border_color(c.input))
-          .child(TextView.markdown(`msg-${i}`, linked(m.text, this.task?.prs)).selectable(true).on_link_click((url, cx) => openUrl(url, cx))));
+          .child(TextView.markdown(`msg-${i}`, mdLinked(m.text, this.task?.prs)).selectable(true).on_link_click((url, cx) => openUrl(url, cx))));
     };
     const small = (id, text, fn, on = false) => div().id(id).flex_none().px(6).py(1).rounded(4).cursor_pointer().text_size(11)
       .text_color(on ? c.foreground : c.accent).when(on, (el) => el.bg(c.selected)).hover((el) => el.bg(c.hover))
