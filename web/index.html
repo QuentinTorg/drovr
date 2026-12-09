@@ -72,7 +72,9 @@
   .asking pre { margin:4px 0; font-size:11.5px; color:var(--muted); white-space:pre-wrap; max-height:40vh; overflow:auto; }
   .compose { padding:8px 10px; padding-bottom:max(10px, env(safe-area-inset-bottom)); background:var(--panel); border-top:1px solid var(--line); }
   .compose .to { font-size:12px; color:var(--dim); margin:0 2px 6px; display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
-  .compose form { display:flex; gap:8px; align-items:flex-end; }
+  .compose form { display:flex; gap:8px; align-items:flex-end; flex-wrap:wrap; }
+  .about { flex-basis:100%; font-size:12px; color:var(--accent); padding:0 4px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .asking { border:1px solid var(--accent); }
   textarea, input { flex:1; resize:none; font:inherit; color:var(--fg); background:var(--bg); border:1px solid var(--line); border-radius:12px; padding:9px 12px; max-height:40vh; }
   .send { padding:9px 16px; border-radius:12px; background:var(--accent); color:#0b1020; font-weight:600; }
   .err { color:var(--bad); font-size:13px; padding:6px 14px; }
@@ -145,7 +147,7 @@ function taskRow(t, showRepo) {
   const mark = t.mark === "error" ? `<span style="color:var(--bad)">!</span>` : mine ? `<span style="color:var(--accent)">●</span>`
     : blocked(t) ? `<span style="color:var(--accent)">?</span>` : t.mark === "parked" ? "z" : working(t) ? `<span style="color:var(--muted)">…</span>`
     : stage(t) === "done" ? `<span style="color:var(--done)">✓</span>` : `<span style="color:var(--dim)">·</span>`;
-  const ask = t.error ? `status failed: ${t.error}` : blocked(t) ? `${t.doing.split(" ")[0]} is asking something — open its chat`
+  const ask = t.error ? `status failed: ${t.error}` : blocked(t) ? `${t.doing.split(" ")[0]} is asking`
     : working(t) && (t.mark === "" || t.mark === "waiting") ? `${t.doing}…` : (open ? s.ask : brief(s.ask)) || "no status yet";
   const prs = (t.prs ?? []).filter((p) => open || OPEN(p));
   const live = (t.agents ?? []).some((a) => !a.ended);
@@ -199,7 +201,7 @@ function renderList() {
     ${S.err ? `<div class="err">${esc(S.err)}</div>` : ""}
     <div class="scroll">
       ${groups.filter((g) => g[2].length).map(([label, color, ts, showRepo]) => `<div class="group" style="color:${color}"><span>${esc(label)}</span><span>${ts.length}</span></div>${ts.map((t) => taskRow(t, showRepo)).join("")}`).join("")}
-      ${!S.tasks.length ? `<div class="empty">No tasks yet. Ask the orchestrator to start one.</div>` : ""}
+      ${!S.tasks.length ? `<div class="empty">No tasks</div>` : ""}
       ${parked.length ? `<div class="group" style="color:var(--dim)"><span>Parked</span><span>${parked.length}</span></div>${sorted(parked).map((t) => taskRow(t, true)).join("")}` : ""}
     </div>`;
 }
@@ -214,7 +216,7 @@ function chatAgents(r) {
 
 function renderChat() {
   const r = route();
-  if (!r) { $("#chat").innerHTML = `<div class="empty">Pick a task, or the orchestrator.</div>`; return; }
+  if (!r) { $("#chat").innerHTML = ""; return; }
   const t = S.tasks.find((x) => x.id === r.task);
   const agents = chatAgents(r);
   const role = r.role ?? (agents.find((a) => a.role === "author") ?? agents[0])?.role;
@@ -245,27 +247,24 @@ function renderChat() {
     <div class="tabs">
       ${agents.map((a) => `<button class="tab ${a.role === role ? "on" : ""}" data-act="tab" data-role="${esc(a.role)}">${esc(a.role)}<span class="st">${esc(a.state ?? "")}</span></button>`).join("")}
       ${r.task !== "orchestrator" ? `<button class="tab ${adding ? "on" : ""}" data-act="tab" data-role="+" title="add an agent">+</button>` : ""}
+      <span style="flex:1"></span><button class="tab ${S.notes ? "on" : ""}" data-act="notes" title="working notes">notes</button>
     </div>
     ${adding ? `<div class="scroll"><form class="add" id="addform">
-        <div style="color:var(--muted);font-size:14px">Start another agent on this task, in its worktree.</div>
         <input name="role" placeholder="role, e.g. reviewer or tester" autocomplete="off" required pattern="[a-z][a-z0-9-]{0,19}">
         <textarea name="prompt" rows="4" placeholder="What it should do first"></textarea>
         <div><button class="send" type="submit">Start</button></div>
         ${S.err ? `<div class="err" style="padding:0">${esc(S.err)}</div>` : ""}
       </form></div>`
-    : `<div class="scroll"><div class="msgs">${bubbles || `<div class="empty">Nothing yet.</div>`}</div></div>
-    ${agent?.state === "blocked" ? `<div class="asking"><div style="color:var(--accent)">${esc(role)} is asking — answer with these keys:</div>
+    : `<div class="scroll"><div class="msgs">${bubbles}</div></div>
+    ${agent?.state === "blocked" ? `<div class="asking">
       <pre>${esc(S.screen.split("\n").filter((l) => l.trim()).slice(-14).join("\n"))}</pre>
       <div class="controls">${["1", "2", "3", "y", "n", "enter", "esc", "up", "down"].map((k) => `<button class="btn" data-act="key" data-key="${k}">${k}</button>`).join("")}</div></div>` : ""}
     ${S.err ? `<div class="err">${esc(S.err)}</div>` : ""}
     <div class="compose">
-      <div class="to">to <b style="color:var(--fg)">${esc(role ?? "nobody")}</b>${role !== "orchestrator" ? ""
-        // What the orchestrator will take it as: about this task (the page names it), or about anything.
-        : r.task === "orchestrator" ? `<span>about anything; start new work here</span>` : `<span>about <b style="color:var(--fg)">${esc(t?.name ?? r.task)}</b></span>`}
-        <label class="chk"><input type="checkbox" id="notes" ${S.notes ? "checked" : ""} style="flex:none"> working notes</label>
-        ${held ? `<span>${held} held <button class="pill" data-act="held-send">send now</button><button class="pill" data-act="held-drop">drop</button></span>` : ""}
-      </div>
-      <form id="sendform"><textarea id="box" rows="1" placeholder="${esc(role === "orchestrator" && r.task !== "orchestrator" ? `Message the orchestrator about ${t?.name ?? r.task}` : `Message ${role ?? ""}`)}" ${agent ? "" : "disabled"}></textarea>
+      ${held ? `<div class="to">⏸ ${held} <button class="pill" data-act="held-send">send now</button><button class="pill" data-act="held-drop">drop</button></div>` : ""}
+      <form id="sendform">
+        ${/* From a task, the orchestrator gets the message about that task. */ role === "orchestrator" && r.task !== "orchestrator" ? `<span class="about">▸ ${esc(t?.name ?? r.task)}</span>` : ""}
+        <textarea id="box" rows="1" placeholder="Message" ${agent ? "" : "disabled"}></textarea>
         ${agent?.state === "working"
           // Mid-turn the message waits for the turn to end; interrupting is the deliberate, smaller choice.
           ? `<button class="send" type="submit" value="wait">Send when done</button><button class="btn" type="submit" value="now" title="interrupt its turn with this now" style="padding:9px 12px">Now</button>`
@@ -338,6 +337,7 @@ document.addEventListener("click", async (ev) => {
     case "chat": go(d.task); break;
     case "orch": go("orchestrator"); break;
     case "back": location.hash = ""; break;
+    case "notes": S.notes = !S.notes; renderChat(); break;
     case "sort": S.sort = localStorage.sort = d.sort; render(); break;
     case "tab": go(r.task, d.role); break;
     case "close?": S.confirm = { task: d.task, force: false, text: "Close? Ends its agents and removes its worktree." }; render(); break;
@@ -359,7 +359,6 @@ document.addEventListener("click", async (ev) => {
 });
 
 document.addEventListener("change", (ev) => {
-  if (ev.target.id === "notes") { S.notes = ev.target.checked; renderChat(); }
 });
 document.addEventListener("input", (ev) => { if (ev.target.id === "box") grow(ev.target); });
 // Enter sends on a keyboard; Shift+Enter is a new line. On a phone, the Send button.
