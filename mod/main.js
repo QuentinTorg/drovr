@@ -594,10 +594,9 @@ export default class Tasks extends View {
       .child(div().id("view-body").flex_1().min_h(0).px(14).pb(8).overflow_y_scrollbar().text_size(12.5)
         .track_scroll(this.scroll)
         .children(items.map(bubble))
-        .when(!items.length, (el) => el.child(div().pt(10).text_color(c.dim).child("nothing yet"))))
+        )
       // The agent's own screen while it is stuck on a question or an approval, with keys to answer it.
-      .when(asking, (el) => el.child(v_flex().mx(10).mt(6).p(8).rounded(6).bg(c.chrome)
-        .child(div().pb(4).text_size(11).text_color(c.accent).child(`${target?.role ?? "it"} is asking — answer with the keys below, or in Terminal`))
+      .when(asking, (el) => el.child(v_flex().mx(10).mt(6).p(8).rounded(6).bg(c.chrome).border_1().border_color(c.accent)
         .child(div().font_family("monospace").text_size(11).text_color(c.muted).children(lines.slice(-14).map((l) => div().child(l))))
         .child(h_flex().pt(6).gap(4).flex_wrap()
           .children(["1", "2", "3", "y", "n", "enter", "esc", "up", "down"].map((k) => small(`key-${k}`, k, (cx) => this.keys(k, cx)))))))
@@ -608,11 +607,10 @@ export default class Tasks extends View {
         .child(small("held-drop", "drop", () => { this.held = []; }))))
       // The box: who it goes to, then the message.
       .child(v_flex().px(10).pt(6).pb(10).gap(6).border_t_1().border_color(c.input).bg(c.chrome)
-        .child(h_flex().gap(4).items_center().text_size(11).text_color(c.dim).child(div().child("to"))
-          .children(this.agents.map(pick)).when(!this.agents.length, (el) => el.child(div().child("no running agent")))
-          // Say what the orchestrator will take it as: about this task (drovr names it), or about anything.
-          .when(this.to === "drovr-orchestrator", (el) => el.child(div().text_color(c.muted)
-            .child(this.view.kind === "task" ? `about ${this.view.name}` : "about anything; start new work here")))
+        .child(h_flex().gap(4).items_center().text_size(11).text_color(c.dim)
+          .children(this.agents.map(pick))
+          // From a task, the orchestrator gets the message about that task: shown as "▸ task" beside it.
+          .when(this.to === "drovr-orchestrator" && this.view.kind === "task", (el) => el.child(div().text_color(c.muted).child(`▸ ${this.view.name}`)))
           .child(div().flex_1())
           .child(div().text_color(c.dim).child([state, model].filter(Boolean).join(" · "))))
         .child(Input.new(this.input).h(34).px(10).rounded(8).border_1().border_color(c.input).bg(c.background).text_size(12.5).text_color(c.foreground))
@@ -621,6 +619,6 @@ export default class Tasks extends View {
           .when(state === "working", (el) => el
             .child(small("view-wait", "send when done", (cx) => this.send(cx)))
             .child(small("view-now", "now", (cx) => this.send(cx, true))))
-          .child(small("view-notes", `${this.notes ? "☑" : "☐"} working notes`, () => { this.notes = !this.notes; this.atEnd = false; }))));
+          .child(small("view-notes", "notes", () => { this.notes = !this.notes; this.atEnd = false; }, this.notes))));
   }
 }
