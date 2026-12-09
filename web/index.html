@@ -140,6 +140,8 @@
   .dl.hunk { background:rgba(56,139,253,.12); color:var(--dim); }
   .btn.mergego { background:#238636; color:#fff; font-weight:600; padding:8px 16px; } .btn.mergego.muted { background:#30363d; color:var(--fg); }
   .btn.mergego.danger { background:#da3633; } .btn[disabled] { opacity:.6; }
+  .thumbwrap { display:block; margin:6px 0; } .thumb { max-width:min(100%, 360px); max-height:260px; border-radius:8px; border:1px solid var(--line); display:block; }
+  .fileimg { max-width:100%; border-radius:8px; border:1px solid var(--line); display:block; margin:0 auto; }
   .seclabel { font-size:15px; font-weight:600; margin:22px 0 4px; display:flex; gap:8px; align-items:baseline; }
   label.chk { display:flex; gap:6px; align-items:center; }
 </style>
@@ -173,11 +175,21 @@ async function api(path, body) {
 // A little Markdown, after escaping everything: code blocks, inline code, bold, web links, and #N for the task's PRs.
 // One pass over the text, so nothing a replacement wrote (an href) is matched again: a second pass could open a new
 // <a> inside an earlier href and let a crafted link break out of the attribute.
-const INLINE = /`([^`\n]+)`|\*\*([^*\n]+)\*\*|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(^|[\s(])(https?:\/\/[^\s<)]*[^\s<).,;:!?'"])|(^|[\s(])#(\d+)\b/g;
+const INLINE = /`([^`\n]+)`|\*\*([^*\n]+)\*\*|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(^|[\s(])(https?:\/\/[^\s<)]*[^\s<).,;:!?'"])|(^|[\s(])#(\d+)\b|(^|[\s(])(~?\/[\w.@+-]+(?:\/[\w.@+-]+)+\.\w{1,8}(?::\d+)?)(?=[\s).,;:!?]|$)/g;
 // The task's own pull requests open in this page (the computer fetches them), not on GitHub.
 // A pull request is named by repo and number: a task with submodule PRs can have two #30s.
 const prKey = (p) => `${p.url.split("/")[4]}:${p.number}`;
 const prHref = (task, p) => `#pr/${encodeURIComponent(task)}/${encodeURIComponent(prKey(p))}`;
+// Paths in what agents write open in the page; images also show inline, so a screenshot appears where it is named.
+const IMG = /\.(png|jpe?g|gif|webp|svg)$/i;
+const fileHref = (task, path) => `#file/${encodeURIComponent(task)}/${encodeURIComponent(path)}`;
+const rawSrc = (task, path) => `/api/raw?task=${encodeURIComponent(task)}&path=${encodeURIComponent(path)}`;
+const thumb = (task, path) => `<a href="${fileHref(task, path)}" class="thumbwrap"><img class="thumb" loading="lazy" alt="" src="${rawSrc(task, path)}" onerror="this.parentNode.remove()"></a>`;
+const CODEPATH = /^(~?\/)?[\w.@+-]+(\/[\w.@+-]+)+(\.\w{1,8})?$/;
+function pathLink(task, raw, label) {
+  const path = raw.replace(/:\d+(:\d+)?$/, ""); // a :line suffix opens the file
+  return (IMG.test(path) ? thumb(task, path) : "") + `<a href="${fileHref(task, path)}">${label}</a>`;
+}
 function md(text, prs = [], task = null) {
   const num = Object.fromEntries(prs.map((p) => [String(p.number), p]));
   const byUrl = Object.fromEntries(prs.map((p) => [p.url, p]));
@@ -190,12 +202,13 @@ function md(text, prs = [], task = null) {
       .replace(/^[-*] +/gm, "• ")
       // Bold first, as plain tags that the pass below can't mistake for anything, so code and links work inside it.
       .replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>")
-      .replace(INLINE, (m, code, bold, label, href, pre, bare, pre2, n) =>
-        code ? `<code>${code}</code>`
+      .replace(INLINE, (m, code, bold, label, href, pre, bare, pre2, n, pre3, path) =>
+        code ? (task && CODEPATH.test(code.replace(/:\d+(:\d+)?$/, "")) ? pathLink(task, code, `<code>${code}</code>`) : `<code>${code}</code>`)
         : bold ? `<b>${bold}</b>`
         : label ? link(href, label)
         : bare ? pre + link(bare, bare)
-        : num[n] ? pre2 + (task ? `<a href="${prHref(task, num[n])}">#${n}</a>` : `<a href="${esc(num[n].url)}" target="_blank" rel="noopener">#${n}</a>`) : m)
+        : n ? (num[n] ? pre2 + (task ? `<a href="${prHref(task, num[n])}">#${n}</a>` : `<a href="${esc(num[n].url)}" target="_blank" rel="noopener">#${n}</a>`) : m)
+        : task ? pre3 + pathLink(task, path, path) : m)
       .replace(/\n/g, "<br>")}</p>`).join("");
   }).join("");
 }
@@ -205,6 +218,7 @@ function route() {
   if (h[0] === "orchestrator") return { task: "orchestrator", role: "orchestrator" };
   if (h[0] === "t" && h[1]) return { task: h[1], role: h[2] || null };
   if (h[0] === "pr" && h[1] && h[2]) return { task: h[1], pr: h[2] };
+  if (h[0] === "file" && h[1] && h[2]) return { task: h[1], file: h[2] };
   return null;
 }
 // History: the list, then one entry per thing opened from it. Switching chat tabs replaces the entry, so the
@@ -315,6 +329,7 @@ function renderChat() {
   const r = route();
   if (!r) { $("#chat").innerHTML = ""; S.chatHtml = null; return; }
   if (r.pr) return renderPR(r);
+  if (r.file) return renderFile(r);
   const t = S.tasks.find((x) => x.id === r.task);
   const agents = chatAgents(r);
   const role = shownRole(r);
@@ -535,6 +550,35 @@ function renderMerge(r) {
   box.innerHTML = `<div class="mrow" style="border-top:1px solid var(--line)"><div style="flex:1;min-width:0">${inner}${m.msg ? `<div class="err" style="padding:6px 0 0">${esc(m.msg)}</div>` : ""}</div></div>`;
 }
 
+// ---------- a file or image an agent named, shown from the task's computer ----------
+
+async function loadFile(r) {
+  const key = `${r.task}/${r.file}`;
+  if (S.fileKey === key) return;
+  try { S.fileData = await api(`/api/file?task=${encodeURIComponent(r.task)}&path=${encodeURIComponent(r.file)}`); }
+  catch (e) { S.fileData = { error: e.message }; }
+  S.fileKey = key;
+}
+
+function renderFile(r) {
+  const t = S.tasks.find((x) => x.id === r.task);
+  const name = r.file.split("/").pop();
+  const head = `<header><button class="pill back" data-act="tochat" data-task="${esc(r.task)}">‹ Chat</button><h1>${esc(name)}</h1></header>`;
+  const d = S.fileKey === `${r.task}/${r.file}` ? S.fileData : null;
+  const drawn = `${r.task}/${r.file}@${!!d}`;
+  if (S.fileDrawn === drawn && $("#chat .fileview")) return;
+  S.fileDrawn = drawn;
+  let body;
+  if (!d) body = "";
+  else if (d.error) body = `<div class="err">${esc(d.error)}</div>`;
+  else if (d.kind === "image") body = `<a href="${rawSrc(r.task, r.file)}" target="_blank" rel="noopener"><img class="fileimg" alt="" src="${rawSrc(r.task, r.file)}"></a>`;
+  else if (d.kind === "binary") body = `<div class="dim">${(d.size / 1024).toFixed(0)} kB</div>`;
+  else if (/\.md$/i.test(r.file)) body = `<div class="card"><div class="cb">${md(d.text, t?.prs, r.task)}</div></div>`;
+  else body = `<div class="card"><div class="diff">${d.text.replace(/\n$/, "").split("\n").map((l, i) =>
+      `<div class="dl" style="grid-template-columns:3.4em max-content"><span class="n">${i + 1}</span><span class="c">${esc(l) || " "}</span></div>`).join("")}</div></div>${d.cut ? `<div class="dim">…</div>` : ""}`;
+  $("#chat").innerHTML = head + `<div class="scroll"><div class="prview fileview"><div class="dim dpath" style="margin-bottom:8px;overflow-wrap:anywhere">${esc(d?.path ?? r.file)}</div>${body}</div></div>`;
+}
+
 // iOS keeps the page full height under the keyboard and scrolls it, pushing the header off the top.
 // Fit the app to the part of the screen the keyboard leaves, and keep it pinned there.
 if (window.visualViewport) {
@@ -563,6 +607,7 @@ async function loadChat() {
   const r = route();
   if (!r) return;
   if (r.pr) return loadPR(r);
+  if (r.file) return loadFile(r);
   const key = chatKey(r); // the orchestrator's tab reads its own chat
   try {
     const turns = await api(`/api/chat?task=${encodeURIComponent(key)}`);

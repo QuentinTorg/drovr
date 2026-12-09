@@ -137,7 +137,7 @@ def task_file(t, path):
         return real
     if real.suffix.lower() in IMAGES:
         code, out, _ = run(DROVR, "chat", t["id"], "--json", timeout=30)
-        if code == 0 and (str(want) in out or str(real) in out):
+        if code == 0 and any(x in out for x in (path, str(want), str(real))):  # as written, "~" expanded, or resolved
             return real
     raise ValueError("only files in the task's worktree, or images its chat mentions")
 
