@@ -138,6 +138,8 @@
   .dl.dla { background:rgba(46,160,67,.15); } .dl.dla .n { background:rgba(46,160,67,.25); color:#7ee787; }
   .dl.dld { background:rgba(248,81,73,.15); } .dl.dld .n { background:rgba(248,81,73,.25); color:#ffa198; }
   .dl.hunk { background:rgba(56,139,253,.12); color:var(--dim); }
+  .btn.mergego { background:#238636; color:#fff; font-weight:600; padding:8px 16px; } .btn.mergego.muted { background:#30363d; color:var(--fg); }
+  .btn.mergego.danger { background:#da3633; } .btn[disabled] { opacity:.6; }
   .seclabel { font-size:15px; font-weight:600; margin:22px 0 4px; display:flex; gap:8px; align-items:baseline; }
   label.chk { display:flex; gap:6px; align-items:center; }
 </style>
@@ -389,6 +391,7 @@ function renderChat() {
 // Order: title and state, description, checks, approval, files with line totals, the diff.
 
 async function loadPR(r) {
+  if (!S.method) api("/api/settings").then((j) => { S.method = j.method; renderMerge(route() ?? {}); }).catch(() => {});
   const key = `${r.task}/${r.pr}`;
   if (S.prKey === key && S.prData && Date.now() - S.prAt < 60000) return;
   try {
@@ -489,7 +492,7 @@ function renderPR(r) {
         ${row(checkRow, checkList)}
         ${row(reviewRow, reviewList + (agentPassed ? `<div class="mlist"><div><span class="ok">✓</span>reviewer agent</div></div>` : ""))}
         ${row(conflictRow)}
-        <div id="mergebox"></div>
+        <div id="mergebox" data-base="${esc(pr.baseRefName)}" data-draft="${pr.isDraft ? 1 : ""}" data-blocked="${failed || running || pr.reviewDecision === "CHANGES_REQUESTED" || pr.reviewDecision === "REVIEW_REQUIRED" ? 1 : ""}" data-conflicts="${pr.mergeable === "CONFLICTING" ? 1 : ""}"></div>
       </div>` : ""}
       <div class="seclabel">Files <span class="dim">${files.length}</span> <span class="da" style="font-size:13px">+${pr.additions}</span><span class="dd" style="font-size:13px">−${pr.deletions}</span></div>
       <div class="card"><div class="cb" style="padding:4px 12px">${files.map((f) => `<div class="fstat"><span class="dpath" title="${esc(f.path)}">${esc(f.path)}</span><span class="da">+${f.additions}</span><span class="dd">−${f.deletions}</span>${blocks(f.additions, f.deletions)}</div>`).join("") || `<span class="dim">none</span>`}</div></div>
@@ -499,6 +502,37 @@ function renderPR(r) {
   $("#chat").innerHTML = head + `<div class="scroll"><div class="prview">${html}</div></div>`;
   $("#chat .scroll").scrollTop = top; // a redraw keeps your place
   S.prShown = r.pr;
+  renderMerge(r);
+}
+
+// The merge button, as GitHub has it: the configured method, a confirmation, and an override for unmet rules.
+function renderMerge(r) {
+  const box = $("#mergebox");
+  if (!box) return;
+  const key = `${r.task}/${r.pr}`;
+  const m = S.merge?.key === key ? S.merge : (S.merge = { key, confirm: false, admin: false, busy: false, msg: null });
+  const how = S.method ?? "squash";
+  const verb = { squash: "Squash and merge", merge: "Create a merge commit", rebase: "Rebase and merge" }[how] ?? "Merge";
+  const { base, draft, blocked, conflicts } = box.dataset;
+  const stacked = base && !["main", "master"].includes(base);
+  let inner;
+  if (draft) {
+    inner = `<div class="mtitle">This pull request is still a draft</div><div class="msub">It can't be merged until it's marked ready for review.</div>
+      <div class="controls"><button class="btn" data-act="ready">Ready for review</button></div>`;
+  } else if (conflicts) {
+    inner = `<div class="mtitle">Resolve the conflicts first</div><div class="msub">Ask its author to bring the branch up to date with ${esc(base)}.</div>`;
+  } else if (m.confirm) {
+    inner = `<div class="mtitle">${m.admin ? "Bypass the rules and merge" : verb} #${esc(r.pr)} into ${esc(base)}?</div>
+      <div class="msub">${how === "rebase" ? "Each commit keeps its own message." : "The commit message is the pull request's title, with nothing else."}</div>
+      <div class="controls"><button class="btn mergego ${m.admin ? "danger" : ""}" data-act="merge-go" ${m.busy ? "disabled" : ""}>${m.busy ? "Merging…" : "Confirm merge"}</button>
+        <button class="btn" data-act="merge-cancel">Cancel</button></div>`;
+  } else {
+    inner = `${blocked && !m.admin ? `<div class="msub" style="margin-bottom:6px">Its rules aren't met yet, so GitHub may refuse a normal merge.</div>` : ""}
+      ${stacked ? `<div class="msub" style="margin-bottom:6px">Its base is ${esc(base)}: merge that one first, so this one lands on main.</div>` : ""}
+      <div class="controls"><button class="btn mergego ${m.admin ? "danger" : blocked ? "muted" : ""}" data-act="merge-ask">${m.admin ? "Bypass rules and merge" : verb}</button></div>
+      <label class="chk msub" style="margin-top:8px"><input type="checkbox" id="merge-admin" ${m.admin ? "checked" : ""} style="flex:none"> Merge without waiting for requirements to be met (bypass branch rules)</label>`;
+  }
+  box.innerHTML = `<div class="mrow" style="border-top:1px solid var(--line)"><div style="flex:1;min-width:0">${inner}${m.msg ? `<div class="err" style="padding:6px 0 0">${esc(m.msg)}</div>` : ""}</div></div>`;
 }
 
 // iOS keeps the page full height under the keyboard and scrolls it, pushing the header off the top.
@@ -580,6 +614,16 @@ document.addEventListener("click", async (ev) => {
       const from = history.state?.from ?? "", base = chatHash(d.task);
       if (from === base || from.startsWith(base + "/")) history.back(); else nav(base, true);
       break; }
+    case "merge-ask": S.merge.confirm = true; S.merge.msg = null; renderMerge(r); break;
+    case "merge-cancel": S.merge.confirm = false; renderMerge(r); break;
+    case "merge-go": case "ready": {
+      S.merge.busy = true; renderMerge(r);
+      try {
+        await api(d.act === "ready" ? "/api/ready" : "/api/merge", { task: r.task, n: r.pr, admin: S.merge.admin });
+        S.merge = null; S.prAt = 0; // fetch it again: it is merged, or ready now
+      } catch (e) { S.merge.busy = false; S.merge.msg = e.message; }
+      await tick(); renderMerge(r); break;
+    }
     case "sort": S.sort = localStorage.sort = d.sort; render(); break;
     case "tab": go(r.task, d.role); break;
     case "close?": S.confirm = { task: d.task, force: false, text: "Close? Ends its agents and removes its worktree." }; render(); break;
@@ -601,6 +645,7 @@ document.addEventListener("click", async (ev) => {
 });
 
 document.addEventListener("change", (ev) => {
+  if (ev.target.id === "merge-admin") { S.merge.admin = ev.target.checked; S.merge.confirm = false; renderMerge(route()); }
 });
 document.addEventListener("input", (ev) => { if (ev.target.id === "box") grow(ev.target); });
 // Enter sends on a keyboard; Shift+Enter is a new line. On a phone, the Send button.
