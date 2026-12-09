@@ -981,8 +981,9 @@ def cmd_web(a):
         sh(str(here / "install"), "web")
         r = sh("tailscale", "serve", "--bg", "--yes", f"unix:{WEB_SOCKET}", check=False)
         if r.returncode:
-            if "denied" in (r.stderr + r.stdout).lower():
-                sys.exit("drovr: Tailscale needs your permission once: run `sudo tailscale set --operator=$USER` on this computer, then turn it on again")
+            if "denied" in (r.stderr + r.stdout).lower() or "must be root" in (r.stderr + r.stdout).lower():
+                # Tailscale shares a socket file only for root, even for an operator: one sudo, and it stays on.
+                sys.exit(f"drovr: Tailscale wants root to share it; run this once on this computer: sudo tailscale serve --bg --yes unix:{WEB_SOCKET}")
             sys.exit(f"drovr: tailscale serve failed: {(r.stderr or r.stdout).strip()[-300:]}")
     if a.action == "off":
         sh("tailscale", "serve", "--https=443", "off", check=False)
