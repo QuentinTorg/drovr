@@ -65,6 +65,8 @@ if [ ! -f "$app/layouts/main.json" ]; then
 fi
 mkdir -p "$app/mods/drovr"
 cp "$here/mod/main.js" "$here/mod/mod.json" "$app/mods/drovr/"
+mkdir -p "$app/mods/drovr-pane"
+cp "$here/header/main.js" "$here/header/mod.json" "$app/mods/drovr-pane/"
 # A layout of your own: the shipped one with the agents list swapped for drovr's tasks, spaces kept below.
 python3 - "$app/layouts" <<'PY'
 import json, sys
@@ -85,6 +87,18 @@ if lists is None:
     sys.exit("drovr: this version's main layout has no 'sidebar-lists'; add a block with {\"mod\": \"drovr\"} to a layout yourself")
 spaces = [c for c in lists["children"] if c.get("id") == "spaces"]
 lists["children"] = [{"id": "drovr", "type": "block", "size": {"weight": 2}, "min": 90, "content": {"mod": "drovr"}}] + spaces
+# Each pane's header is drovr's, which in a task's tab is the Chat | Terminal switch, on whichever is shown.
+def tab_blocks(node):
+    if (node.get("content") or {}).get("tab"):
+        yield node
+    for child in node.get("children", []):
+        yield from tab_blocks(child)
+for block in tab_blocks(layout):
+    pane = block["content"].setdefault("pane", {})
+    header = pane.setdefault("header", {"height": 30, "position": "top", "reveal": "always"})
+    header["content"] = {"mod": "drovr-pane"}
+    header["reveal"] = "always"
+    pane["lone"] = True  # a zoomed tab shows one pane: it still needs the switch
 (layouts / "drovr.json").write_text(json.dumps(layout, indent=2) + "\n")
 PY
 echo "task list -> layout 'drovr' (switch with ctrl-shift-l, or: herdr-app do layout.switch --name drovr)"
