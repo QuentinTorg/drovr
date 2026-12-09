@@ -27,16 +27,20 @@ const opener = () => (window()?.platform === "macos" ? "open" : "xdg-open");
 const CHAT = "chat";
 function chatPane(tab, view) {
   const find = () => panes().find((p) => p.tab === tab && p.mod === "drovr");
+  chatPane.why = null;
   let me = find();
   if (!me) {
     const by = panes().find((p) => p.tab === tab && p.terminal);
     if (!by) return null;
     try { run("pane.split", { pane: by.pane, direction: "right", mod: "drovr", props: { view: { ...view, tab } } }); }
     catch (e) { chatPane.why = String(e?.message ?? e); return null; }
+    // The new pane may not be listed yet: split returns nothing, and the pane appears a moment later. Then the
+    // pane, once it starts, fills its tab itself (see drovr-fill).
     me = find();
-    if (me) try { run("pane.rename", { pane: me.pane, name: CHAT }); } catch {}
+    if (!me) return { pending: true };
+    try { run("pane.rename", { pane: me.pane, name: CHAT }); } catch {}
   }
-  return me ?? null;
+  return me;
 }
 
 // Chat and Terminal are two ways to look at one agent, so each fills the tab rather than sitting side by side:
@@ -57,7 +61,8 @@ function openChat(space, tab, view) {
   } catch (e) { return `can't show its tab: ${e?.message ?? e}`; }
   const me = chatPane(tab, view);
   if (!me) return `can't add its chat beside the terminal: ${chatPane.why ?? "no terminal in its tab"}`;
-  fill(tab, me.pane);
+  if (me.pending) setShared(`drovr-fill:${tab}`, Date.now());
+  else fill(tab, me.pane);
   setShared(`drovr-focus:${tab}`, Date.now()); // the chat puts the cursor in its box, so you can type at once
   return true;
 }
@@ -574,6 +579,16 @@ export default class Tasks extends View {
     // reads one shared value. The scroll is asked again on the next two checks, since long messages finish their
     // layout after the first one and would leave the chat short of its end.
     cx.timer.every(250, (cx) => {
+      // A chat pane just split off for openChat names and fills its tab itself, since openChat couldn't see it yet.
+      const fillAt = shared(`drovr-fill:${this.view.tab}`);
+      if (fillAt && fillAt !== this.fillAt && Date.now() - fillAt < 10000) {
+        const me = this.mine();
+        if (me) {
+          this.fillAt = fillAt;
+          try { run("pane.rename", { pane: me.pane, name: CHAT }); } catch {}
+          fill(this.view.tab, me.pane);
+        }
+      }
       const at = shared(`drovr-focus:${this.view.tab}`);
       if (at && at !== this.focusAt) { this.focusAt = at; this.input.focus(); this.toEnd(3); }
       if (this.settle > 0) { this.settle--; this.atEnd = false; cx.notify(); }
