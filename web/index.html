@@ -259,11 +259,13 @@ function renderChat() {
       <div class="controls">${["1", "2", "3", "y", "n", "enter", "esc", "up", "down"].map((k) => `<button class="btn" data-act="key" data-key="${k}">${k}</button>`).join("")}</div></div>` : ""}
     ${S.err ? `<div class="err">${esc(S.err)}</div>` : ""}
     <div class="compose">
-      <div class="to">to <b style="color:var(--fg)">${esc(role ?? "nobody")}</b>
+      <div class="to">to <b style="color:var(--fg)">${esc(role ?? "nobody")}</b>${role !== "orchestrator" ? ""
+        // What the orchestrator will take it as: about this task (the page names it), or about anything.
+        : r.task === "orchestrator" ? `<span>about anything; start new work here</span>` : `<span>about <b style="color:var(--fg)">${esc(t?.name ?? r.task)}</b></span>`}
         <label class="chk"><input type="checkbox" id="notes" ${S.notes ? "checked" : ""} style="flex:none"> working notes</label>
         ${held ? `<span>${held} held <button class="pill" data-act="held-send">send now</button><button class="pill" data-act="held-drop">drop</button></span>` : ""}
       </div>
-      <form id="sendform"><textarea id="box" rows="1" placeholder="Message — the whole of it is sent at once" ${agent ? "" : "disabled"}></textarea>
+      <form id="sendform"><textarea id="box" rows="1" placeholder="${esc(role === "orchestrator" && r.task !== "orchestrator" ? `Message the orchestrator about ${t?.name ?? r.task}` : `Message ${role ?? ""}`)}" ${agent ? "" : "disabled"}></textarea>
         ${agent?.state === "working"
           // Mid-turn the message waits for the turn to end; interrupting is the deliberate, smaller choice.
           ? `<button class="send" type="submit" value="wait">Send when done</button><button class="btn" type="submit" value="now" title="interrupt its turn with this now" style="padding:9px 12px">Now</button>`
