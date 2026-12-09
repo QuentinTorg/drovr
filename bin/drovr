@@ -1406,6 +1406,10 @@ def refresh_prs(task):
     """Find the task's pull requests by its branches and note what each waits for. No model."""
     if not os.path.isdir(task["repo"]):
         return
+    if (task.get("status") or {}) and "linked" not in task["status"]:
+        # A task from before links were kept: read its finished turns once, rather than wait for its next summary.
+        links = sorted(agent_links([t for t in chat_turns(task) if t["done"]]))
+        task = update(task["id"], lambda t: t.setdefault("status", {}).update(linked=links)) or task
     names = task_branches(task)
     places = branch_places(task, names)
     listed = {d: repo_prs(d) for d in places}
