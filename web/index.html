@@ -76,6 +76,7 @@
   .bub pre code { background:none; padding:0; }
   .asking { margin:0 10px 8px; padding:8px; border-radius:10px; background:var(--panel); font-size:13px; }
   .asking pre { margin:4px 0; font-size:11.5px; color:var(--muted); white-space:pre-wrap; max-height:40vh; overflow:auto; }
+  body.kb .compose { padding-bottom:6px !important; }
   .compose { padding:8px 10px; padding-bottom:max(10px, env(safe-area-inset-bottom)); background:var(--panel); border-top:1px solid var(--line); }
   .compose .to { font-size:12px; color:var(--dim); margin:0 2px 6px; display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
   /* The message gets the full width; the chip and the buttons sit under it. */
@@ -238,7 +239,7 @@ function chatAgents(r) {
 
 function renderChat() {
   const r = route();
-  if (!r) { $("#chat").innerHTML = ""; return; }
+  if (!r) { $("#chat").innerHTML = ""; S.chatHtml = null; return; }
   const t = S.tasks.find((x) => x.id === r.task);
   const agents = chatAgents(r);
   const role = r.role ?? (agents.find((a) => a.role === "author") ?? agents[0])?.role;
@@ -267,7 +268,7 @@ function renderChat() {
   const scroller = $("#chat .scroll");
   const atEnd = !scroller || scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 60;
   const draft = $("#box")?.value ?? "";
-  $("#chat").innerHTML = `
+  const html = `
     <header><button class="pill back" data-act="back">‹ Tasks</button><h1>${esc(r.task === "orchestrator" ? "Orchestrator" : t?.name ?? r.task)}</h1></header>
     <div class="tabs">
       ${agents.map((a) => `<button class="tab ${a.role === role ? "on" : ""}" data-act="tab" data-role="${esc(a.role)}">${esc(a.role)}<span class="st">${esc(a.state ?? "")}</span></button>`).join("")}
@@ -296,17 +297,29 @@ function renderChat() {
           ? `<button class="send" type="submit" value="wait">Send when done</button><button class="btn" type="submit" value="now" title="interrupt its turn with this now" style="padding:9px 12px">Now</button>`
           : `<button class="send" type="submit" ${agent ? "" : "disabled"}>Send</button>`}</div></form>
     </div>`}`;
-  const box = $("#box");
-  if (box) { box.value = draft; grow(box); }
+  // The page looks again every few seconds. Redraw only what changed, and keep your place, your typing and
+  // the keyboard: a fresh chat would start at the top, and a fresh box would drop focus.
+  const top = scroller?.scrollTop ?? 0;
+  if (html !== S.chatHtml || !scroller) {
+    const focused = document.activeElement?.id === "box" ? [$("#box").selectionStart, $("#box").selectionEnd] : null;
+    $("#chat").innerHTML = html;
+    S.chatHtml = html;
+    const box = $("#box");
+    if (box) { box.value = draft; grow(box); if (focused) { box.focus({ preventScroll: true }); box.setSelectionRange(...focused); } }
+  }
   const sc = $("#chat .scroll");
-  if (sc && (atEnd || S.jump)) sc.scrollTop = sc.scrollHeight;
+  if (sc) sc.scrollTop = atEnd || S.jump ? sc.scrollHeight : top;
   S.jump = false;
 }
 
 // iOS keeps the page full height under the keyboard and scrolls it, pushing the header off the top.
 // Fit the app to the part of the screen the keyboard leaves, and keep it pinned there.
 if (window.visualViewport) {
-  const fit = () => { $("#app").style.height = `${visualViewport.height}px`; window.scrollTo(0, 0); };
+  const fit = () => {
+    $("#app").style.height = `${visualViewport.height}px`; window.scrollTo(0, 0);
+    // With the keyboard up the home-bar margin sits above the keyboard as a gap; drop it then.
+    document.body.classList.toggle("kb", visualViewport.height < window.innerHeight - 120);
+  };
   visualViewport.addEventListener("resize", fit);
   visualViewport.addEventListener("scroll", () => window.scrollTo(0, 0));
 }
@@ -425,7 +438,7 @@ document.addEventListener("submit", async (ev) => {
   }
 });
 
-function routed() { S.chat = []; S.screen = ""; S.err = null; render(); tick(); }
+function routed() { S.chat = []; S.screen = ""; S.err = null; S.chatHtml = null; render(); tick(); }
 window.addEventListener("popstate", routed);
 // In-page links (pull requests, files) go through nav too, so they record what is behind them.
 document.addEventListener("click", (ev) => {
