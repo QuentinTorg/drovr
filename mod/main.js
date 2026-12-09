@@ -244,6 +244,10 @@ export default class Tasks extends View {
       .on_click((_e, cx) => { this.linked = Date.now(); cx.stop_propagation(); openUrl(p.url, cx); })
       .child(`#${p.number}${OPEN(p) && p.review === "passed" ? "✓" : ""}`);
     // The whole word is the target, not just its text: padding all round, and the press is kept from the row.
+    // A small dim word for what is rarely done.
+    const quiet = (id, text, color, fn) => div().id(id).flex_none().cursor_pointer().text_size(11).text_color(color)
+      .hover((el) => el.underline()).on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => { this.linked = Date.now(); cx.stop_propagation(); fn(cx); }).child(text);
     const word = (id, text, fn) => div().id(id).flex_none().px(6).py(2).rounded(4).cursor_pointer().text_size(11).text_color(c.accent)
       .hover((el) => el.bg(c.hover)).on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => { this.linked = Date.now(); cx.stop_propagation(); fn(cx); }).child(text);
@@ -312,24 +316,43 @@ export default class Tasks extends View {
             .child(word(`close-yes-${t.key}`, this.forceFor === t.key ? "discard and close" : "close", (cx) =>
               this.act(t, "close", cx, ...(this.forceFor === t.key ? ["--force"] : []))))
             .child(word(`close-no-${t.key}`, "cancel", (cx) => { this.confirming = this.forceFor = null; this.said = null; cx.notify(); })))))
-        .when(open, (el) => el.child(h_flex().pl(11).pt(2).gap(4).flex_wrap()
-          .when(!!s.flagged && / steps without you; continue\?/.test(s.ask ?? ""), (x) => x.child(word(`continue-${t.key}`, "continue", (cx) => this.act(t, "continue", cx))))
-          .child((t.agents ?? []).some((a) => !a.ended)
-            ? word(`park-${t.key}`, "park", (cx) => this.act(t, "park", cx))
-            : word(`resume-${t.key}`, "resume", (cx) => this.act(t, "resume", cx)))
-          // What may happen on this task without you; both off unless you tick them.
-          .children([["review", "auto review"], ["merge", "may merge"]].map(([k, label]) => {
+        // Three tiers, as on the phone page. Clicking the task already opens its chat, so the next step shows only
+        // when it is something else (carry on after a check-in, or bring ended agents back); then what the task may
+        // do on its own, as switches; then the rare and final, as small words at the end.
+        .when(open, (el) => {
+          const live = (t.agents ?? []).some((a) => !a.ended);
+          const checkin = !!s.flagged && / steps without you; continue\?/.test(s.ask ?? "");
+          const step = checkin ? ["continue", "Continue"] : !live ? ["resume", "Resume"] : null;
+          const toggle = (k, label) => {
             const on = (t.allow ?? []).includes(k);
-            return word(`allow-${k}-${t.key}`, `${on ? "☑" : "☐"} ${label}`, (cx) => {
-              if (this.acting) return;
-              // Shown at once; the next look confirms it, or puts it back if drovr refused.
-              const mine = this.tasks.find((x) => x.id === t.id && (x.on ?? null) === (t.on ?? null));
-              if (mine) mine.allow = on ? (mine.allow ?? []).filter((x) => x !== k) : [...(mine.allow ?? []), k];
-              cx.notify();
-              this.act(t, "allow", cx, k, ...(on ? ["--off"] : []));
-            });
-          }))
-          .child(word(`close-${t.key}`, "close…", (cx) => { this.confirming = t.key; this.forceFor = null; cx.notify(); }))));
+            return h_flex().id(`allow-${k}-${t.key}`).gap(4).items_center().cursor_pointer().text_size(11)
+              .text_color(on ? c.foreground : c.dim).hover((x) => x.text_color(c.foreground))
+              .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+              .on_click((_e, cx) => {
+                this.linked = Date.now(); cx.stop_propagation();
+                if (this.acting) return;
+                // Shown at once; the next look confirms it, or puts it back if drovr refused.
+                const mine = this.tasks.find((x) => x.id === t.id && (x.on ?? null) === (t.on ?? null));
+                if (mine) mine.allow = on ? (mine.allow ?? []).filter((x) => x !== k) : [...(mine.allow ?? []), k];
+                cx.notify();
+                this.act(t, "allow", cx, k, ...(on ? ["--off"] : []));
+              })
+              .child(h_flex().w(20).h(11).rounded(6).p(2).bg(on ? c.accent : c.input).when(on, (x) => x.justify_end())
+                .child(div().w(7).h(7).rounded(4).bg(on ? c.chrome : c.dim)))
+              .child(label);
+          };
+          return el
+            .when(!!step, (x) => x.child(h_flex().pl(16).pt(4)
+              .child(div().id(`${step[0]}-${t.key}`).px(10).py(3).rounded(5).bg(c.accent).text_color(c.chrome).text_size(11).cursor_pointer()
+                .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                .on_click((_e, cx) => { this.linked = Date.now(); cx.stop_propagation(); this.act(t, step[0], cx); })
+                .child(step[1]))))
+            .child(h_flex().pl(16).pr(4).pt(4).gap(10).items_center()
+              .child(toggle("review", "auto review")).child(toggle("merge", "may merge"))
+              .child(div().flex_1())
+              .when(live, (x) => x.child(quiet(`park-${t.key}`, "park", c.dim, (cx) => this.act(t, "park", cx))))
+              .child(quiet(`close-${t.key}`, "close…", c.blocked, (cx) => { this.confirming = t.key; this.forceFor = null; cx.notify(); })));
+        });
     };
 
     const group = (repo) => {
