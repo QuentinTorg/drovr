@@ -244,9 +244,9 @@ export default class Tasks extends View {
       .on_click((_e, cx) => { this.linked = Date.now(); cx.stop_propagation(); openUrl(p.url, cx); })
       .child(`#${p.number}${OPEN(p) && p.review === "passed" ? "✓" : ""}`);
     // The whole word is the target, not just its text: padding all round, and the press is kept from the row.
-    // A small dim word for what is rarely done.
-    const quiet = (id, text, color, fn) => div().id(id).flex_none().cursor_pointer().text_size(11).text_color(color)
-      .hover((el) => el.underline()).on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+    // A small, plain button for what is rarely done.
+    const quiet = (id, text, color, fn) => div().id(id).flex_none().px(7).py(1).rounded(4).bg(c.hover).cursor_pointer().text_size(11).text_color(color)
+      .hover((el) => el.bg(c.selected)).on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => { this.linked = Date.now(); cx.stop_propagation(); fn(cx); }).child(text);
     const word = (id, text, fn) => div().id(id).flex_none().px(6).py(2).rounded(4).cursor_pointer().text_size(11).text_color(c.accent)
       .hover((el) => el.bg(c.hover)).on_mouse_down("left", (_e, cx) => cx.stop_propagation())
