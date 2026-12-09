@@ -100,6 +100,7 @@
   .empty { color:var(--dim); padding:20px 14px; }
   .add { padding:14px; display:flex; flex-direction:column; gap:10px; max-width:640px; }
   .prview { padding:4px 12px 24px; }
+  .mdh { display:block; font-size:15px; margin-top:4px; }
   .sec { margin:12px 2px; } .sec h2 { font-size:13px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); margin:0 0 6px; }
   .prtitle { font-size:18px; font-weight:600; margin-bottom:4px; } .dim { color:var(--dim); font-size:13px; }
   .line { font-size:14px; padding:2px 0; overflow-wrap:anywhere; }
@@ -151,6 +152,8 @@ function md(text, prs = [], task = null) {
   return parts.map((part, i) => {
     if (i % 2) return `<pre><code>${esc(part)}</code></pre>`;
     return esc(part).split(/\n{2,}/).map((p) => `<p>${p
+      .replace(/^#{1,4} +(.+)$/gm, '<b class="mdh">$1</b>')
+      .replace(/^[-*] +/gm, "• ")
       // Bold first, as plain tags that the pass below can't mistake for anything, so code and links work inside it.
       .replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>")
       .replace(INLINE, (m, code, bold, label, href, pre, bare, pre2, n) =>
@@ -374,7 +377,7 @@ function diffHtml(diff) {
     const lines = f.split("\n");
     const body = lines.slice(lines.findIndex((l) => l.startsWith("@@")) >= 0 ? lines.findIndex((l) => l.startsWith("@@")) : lines.length);
     const add = body.filter((l) => l.startsWith("+")).length, del = body.filter((l) => l.startsWith("-")).length;
-    const rows = body.map((l) => `<span class="${l.startsWith("+") ? "da" : l.startsWith("-") ? "dd" : l.startsWith("@@") ? "dh" : ""}">${esc(l) || " "}</span>`).join("\n");
+    const rows = body.map((l) => `<span class="${l.startsWith("+") ? "da" : l.startsWith("-") ? "dd" : l.startsWith("@@") ? "dh" : ""}">${esc(l) || " "}</span>`).join("");
     return `<details class="dfile" ${body.length < 400 ? "open" : ""}><summary><span class="dpath">${esc(path)}</span> <span class="da">+${add}</span> <span class="dd">−${del}</span></summary>
       <pre class="diff">${rows || "(no text changes)"}</pre></details>`;
   }).join("");
