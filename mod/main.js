@@ -17,6 +17,9 @@ const ORDER = { error: 0, you: 1, waiting: 2, "": 3 };
 const MARK = { error: "!", you: "●", waiting: "○", parked: "z", "": "·" };
 const SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
 const working = (t) => /( working| finished)$/.test(t.doing ?? ""); // finished: a turn ended and the status is being read
+// Only a working agent spins; one that has just finished waits a few seconds for its summary, and spinning on through
+// that looked as if it was still at work.
+const spinning = (t) => (t.doing ?? "").endsWith(" working");
 const blocked = (t) => (t.doing ?? "").endsWith(" blocked");
 // Where a task stands, for sorting by status: it needs you, it is under way, or nothing is left but closing it.
 // A working agent's task is under way even if its last summary asked you something: that summary is a turn behind.
@@ -163,7 +166,7 @@ export default class Tasks extends View {
     this.frame = 0;
     // Only redraws while something works, and slowly: mods draw on the window's own thread, so every redraw of
     // the list delays typing in every terminal.
-    cx.timer.every(500, (cx) => { if (this.tasks.some(working)) { this.frame++; cx.notify(); } });
+    cx.timer.every(500, (cx) => { if (this.tasks.some(spinning)) { this.frame++; cx.notify(); } });
     this.ticks = 0;
     cx.timer.every(EVERY, (cx) => {
       // Less often while the window is in the background, but still fresh when you come back.
@@ -409,7 +412,7 @@ export default class Tasks extends View {
             // Filled while it has news you haven't opened, hollow once you have; green when only a merge is left.
             .child(div().flex_none().w(10).text_color(t.mark === "error" ? c.blocked : st === "merge" || st === "done" ? c.done : mine || blocked(t) ? c.accent : c.dim)
               .child(t.mark === "error" || t.mark === "parked" ? MARK[t.mark]
-                : blocked(t) ? "?" : working(t) ? SPIN[this.frame % SPIN.length]
+                : blocked(t) ? "?" : spinning(t) ? SPIN[this.frame % SPIN.length] : working(t) ? "…"
                 : st === "done" ? "✓" : mine ? (fresh ? "●" : "○") : MARK[t.mark] ?? "·"))
             .child(div().flex_1().min_w(0).truncate().text_color(fresh ? c.foreground : c.muted).when(fresh, (el) => el.font_semibold()).child(t.name))
             // In the status view the repo (and machine, when there are several) is on the row, since groups no longer say it.
