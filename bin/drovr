@@ -2,9 +2,9 @@
 """drovr: task records, turn-end status and cleanup for agents running under hc.
 
 One file per task in the state folder. Everything else (viewer, orchestrator)
-only reads those files. No dependencies beyond Python and the hc and codex CLIs.
+only reads those files. No dependencies beyond Python and the hc and codex CLIs (claude too, for Claude agents).
 """
-import argparse, contextlib, fcntl, glob, json, os, re, shlex, shutil, subprocess, sys, tempfile, time
+import argparse, contextlib, fcntl, glob, json, os, re, shlex, shutil, subprocess, sys, tempfile, time, uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -57,7 +57,9 @@ DEFAULTS = {
     "method": "squash",  # how it merges: squash, merge or rebase
     "cycles": 4,         # review rounds in a row without the person before they are flagged anyway
     "prefix": "",        # put before a new task's branch name, for example "qtorgerson/"
+    "agent": "codex",    # what a task's agents run unless told otherwise: codex or claude
 }
+AGENTS = ("codex", "claude")
 
 ENDED = " ended; decide what next"  # how the flag for agents that ended reads
 CHECKIN = " steps without you; continue?"  # and the check-in after that many steps
@@ -65,6 +67,7 @@ CHECKIN = " steps without you; continue?"  # and the check-in after that many st
 
 def valid(key, value):
     return (value in ("squash", "merge", "rebase") if key == "method"
+            else value in AGENTS if key == "agent"
             else type(value) is int and 1 <= value <= 20 if key == "cycles"
             else type(value) is str and (value == "" or value.endswith("/") and sh(
                 "git", "check-ref-format", "--branch", value + "x", check=False).returncode == 0) if key == "prefix"
@@ -246,11 +249,30 @@ def find_session_log(cwd, started, taken, wait=0):
         time.sleep(2)
 
 
+def claude_trusts(path):
+    """Whether the person has told Claude Code to trust this folder's repository (it asks once per repository,
+    defaulting to no, and the answer lets the repository's own settings run commands)."""
+    top = sh("git", "rev-parse", "--path-format=absolute", "--git-common-dir", cwd=path, check=False).stdout.strip()
+    repo = os.path.dirname(top) if top.endswith("/.git") else path
+    projects = (read_json(HOME / ".claude.json") or {}).get("projects") or {}
+    return any((projects.get(os.path.realpath(x)) or projects.get(x) or {}).get("hasTrustDialogAccepted") for x in (str(path), repo))
+
+
+def claude_log(session):
+    """Claude Code's transcript for a session id. It keeps one per project folder, named by the id."""
+    found = glob.glob(str(HOME / ".claude/projects/*" / f"{session}.jsonl"))
+    return found[0] if found else None
+
+
 def resolve_logs(task):
     """Fill in logs that did not exist yet when the agent was started. True if any was found."""
     taken = {x.get("log") for t in all_tasks() for x in t["agents"]}
     changed = False
     for agent in sorted(task["agents"], key=lambda x: x.get("started", 0)):
+        if not agent.get("log") and agent.get("session"):  # Claude: started with a known id, so no guessing
+            agent["log"] = claude_log(agent["session"])
+            changed = changed or bool(agent["log"])
+            continue
         if not agent.get("log") and agent.get("started"):
             info = hc_json("get", agent["terminal"]) or {}
             if not info.get("turn") and (info.get("status") or {}).get("state") != "working":
@@ -279,7 +301,7 @@ def watching():
         return False
 
 
-def launch(name, cwd, space, tab, labels, cmd, agent=True, replace=False):
+def launch(name, cwd, space, tab, labels, cmd, agent=True, replace=False, trust=True):
     """Start a program in a new hc terminal. The Herdr app shows it in the space and tab with these ids."""
     for t in (hc_json("ls") or {}).get("terminals", []) if replace else []:
         if t.get("name") == name and not t.get("status"):  # the shell hc left where an earlier one was, for example after a reboot
@@ -292,8 +314,9 @@ def launch(name, cwd, space, tab, labels, cmd, agent=True, replace=False):
         sys.exit(f"drovr: hc could not start {name}")
     if not agent:
         return t["address"]
-    # Codex asks once per new folder whether to trust it; answer so nobody has to.
-    for _ in range(15):
+    # Codex asks once per new folder whether to trust it; answer so nobody has to. (Not Claude: its question
+    # defaults to no and trusts the whole repository, so that stays the person's; see claude_trusts.)
+    for _ in range(15 if trust else 0):
         if "Trust this folder?" in sh("hc", "read", t["address"], check=False).stdout[-1500:]:
             sh("hc", "keys", t["address"], "enter", check=False)
             break
@@ -303,15 +326,21 @@ def launch(name, cwd, space, tab, labels, cmd, agent=True, replace=False):
     return t["address"]
 
 
-def start_agent(task, role, prompt, model=None, resume=False):
-    """Start an agent on a task. With resume, it picks up the Codex session the last agent in that role left."""
+def start_agent(task, role, prompt, model=None, resume=False, kind=None):
+    """Start an agent on a task. With resume, it picks up the session the last agent in that role left.
+
+    kind is codex or claude; unset, a resumed agent keeps what it ran and a new one gets the setting.
+    """
     live = live_terminals() or set()
     if any(x["role"] == role and x["terminal"] in live and not x.get("ended") for x in task["agents"]):
         sys.exit(f"drovr: '{task['id']}' already has a running {role}; give the new agent another role name")
     # hc allows 32 characters: shorten the task, never the role. Cut exactly, not at a word, so roles of up to 11
     # characters keep the 20 that cmd_new makes unique among tasks.
     name = f"{task['id'][:31 - len(role)].rstrip('-')}-{role}"
-    old = next((x["log"] for x in task["agents"] if x["role"] == role and x.get("log")), None) if resume else None
+    before = next((x for x in task["agents"] if x["role"] == role and x.get("log")), None) if resume else None
+    old = before and before["log"]
+    kind = (before or {}).get("kind", "codex") if before else kind or settings()["agent"]
+    # Both name their log by session id, which is what resuming takes.
     session = re.search(r"([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$", old or "")
     if resume and not session:
         sys.exit(f"drovr: '{task['id']}' has no earlier {role} session to resume; start one with: drovr add {task['id']} {role} \"<prompt>\"")
@@ -319,14 +348,23 @@ def start_agent(task, role, prompt, model=None, resume=False):
         if x["role"] == role and x["terminal"] in live:
             sh("hc", "kill", x["terminal"], check=False)
             sh("hc", "rm", x["terminal"], check=False)
-    cmd = ["codex"] + (["resume", session[1]] if session else []) + (["-m", model] if model else []) + ([prompt] if prompt else [])
+    sid = None
+    if kind == "claude" and not claude_trusts(task["worktree"]):
+        sys.exit(f"drovr: Claude Code does not trust {task['repo']} yet; that is the person's call: they say yes once "
+                 "when Claude asks in that repository, then start the agent again")
+    if kind == "claude":  # given its session id up front, so its log is known without searching
+        sid = session[1] if session else str(uuid.uuid4())
+        cmd = ["claude", *(["--resume", sid] if session else ["--session-id", sid])] + (["--model", model] if model else []) + ([prompt] if prompt else [])
+    else:
+        cmd = ["codex"] + (["resume", session[1]] if session else []) + (["-m", model] if model else []) + ([prompt] if prompt else [])
     started = time.time()
     # One space per repo, one tab per task.
     terminal = launch(name, task["worktree"], herdr_id(Path(task["repo"]).name), herdr_id(task["id"]),
-                      [f"drovr.task={task['id']}", f"drovr.role={role}"], cmd)
+                      [f"drovr.task={task['id']}", f"drovr.role={role}"], cmd, trust=kind != "claude")
     taken = {x.get("log") for t in all_tasks() for x in t["agents"]}
     # The first prompt is not sent through hc, so note here who gave it.
-    agent = {"role": role, "terminal": terminal, "name": name, "started": started, "log": old,
+    agent = {"role": role, "terminal": terminal, "name": name, "started": started, "log": old, "kind": kind,
+             **({"session": sid} if sid else {}),
              "first_from": "the orchestrator" if os.environ.get("DROVR_FROM") == "orchestrator" else "the person"}
 
     def change(t):
@@ -342,7 +380,14 @@ def start_agent(task, role, prompt, model=None, resume=False):
     update(task["id"], change)  # on record as soon as it runs; the log is found once its session opens
     if old:  # a resumed session keeps writing to the log it had
         return agent
-    agent["log"] = find_session_log(task["worktree"], started, taken, wait=30 if prompt else 0)
+    if sid:  # Claude writes it at the first message
+        for _ in range(15 if prompt else 0):
+            if claude_log(sid):
+                break
+            time.sleep(2)
+        agent["log"] = claude_log(sid)
+    else:
+        agent["log"] = find_session_log(task["worktree"], started, taken, wait=30 if prompt else 0)
     if agent["log"]:
         update(task["id"], lambda t: [x.update(log=agent["log"]) for x in t["agents"] if x["terminal"] == terminal] or None)
     return agent
@@ -360,19 +405,22 @@ def cmd_new(a):
     base, n = task_id, 2
     while task_id[:20] in others:
         task_id, n = f"{base[:17].rstrip('-')}-{n}", n + 1
+    if (a.agent or settings()["agent"]) == "claude" and not claude_trusts(top):  # before any worktree is made
+        sys.exit(f"drovr: Claude Code does not trust {top} yet; that is the person's call: they say yes once "
+                 "when Claude asks in that repository, then start the task again")
     wt = WORKTREES / Path(top).name / task_id
     wt.parent.mkdir(parents=True, exist_ok=True)
     sh("git", "worktree", "add", "-q", "-b", a.branch or settings()["prefix"] + task_id, str(wt), cwd=top)
     task = {"id": task_id, "name": a.name, "repo": top, "worktree": str(wt), "created": now(),
             "guidance": a.guidance or "", "allow": sorted(set(a.allow or []) | {k for k in ("review", "merge") if settings()[k]}), "agents": [], "prs": [], "status": None}
     save(task)
-    start_agent(task, "author", a.prompt, a.model)
+    start_agent(task, "author", a.prompt, a.model, kind=a.agent)
     print(task_id)
 
 
 def cmd_add(a):
     task = load(a.task)
-    start_agent(task, a.role, a.prompt, a.model)
+    start_agent(task, a.role, a.prompt, a.model, kind=a.agent)
     print(f"{a.task}: {a.role} started")
 
 
@@ -458,6 +506,71 @@ def orchestrator_turns():
     return agents_turns([{"role": "orchestrator", "terminal": rec.get("terminal"), "log": rec.get("log")}])
 
 
+def codex_events(path):
+    """A Codex log as (kind, timestamp, text): asked, reply, note, end (turn over) and aborted."""
+    for line in open(path, errors="ignore"):
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        p, ts = r.get("payload") or {}, r.get("timestamp", "")
+        if r.get("type") == "event_msg" and p.get("type") in ("task_complete", "turn_aborted"):
+            yield ("aborted" if p["type"] == "turn_aborted" else "end"), ts, None
+        elif r.get("type") == "response_item" and p.get("type") == "message":
+            s = _text(p).strip()
+            if p.get("role") == "user" and s and not s.startswith(WRAPPERS):
+                yield "asked", ts, s
+            elif p.get("role") == "assistant" and s:
+                yield ("reply" if p.get("phase") == "final_answer" else "note"), ts, s
+
+
+# What Claude Code puts in a transcript as the user's but nobody typed: slash commands, hooks, reminders.
+CLAUDE_WRAPPERS = ("<command-", "<local-command", "<system-reminder", "<bash-", "Caveat:", "<user-prompt-submit-hook")
+
+
+def claude_events(path):
+    """A Claude Code transcript in the same form. Its answer is the text of the message that ends the turn
+    (stop_reason end_turn); text alongside tool calls is a working note.
+
+    One message is written as several records (thinking, then text), each marked as ending the turn, so
+    the turn ends at the first record after that message, or at the end of the file.
+    """
+    ending = None  # (message id, timestamp) of a message that ends the turn
+    for line in open(path, errors="ignore"):
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        m, ts = r.get("message") or {}, r.get("timestamp", "")
+        if r.get("isSidechain") or r.get("isMeta") or r.get("type") not in ("user", "assistant"):
+            continue  # subagents' own turns, and bookkeeping
+        if ending and m.get("id") != ending[0]:
+            yield "end", ending[1], None
+            ending = None
+        c = m.get("content")
+        blocks = [{"type": "text", "text": c}] if isinstance(c, str) else c if isinstance(c, list) else []
+        s = "".join(b.get("text", "") for b in blocks if isinstance(b, dict) and b.get("type") == "text").strip()
+        if r["type"] == "user":
+            if any(isinstance(b, dict) and b.get("type") == "tool_result" for b in blocks):
+                continue  # a tool's output coming back, not a person
+            if s.startswith("[Request interrupted by user"):
+                yield "aborted", ts, None
+            elif s and not s.startswith(CLAUDE_WRAPPERS):
+                yield "asked", ts, s
+        else:
+            end = m.get("stop_reason") == "end_turn"
+            if s:
+                yield ("reply" if end else "note"), ts, s
+            if end:
+                ending = (m.get("id"), ts)
+    if ending:
+        yield "end", ending[1], None
+
+
+def events(agent):
+    return (claude_events if agent.get("kind") == "claude" else codex_events)(agent["log"])
+
+
 def agents_turns(agents):
     orch = (read_json(ORCH / "record.json") or {}).get("terminal")
     sends = orchestrator_sends()
@@ -467,25 +580,17 @@ def agents_turns(agents):
             continue
         role, cur, msgs, last, first = agent["role"], [], [], "", True
         ROLE = role.upper()
-        for line in open(agent["log"], errors="ignore"):
-            try:
-                r = json.loads(line)
-            except ValueError:
-                continue
-            p = r.get("payload") or {}
-            if r.get("type") == "event_msg" and p.get("type") in ("task_complete", "turn_aborted"):
-                if p["type"] == "turn_aborted":
+        for kind, ts, s in events(agent):
+            if kind in ("end", "aborted"):
+                if kind == "aborted":
                     cur.append(f"({ROLE}'s turn was interrupted)")
                     msgs.append({"kind": "state", "from": role, "text": f"{role}'s turn was interrupted", "ts": last})
                 if cur:
-                    turns.append({"ts": r.get("timestamp", last), "role": role, "lines": cur, "msgs": msgs, "done": True})
+                    turns.append({"ts": ts or last, "role": role, "lines": cur, "msgs": msgs, "done": True})
                 cur, msgs = [], []
-            elif r.get("type") == "response_item" and p.get("type") == "message":
-                s = _text(p).strip()
-                last = r.get("timestamp", last)
-                if p.get("role") == "user":
-                    if not s or s.startswith(WRAPPERS):
-                        continue
+            else:
+                last = ts or last
+                if kind == "asked":
                     sender, first = (agent.get("first_from", "the person") if first else "the person"), False
                     m = HC_TAG.match(s)
                     if m:
@@ -499,8 +604,8 @@ def agents_turns(agents):
                     if role == "orchestrator" and s.startswith("drovr: task "):  # a step drovr handed it, not the person
                         sender, s = "drovr", s.split("\n\nThe person's guidance:")[0]
                     msgs.append({"kind": "to", "from": sender.removeprefix("the "), "to": role, "text": s, "ts": last})
-                elif p.get("role") == "assistant" and s:
-                    if p.get("phase") == "final_answer":
+                else:
+                    if kind == "reply":
                         cur.append(f"{ROLE} REPLY: " + _clip(s, 3000))
                         msgs.append({"kind": "reply", "from": role, "text": s, "ts": last})
                     else:
@@ -904,15 +1009,9 @@ def last_reply(agent):
     """An agent's last finished answer, whole, from its own log."""
     reply = None
     if agent.get("log") and os.path.exists(agent["log"]):
-        for line in open(agent["log"], errors="ignore"):
-            if '"final_answer"' not in line:
-                continue
-            try:
-                p = json.loads(line).get("payload") or {}
-            except ValueError:
-                continue
-            if p.get("type") == "message" and p.get("role") == "assistant" and p.get("phase") == "final_answer":
-                reply = _text(p).strip() or reply
+        for kind, _, s in events(agent):
+            if kind == "reply":
+                reply = s or reply
     return reply
 
 
@@ -939,6 +1038,9 @@ def cmd_send(a):
     message = "\n\n".join(x.strip() for x in parts if x and x.strip())
     if not message:
         sys.exit("drovr: nothing to send")
+    # Claude shows some questions (its own popups) without hc counting it as blocked; typing then answers them.
+    if to.get("kind") == "claude" and "Enter to confirm" in sh("hc", "read", to["terminal"], check=False).stdout[-800:]:
+        sys.exit(f"drovr: {a.role} on '{a.task}' is showing a question; it needs an answer in its terminal first")
     r = sh("hc", "send", to["terminal"], "--", message, check=False, timeout=120)
     if r.returncode != 0:
         sys.exit(f"drovr: hc send failed: {(r.stderr or r.stdout).strip()[-300:]}")
@@ -1460,6 +1562,7 @@ def main():
     s = sub.add_parser("new", help="create a task: worktree, author agent, record")
     s.add_argument("name"); s.add_argument("prompt", nargs="?")
     s.add_argument("--repo", default="."); s.add_argument("--branch"); s.add_argument("--model")
+    s.add_argument("--agent", choices=AGENTS, help="what the author runs (default: the agent setting)")
     s.add_argument("--guidance", "-g", help="anything special about this task, in plain words")
     s.add_argument("--allow", action="append", choices=["review", "merge"], help="what may happen on this task without you (repeatable)")
     s.set_defaults(fn=cmd_new)
@@ -1472,6 +1575,7 @@ def main():
 
     s = sub.add_parser("add", help="add an agent (for example a reviewer) to a task")
     s.add_argument("task"); s.add_argument("role"); s.add_argument("prompt", nargs="?"); s.add_argument("--model")
+    s.add_argument("--agent", choices=AGENTS, help="what it runs (default: the agent setting)")
     s.set_defaults(fn=cmd_add)
 
     s = sub.add_parser("allow", help="switch on what may happen on a task without you: review (the review loop), merge")

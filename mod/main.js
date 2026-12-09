@@ -475,6 +475,8 @@ export default class Tasks extends View {
           .when(Object.keys(this.settings).length > 1, (el) => el.child(div().pl(16).pt(4).text_size(11).text_color(c.dim).child(on || "this computer")))
           .child(line("new tasks:", tick("review", "auto review"), tick("merge", "may merge")))
           .child(line("merge by", word(`set-method-${on}`, v.method, (cx) => this.set(on, "method", methods[(methods.indexOf(v.method) + 1) % 3], cx))))
+          // What new agents run; a machine with an older drovr has no such setting, so no line.
+          .when(!!v.agent, (el) => el.child(line("agents:", word(`set-agent-${on}`, v.agent, (cx) => this.set(on, "agent", v.agent === "codex" ? "claude" : "codex", cx)))))
           .child(line("review rounds without me:",
             word(`set-less-${on}`, "−", (cx) => v.cycles > 1 && this.set(on, "cycles", v.cycles - 1, cx)),
             div().child(`${v.cycles}`),

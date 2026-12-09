@@ -9,6 +9,7 @@ You are an agent setting drovr up together with the person. Ask one thing at a t
    - `method`: squash, merge or rebase, when it does merge.
    - `cycles`: how many review rounds may run in a row before they are asked to look anyway.
    - `prefix`: what goes before a new task's branch name, for example `yourname/`. Look for a branch convention in their agent instructions (`~/.codex/AGENTS.md`, `~/.claude/CLAUDE.md`) and offer it.
+   - `agent`: whether new agents run Codex (the default) or Claude Code. Offer Claude only if `claude` is installed; the orchestrator itself stays on Codex.
    Both `review` and `merge` can also be switched per task later.
 3. Ask how they work beyond that: what must always come to them, which agent or model to use for what, anything they keep having to repeat. Write it in their words, short, to `~/.config/drovr/guidance.md`, starting from `prompts/guidance.md`. Show it to them before saving.
 4. Ask which model the orchestrator should run on (drovr runs Codex agents only for now), then start everything with `drovr orchestrator --model <model>`. That one command is also how they bring drovr back after a reboot; `drovr resume --all` then reopens their agents. Offer `./install service` only if they want it to come back by itself.
