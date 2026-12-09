@@ -578,9 +578,17 @@ export default class Tasks extends View {
       if (at && at !== this.focusAt) { this.focusAt = at; this.input.focus(); this.toEnd(3); }
       if (this.settle > 0) { this.settle--; this.atEnd = false; cx.notify(); }
     });
-    // Often while its tab is shown; now and then otherwise, so held messages still go out.
-    cx.timer.every(EVERY, (cx) => { if (focused()?.tab === this.view.tab || ++this.ticks % 5 === 0) this.loadView(cx); });
+    // Often while it is in sight; now and then otherwise, so held messages still go out.
+    // While its terminal fills the tab instead, the chat is out of sight: only the slow look, for held messages.
+    cx.timer.every(EVERY, (cx) => { if (this.inSight() || ++this.ticks % 5 === 0) this.loadView(cx); });
     this.loadView(cx);
+  }
+
+  // Its tab is the focused one and nothing else fills it.
+  inSight() {
+    if (focused()?.tab !== this.view.tab) return false;
+    const me = this.mine();
+    return !!me && (me.zoomed || !panes().some((p) => p.tab === this.view.tab && p.zoomed));
   }
 
   // Scroll to the newest message now and on the next few checks.
