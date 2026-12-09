@@ -630,6 +630,8 @@ export default class Tasks extends View {
     // Scroll to a marker after the last message: revealing a tall last message would stop at its top.
     if (!this.atEnd && items.length) { this.scroll.scroll_to_item(items.length); this.atEnd = true; }
     const time = (ts) => (ts ?? "").slice(11, 16);
+    const keys = {};
+    const keyOf = (m) => { const k = `${m.ts}|${m.kind}|${m.from ?? m.role ?? ""}`; keys[k] = (keys[k] ?? 0) + 1; return `${k}|${keys[k]}`; };
     const bubble = (m, i) => {
       if (m.kind === "state") return div().pt(10).text_size(sz(11)).text_color(c.dim).flex().justify_center().child(m.text);
       if (m.kind === "note") return div().pt(6).pl(10).text_size(sz(11.5)).text_color(c.dim)
@@ -657,7 +659,9 @@ export default class Tasks extends View {
         .child(small("mode-terminal", "Terminal", () => this.showTerminal(), !chatting)))
       .child(div().id("view-body").flex_1().min_h(0).px(14).pb(8).overflow_y_scrollbar().text_size(sz(12.5))
         .track_scroll(this.scroll)
-        .children(items.map(bubble))
+        // Each message keyed by what it is, not where it sits: the chat is the last 30 turns, so a new turn shifts
+        // every position, and position keys made every message lay out again, jumping the scroll up.
+        .children(items.map((m) => bubble(m, keyOf(m))))
         .child(div().id("view-end").h(1))
         )
       // The agent's own screen while it is stuck on a question or an approval, with keys to answer it.
