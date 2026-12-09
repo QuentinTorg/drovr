@@ -148,6 +148,16 @@ def pull_request(url):
 # (an agent's screenshot in /tmp, say). Never a path nobody mentioned.
 IMAGES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".svg": "image/svg+xml"}
 TEXT_LIMIT, IMAGE_LIMIT = 400_000, 15_000_000
+# Images you attach from the page land here, where every agent can read them by path.
+UPLOADS = STATE / "uploads"
+# What an upload must start with to be the image it says it is.
+MAGIC = {"image/png": (b"\x89PNG", ".png"), "image/jpeg": (b"\xff\xd8\xff", ".jpg"), "image/gif": (b"GIF8", ".gif"), "image/webp": (b"RIFF", ".webp")}
+
+
+def upload_file(path):
+    """The real path if it is one of your uploads, else None."""
+    real = Path(path).expanduser().resolve()
+    return real if real.is_file() and real.is_relative_to(UPLOADS.resolve()) else None
 
 
 def task_file(t, path):
@@ -254,10 +264,12 @@ class Handler(BaseHTTPRequestHandler):
                 except (RuntimeError, ValueError) as e:  # GitHub out of reach: what drovr last saw still helps
                     return self.reply(200, {"pr": None, "known": known, "error": str(e)})
             if url.path in ("/api/file", "/api/raw"):
-                t = task(q.get("task", ""))
-                if not t:
-                    return self.reply(404, {"error": "no such task"})
-                real = task_file(t, q.get("path", ""))
+                real = upload_file(q.get("path", ""))  # your own uploads show in any chat, the orchestrator's too
+                if not real:
+                    t = task(q.get("task", ""))
+                    if not t:
+                        return self.reply(404, {"error": "no such task"})
+                    real = task_file(t, q.get("path", ""))
                 kind = IMAGES.get(real.suffix.lower())
                 if url.path == "/api/raw":  # the image itself, for <img>
                     if not kind or real.stat().st_size > IMAGE_LIMIT:
@@ -284,8 +296,22 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get("X-Drovr") != "1":
             return self.reply(403, {"error": "missing X-Drovr header"})
         try:
-            body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 200_000)) or b"{}")
             path = urlparse(self.path).path
+            if path == "/api/upload":  # an image's bytes; the reply is where it was saved, for the message to name
+                kind = self.headers.get("Content-Type", "").split(";")[0].strip()
+                size = int(self.headers.get("Content-Length") or 0)
+                if kind not in MAGIC or not 0 < size <= IMAGE_LIMIT:
+                    return self.reply(400, {"error": "PNG, JPEG, GIF or WebP, up to 15 MB"})
+                data = self.rfile.read(size)
+                magic, ext = MAGIC[kind]
+                if len(data) != size or not data.startswith(magic):
+                    return self.reply(400, {"error": "that is not the image it says it is"})
+                UPLOADS.mkdir(parents=True, exist_ok=True)
+                UPLOADS.chmod(0o700)  # the server's umask keeps files private, but would leave the folder unenterable
+                dest = UPLOADS / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.urandom(3).hex()}{ext}"
+                dest.write_bytes(data)
+                return self.reply(200, {"path": str(dest)})
+            body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 200_000)) or b"{}")
             if path == "/api/send":
                 to = self.target(body.get("task"), body.get("to"))
                 text = str(body.get("text") or "").strip()
