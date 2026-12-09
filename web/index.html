@@ -99,6 +99,15 @@
   .err { color:var(--bad); font-size:13px; padding:6px 14px; }
   .empty { color:var(--dim); padding:20px 14px; }
   .add { padding:14px; display:flex; flex-direction:column; gap:10px; max-width:640px; }
+  .prview { padding:4px 12px 24px; }
+  .sec { margin:12px 2px; } .sec h2 { font-size:13px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); margin:0 0 6px; }
+  .prtitle { font-size:18px; font-weight:600; margin-bottom:4px; } .dim { color:var(--dim); font-size:13px; }
+  .line { font-size:14px; padding:2px 0; overflow-wrap:anywhere; }
+  .dpath { font-family:ui-monospace, monospace; font-size:12.5px; } .da { color:var(--done); } .dd { color:var(--bad); } .dh { color:var(--accent); }
+  .dfile { margin:6px 0; border:1px solid var(--line); border-radius:8px; overflow:hidden; }
+  .dfile summary { padding:6px 10px; background:var(--panel); cursor:pointer; overflow-wrap:anywhere; }
+  pre.diff { margin:0; padding:6px 0; overflow-x:auto; font-size:12px; line-height:1.4; }
+  pre.diff span { display:block; padding:0 10px; white-space:pre; } pre.diff span.da { background:#16301f; color:var(--fg); } pre.diff span.dd { background:#3a1d24; color:var(--fg); }
   label.chk { display:flex; gap:6px; align-items:center; }
 </style>
 </head>
@@ -132,8 +141,12 @@ async function api(path, body) {
 // One pass over the text, so nothing a replacement wrote (an href) is matched again: a second pass could open a new
 // <a> inside an earlier href and let a crafted link break out of the attribute.
 const INLINE = /`([^`\n]+)`|\*\*([^*\n]+)\*\*|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(^|[\s(])(https?:\/\/[^\s<)]*[^\s<).,;:!?'"])|(^|[\s(])#(\d+)\b/g;
-function md(text, prs = []) {
+// The task's own pull requests open in this page (the computer fetches them), not on GitHub.
+const prHref = (task, n) => `#pr/${encodeURIComponent(task)}/${n}`;
+function md(text, prs = [], task = null) {
   const url = Object.fromEntries(prs.map((p) => [String(p.number), p.url]));
+  const byUrl = Object.fromEntries(prs.map((p) => [p.url, p.number]));
+  const link = (href, label) => (task && byUrl[href] ? `<a href="${prHref(task, byUrl[href])}">${label}</a>` : `<a href="${href}" target="_blank" rel="noopener">${label}</a>`);
   const parts = String(text ?? "").split(/```[^\n]*\n?([\s\S]*?)```/);
   return parts.map((part, i) => {
     if (i % 2) return `<pre><code>${esc(part)}</code></pre>`;
@@ -143,9 +156,9 @@ function md(text, prs = []) {
       .replace(INLINE, (m, code, bold, label, href, pre, bare, pre2, n) =>
         code ? `<code>${code}</code>`
         : bold ? `<b>${bold}</b>`
-        : label ? `<a href="${href}" target="_blank" rel="noopener">${label}</a>`
-        : bare ? `${pre}<a href="${bare}" target="_blank" rel="noopener">${bare}</a>`
-        : url[n] ? `${pre2}<a href="${esc(url[n])}" target="_blank" rel="noopener">#${n}</a>` : m)
+        : label ? link(href, label)
+        : bare ? pre + link(bare, bare)
+        : url[n] ? pre2 + (task ? `<a href="${prHref(task, n)}">#${n}</a>` : `<a href="${esc(url[n])}" target="_blank" rel="noopener">#${n}</a>`) : m)
       .replace(/\n/g, "<br>")}</p>`).join("");
   }).join("");
 }
@@ -154,6 +167,7 @@ function route() {
   const h = location.hash.slice(1).split("/").map(decodeURIComponent);
   if (h[0] === "orchestrator") return { task: "orchestrator", role: "orchestrator" };
   if (h[0] === "t" && h[1]) return { task: h[1], role: h[2] || null };
+  if (h[0] === "pr" && h[1] && h[2]) return { task: h[1], pr: h[2] };
   return null;
 }
 // History: the list, then one entry per thing opened from it. Switching chat tabs replaces the entry, so the
@@ -171,10 +185,10 @@ function backTo(hash) { if ((history.state?.from ?? null) === hash) history.back
 
 // ---------- the list ----------
 
-function prLink(p) {
+function prLink(p, task) {
   const cls = !OPEN(p) ? "gone" : !p.wait || p.wait === "draft" ? "ready" : p.conflicts || p.checks === "fail" || p.review === "changes" ? "bad" : "wait";
   const tip = [p.state, OPEN(p) && p.review === "passed" && "review passed", p.wait !== p.state && p.wait].filter(Boolean).join(", ");
-  return `<a class="${cls}" href="${esc(p.url)}" target="_blank" rel="noopener" title="${esc(tip)}">#${p.number}${OPEN(p) && p.review === "passed" ? "✓" : ""}</a>`;
+  return `<a class="${cls}" href="${prHref(task, p.number)}" title="${esc(tip)}">#${p.number}${OPEN(p) && p.review === "passed" ? "✓" : ""}</a>`;
 }
 
 function taskRow(t, showRepo) {
@@ -191,7 +205,7 @@ function taskRow(t, showRepo) {
   let more = "";
   if (open) {
     more = `<div class="more">
-      ${s.summary ? `<div class="summary">${md(s.summary, t.prs)}</div>` : ""}
+      ${s.summary ? `<div class="summary">${md(s.summary, t.prs, t.id)}</div>` : ""}
       ${(() => {
         // Three tiers. The one thing to do now, big; what the task may do on its own, as switches; the rare and
         // final, as small words at the end.
@@ -213,7 +227,7 @@ function taskRow(t, showRepo) {
         ${showRepo ? `<span class="repo">${esc(t.repo_name)}</span>` : ""}</div>
       <div class="ask">${esc(ask)}</div>
     </button>
-    ${prs.length ? `<div class="prs" style="padding:0 14px 6px 34px">${prs.map(prLink).join("")}</div>` : ""}
+    ${prs.length ? `<div class="prs" style="padding:0 14px 6px 34px">${prs.map((p) => prLink(p, t.id)).join("")}</div>` : ""}
     ${more}</div>`;
 }
 
@@ -263,6 +277,7 @@ const chatKey = (r) => (r.task === "orchestrator" || (shownRole(r) === "orchestr
 function renderChat() {
   const r = route();
   if (!r) { $("#chat").innerHTML = ""; S.chatHtml = null; return; }
+  if (r.pr) return renderPR(r);
   const t = S.tasks.find((x) => x.id === r.task);
   const agents = chatAgents(r);
   const role = shownRole(r);
@@ -285,7 +300,7 @@ function renderChat() {
     const about = m.kind === "to" && m.to === "orchestrator" ? m.text.match(/^About task (\S+) \([^)]*\): ([\s\S]*)$/) : null;
     if (about) m = { ...m, text: about[2], about: about[1] };
     return `<div class="who ${you ? "mine" : ""}"><b>${esc(head)}</b> ${time(m.ts)}</div>
-      <div class="bub ${m.kind === "reply" ? "reply" : ""} ${you ? "mine" : ""}">${m.about ? `<div class="about" style="padding:0 0 2px">▸ ${esc(m.about)}</div>` : ""}${md(m.text, t?.prs)}</div>`;
+      <div class="bub ${m.kind === "reply" ? "reply" : ""} ${you ? "mine" : ""}">${m.about ? `<div class="about" style="padding:0 0 2px">▸ ${esc(m.about)}</div>` : ""}${md(m.text, t?.prs, t?.id)}</div>`;
   }).join("");
   const held = agent ? S.held[agent.terminal] : 0;
   const scroller = $("#chat .scroll");
@@ -335,6 +350,75 @@ function renderChat() {
   S.jump = false;
 }
 
+// ---------- a pull request, drawn here from what the computer fetched ----------
+// Order: title and state, description, checks, approval, files with line totals, the diff.
+
+async function loadPR(r) {
+  const key = `${r.task}/${r.pr}`;
+  if (S.prKey === key && S.prData && Date.now() - S.prAt < 60000) return;
+  try {
+    const j = await api(`/api/pr?task=${encodeURIComponent(r.task)}&n=${encodeURIComponent(r.pr)}`);
+    if (`${route()?.task}/${route()?.pr}` !== key) return;
+    S.prData = j; S.prKey = key; S.prAt = Date.now();
+  } catch (e) { S.prData = { error: e.message }; S.prKey = key; S.prAt = Date.now(); }
+}
+
+const CHECK = { SUCCESS: ["✓", "var(--done)"], NEUTRAL: ["–", "var(--dim)"], SKIPPED: ["–", "var(--dim)"], FAILURE: ["✗", "var(--bad)"],
+  CANCELLED: ["✗", "var(--bad)"], TIMED_OUT: ["✗", "var(--bad)"], ACTION_REQUIRED: ["!", "var(--bad)"], ERROR: ["✗", "var(--bad)"],
+  PENDING: ["…", "var(--muted)"], EXPECTED: ["…", "var(--muted)"] };
+
+function diffHtml(diff) {
+  // One fold per file; big ones start shut so the page stays quick to scroll.
+  return diff.split(/^(?=diff --git )/m).filter((f) => f.startsWith("diff --git ")).map((f) => {
+    const path = f.match(/^diff --git a\/(.+?) b\/(.+)$/m)?.[2] ?? "file";
+    const lines = f.split("\n");
+    const body = lines.slice(lines.findIndex((l) => l.startsWith("@@")) >= 0 ? lines.findIndex((l) => l.startsWith("@@")) : lines.length);
+    const add = body.filter((l) => l.startsWith("+")).length, del = body.filter((l) => l.startsWith("-")).length;
+    const rows = body.map((l) => `<span class="${l.startsWith("+") ? "da" : l.startsWith("-") ? "dd" : l.startsWith("@@") ? "dh" : ""}">${esc(l) || " "}</span>`).join("\n");
+    return `<details class="dfile" ${body.length < 400 ? "open" : ""}><summary><span class="dpath">${esc(path)}</span> <span class="da">+${add}</span> <span class="dd">−${del}</span></summary>
+      <pre class="diff">${rows || "(no text changes)"}</pre></details>`;
+  }).join("");
+}
+
+function renderPR(r) {
+  const t = S.tasks.find((x) => x.id === r.task);
+  const d = S.prKey === `${r.task}/${r.pr}` ? S.prData : null;
+  const pr = d?.pr, known = d?.known ?? (t?.prs ?? []).find((p) => String(p.number) === r.pr);
+  const head = `<header><button class="pill back" data-act="tochat" data-task="${esc(r.task)}">‹ Chat</button><h1>#${esc(r.pr)} ${esc(pr?.title ?? "")}</h1></header>`;
+  if (!d) { $("#chat").innerHTML = head + `<div class="empty">Fetching it…</div>`; return; }
+  let html;
+  if (!pr) {
+    html = `<div class="err">${esc(d.error ?? "could not fetch it")} — what drovr last saw:</div>
+      <div class="sec">${known ? `${esc(known.state)} · checks ${esc(known.checks ?? "?")} · review ${esc(known.review ?? "?")}${known.conflicts ? " · conflicts" : ""}${known.wait ? ` · waits for ${esc(known.wait)}` : ""}` : "nothing"}</div>`;
+  } else {
+    const state = pr.state === "MERGED" ? ["merged", "var(--accent)"] : pr.state === "CLOSED" ? ["closed", "var(--bad)"] : pr.isDraft ? ["draft", "var(--muted)"] : ["open", "var(--done)"];
+    const checks = (pr.statusCheckRollup ?? []).map((c) => {
+      const result = c.__typename === "StatusContext" ? (c.state === "SUCCESS" ? "SUCCESS" : c.state === "FAILURE" || c.state === "ERROR" ? "FAILURE" : "PENDING")
+        : c.status !== "COMPLETED" ? "PENDING" : c.conclusion;
+      const [mark, color] = CHECK[result] ?? ["?", "var(--dim)"];
+      return `<div class="line"><span style="color:${color};width:16px;display:inline-block">${mark}</span>${esc(c.name ?? c.context ?? "check")}${c.workflowName ? ` <span class="dim">${esc(c.workflowName)}</span>` : ""}</div>`;
+    });
+    const decision = { APPROVED: ["approved", "var(--done)"], CHANGES_REQUESTED: ["changes requested", "var(--bad)"], REVIEW_REQUIRED: ["review required", "var(--muted)"] }[pr.reviewDecision] ?? ["no review decision", "var(--dim)"];
+    const reviews = (pr.latestReviews ?? []).map((v) => `<div class="line">${esc(v.author?.login ?? "someone")}: <span style="color:${v.state === "APPROVED" ? "var(--done)" : v.state === "CHANGES_REQUESTED" ? "var(--bad)" : "var(--muted)"}">${esc(v.state.toLowerCase().replace(/_/g, " "))}</span></div>`);
+    const files = (pr.files ?? []).map((f) => `<div class="line"><span class="dpath">${esc(f.path)}</span> <span class="da">+${f.additions}</span> <span class="dd">−${f.deletions}</span></div>`);
+    html = `<div class="sec"><div class="prtitle">${esc(pr.title)}</div>
+        <div class="dim"><span style="color:${state[1]}">${state[0]}</span> · ${esc(pr.headRefName)} → ${esc(pr.baseRefName)} · ${esc(pr.author?.login ?? "")}${pr.mergeable === "CONFLICTING" ? ` · <span style="color:var(--bad)">conflicts</span>` : ""}</div></div>
+      <div class="sec bub reply" style="max-width:none">${md(pr.body || "_No description._", t?.prs, r.task)}</div>
+      <div class="sec"><h2>Checks</h2>${checks.join("") || `<div class="dim">none</div>`}</div>
+      <div class="sec"><h2>Approval</h2><div class="line" style="color:${decision[1]}">${decision[0]}</div>${reviews.join("")}</div>
+      <div class="sec"><h2>Files <span class="da">+${pr.additions}</span> <span class="dd">−${pr.deletions}</span></h2>${files.join("")}</div>
+      <div class="sec"><h2>Diff</h2>${diffHtml(pr.diff ?? "")}${pr.diff_cut ? `<div class="dim">The rest of the diff is too long to show here.</div>` : ""}</div>`;
+  }
+  // Drawn again only when it was fetched again, so folds you opened or shut stay as they are.
+  const drawn = `${r.task}/${r.pr}@${S.prAt}`;
+  if (S.prDrawn === drawn && $("#chat .prview")) return;
+  S.prDrawn = drawn;
+  const sc = $("#chat .scroll"), top = sc && S.prShown === r.pr ? sc.scrollTop : 0;
+  $("#chat").innerHTML = head + `<div class="scroll prview">${html}</div>`;
+  $("#chat .scroll").scrollTop = top; // a redraw keeps your place
+  S.prShown = r.pr;
+}
+
 // iOS keeps the page full height under the keyboard and scrolls it, pushing the header off the top.
 // Fit the app to the part of the screen the keyboard leaves, and keep it pinned there.
 if (window.visualViewport) {
@@ -362,6 +446,7 @@ async function loadTasks() {
 async function loadChat() {
   const r = route();
   if (!r) return;
+  if (r.pr) return loadPR(r);
   const key = chatKey(r); // the orchestrator's tab reads its own chat
   try {
     const turns = await api(`/api/chat?task=${encodeURIComponent(key)}`);
@@ -409,6 +494,7 @@ document.addEventListener("click", async (ev) => {
     case "orch": go("orchestrator"); break;
     case "back": backTo(""); break;
     case "notes": S.notes = !S.notes; renderChat(); break;
+    case "tochat": go(d.task); break;
     case "sort": S.sort = localStorage.sort = d.sort; render(); break;
     case "tab": go(r.task, d.role); break;
     case "close?": S.confirm = { task: d.task, force: false, text: "Close? Ends its agents and removes its worktree." }; render(); break;
