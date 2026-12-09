@@ -412,7 +412,7 @@ export default class Tasks extends View {
     this.screen = ""; // the end of the picked agent's terminal: its model, and any question it is stuck on
     this.notes = false; // the agents' working notes, hidden unless asked for
     this.scroll = ScrollHandle.new();
-    this.input = InputState.new({ placeholder: "Message — Enter sends it all at once" });
+    this.input = InputState.new({ placeholder: "Message" });
     this.input.on("submit", (_e, cx) => this.send(cx));
     if (checking()) return;
     this.ticks = 0;
@@ -606,10 +606,13 @@ export default class Tasks extends View {
         .child(div().flex_1().min_w(0).truncate().child(`held until ${[...new Set(this.held.map((h) => role(h.to)))].join(", ")} finishes: ${this.held.map((h) => h.text).join(" / ")}`))
         .child(small("held-now", "send now", (cx) => { cx.spawn(async (cx) => { for (const to of [...new Set(this.held.map((h) => h.to))]) await this.release(to, cx); }); }))
         .child(small("held-drop", "drop", () => { this.held = []; }))))
-      // The box: who it goes to, then the message; Enter sends all of it.
+      // The box: who it goes to, then the message.
       .child(v_flex().px(10).pt(6).pb(10).gap(6).border_t_1().border_color(c.input).bg(c.chrome)
         .child(h_flex().gap(4).items_center().text_size(11).text_color(c.dim).child(div().child("to"))
           .children(this.agents.map(pick)).when(!this.agents.length, (el) => el.child(div().child("no running agent")))
+          // Say what the orchestrator will take it as: about this task (drovr names it), or about anything.
+          .when(this.to === "drovr-orchestrator", (el) => el.child(div().text_color(c.muted)
+            .child(this.view.kind === "task" ? `about ${this.view.name}` : "about anything; start new work here")))
           .child(div().flex_1())
           .child(div().text_color(c.dim).child([state, model].filter(Boolean).join(" · "))))
         .child(Input.new(this.input).h(34).px(10).rounded(8).border_1().border_color(c.input).bg(c.background).text_size(12.5).text_color(c.foreground))
