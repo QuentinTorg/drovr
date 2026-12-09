@@ -5,8 +5,8 @@
 // The data is `drovr ls --json`, asked of this computer and every connected machine.
 
 import { View, div } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input, TextView, ScrollHandle } from "gpui-base";
-import { exec, spaces, machines, focused, run, theme, window, checking, props, panes, terminals, shared, setShared } from "herdr";
+import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, ScrollHandle } from "gpui-base";
+import { exec, spaces, machines, focused, run, theme, window, checking, props, panes, terminals, shared, setShared, settings } from "herdr";
 
 const EVERY = 4000; // ms between looks; reading the records costs no model call
 // The first sentence: what a glance shows. The whole ask is on hover and in `drovr show`.
@@ -48,6 +48,7 @@ function openChat(space, tab, view) {
     if (!me.zoomed) run("pane.zoom", { pane: me.pane });
     run("pane.focus", { pane: me.pane });
   } catch {}
+  setShared(`drovr-focus:${tab}`, Date.now()); // the chat puts the cursor in its box, so you can type at once
   return true;
 }
 
@@ -439,13 +440,26 @@ export default class Tasks extends View {
     this.screen = ""; // the end of the picked agent's terminal: its model, and any question it is stuck on
     this.notes = false; // the agents' working notes, hidden unless asked for
     this.scroll = ScrollHandle.new();
-    this.input = InputState.new({ placeholder: "Message" });
-    this.input.on("submit", (_e, cx) => this.send(cx));
+    // A box that grows with what you write and wraps it. Enter sends; Shift+Enter is a new line.
+    this.input = TextareaState.new({ placeholder: "Message", rows: 1 });
+    this.input.set_auto_grow(1, 8);
+    this.input.set_soft_wrap(true);
+    this.input.on("submit", (e, cx) => { if (!e?.shift) this.send(cx); });
     if (checking()) return;
     this.ticks = 0;
+    // Opened from the task list: take the keyboard. Checked often, and cheaply: it reads one shared value.
+    cx.timer.every(250, () => {
+      const at = shared(`drovr-focus:${this.view.tab}`);
+      if (at && at !== this.focusAt) { this.focusAt = at; this.input.focus(); }
+    });
     // Often while its tab is shown; now and then otherwise, so held messages still go out.
     cx.timer.every(EVERY, (cx) => { if (focused()?.tab === this.view.tab || ++this.ticks % 5 === 0) this.loadView(cx); });
     this.loadView(cx);
+  }
+
+  atBottom() {
+    const p = this.scroll;
+    return p.offset().y + p.viewport_size().height >= p.content_size().height - 40;
   }
 
   // This view's own pane, found by its tab: there is one chat pane per tab.
@@ -495,7 +509,11 @@ export default class Tasks extends View {
         if (screen?.code === 0) this.screen = screen.stdout;
         if (chat.code === 0) {
           const turns = JSON.parse(chat.stdout);
-          if (JSON.stringify(turns) !== JSON.stringify(this.turns)) { this.turns = turns; this.atEnd = false; }
+          if (JSON.stringify(turns) !== JSON.stringify(this.turns)) {
+            // Follow new messages only if you were at the end (or this is the first look); reading back stays put.
+            if (!this.turns.length || this.atBottom()) this.atEnd = false;
+            this.turns = turns;
+          }
         }
         this.said = chat.code === 0 ? null : chat.stderr.trim();
         const t = ls?.code === 0 ? JSON.parse(ls.stdout).find((x) => x.id === id) : null;
@@ -547,7 +565,7 @@ export default class Tasks extends View {
     }
     this.sending = true;
     cx.spawn(async (cx) => {
-      if (await this.deliver(message, cx)) this.input.set_value(""); // else it stays in the box to try again
+      if (await this.deliver(message, cx)) { this.input.set_value(""); this.atEnd = false; } // else it stays in the box to try again
       this.sending = false;
       this.loadView(cx);
     });
@@ -582,6 +600,8 @@ export default class Tasks extends View {
 
   renderView(cx) {
     const c = theme();
+    // Mods size their own text; the chat follows Herdr's text size (14 by default) so it reads like the terminals.
+    const k = (Number(settings()?.font_size) || 14) / 14, sz = (n) => Math.round(n * k * 10) / 10;
     const me = this.mine();
     const chatting = !me || me.zoomed;
     const role = (to) => this.agents.find((a) => a.terminal === to)?.role ?? "it";
@@ -596,16 +616,17 @@ export default class Tasks extends View {
       for (const m of t.msgs) if (this.notes || m.kind !== "note") items.push(m);
       if (!t.done) items.push({ kind: "state", text: `${t.role} is working…` });
     }
-    if (!this.atEnd && items.length) { this.scroll.scroll_to_item(items.length - 1); this.atEnd = true; }
+    // Scroll to a marker after the last message: revealing a tall last message would stop at its top.
+    if (!this.atEnd && items.length) { this.scroll.scroll_to_item(items.length); this.atEnd = true; }
     const time = (ts) => (ts ?? "").slice(11, 16);
     const bubble = (m, i) => {
-      if (m.kind === "state") return div().pt(10).text_size(11).text_color(c.dim).flex().justify_center().child(m.text);
-      if (m.kind === "note") return div().pt(6).pl(10).text_size(11.5).text_color(c.dim)
+      if (m.kind === "state") return div().pt(10).text_size(sz(11)).text_color(c.dim).flex().justify_center().child(m.text);
+      if (m.kind === "note") return div().pt(6).pl(10).text_size(sz(11.5)).text_color(c.dim)
         .child(TextView.markdown(`msg-${i}`, `${m.from}, working: ${m.text}`).selectable(true));
       const you = m.kind === "to" && m.from === "person";
       const head = m.kind === "to" ? `${you ? "you" : m.from} → ${m.to}` : m.from;
       return v_flex().pt(10).gap(2).when(you, (el) => el.items_end())
-        .child(h_flex().gap(6).text_size(11).px(4)
+        .child(h_flex().gap(6).text_size(sz(11)).px(4)
           .child(div().font_semibold().text_color(you ? c.accent : m.kind === "reply" ? c.foreground : c.muted).child(head))
           .child(div().text_color(c.dim).child(time(m.ts))))
         .child(div().max_w("85%").px(10).py(6).rounded(10)
@@ -613,39 +634,40 @@ export default class Tasks extends View {
           .when(m.kind === "reply", (el) => el.border_1().border_color(c.input))
           .child(TextView.markdown(`msg-${i}`, mdLinked(m.text, this.task?.prs)).selectable(true).on_link_click((url, cx) => openUrl(url, cx))));
     };
-    const small = (id, text, fn, on = false) => div().id(id).flex_none().px(6).py(1).rounded(4).cursor_pointer().text_size(11)
+    const small = (id, text, fn, on = false) => div().id(id).flex_none().px(6).py(1).rounded(4).cursor_pointer().text_size(sz(11))
       .text_color(on ? c.foreground : c.accent).when(on, (el) => el.bg(c.selected)).hover((el) => el.bg(c.hover))
       .on_click((_e, cx) => { fn(cx); cx.notify(); }).child(text);
     const pick = (a) => small(`to-${a.terminal}`, a.role, (cx) => { this.to = a.terminal; this.screen = ""; this.loadView(cx); }, a.terminal === this.to);
-    return v_flex().id("drovr-view").size_full().bg(c.background).text_color(c.foreground).text_size(13)
+    return v_flex().id("drovr-view").size_full().bg(c.background).text_color(c.foreground).text_size(sz(13))
       // The name, and the one switch: the chat, or the agent's terminal.
       .child(h_flex().px(12).pt(8).pb(6).gap(6).items_center().border_b_1().border_color(c.input).bg(c.chrome)
         .child(div().flex_1().min_w(0).truncate().font_semibold().child(this.view.kind === "orchestrator" ? "Orchestrator" : this.view.name))
         .child(small("mode-chat", "Chat", () => this.showChat(), chatting))
         .child(small("mode-terminal", "Terminal", () => this.showTerminal(), !chatting)))
-      .child(div().id("view-body").flex_1().min_h(0).px(14).pb(8).overflow_y_scrollbar().text_size(12.5)
+      .child(div().id("view-body").flex_1().min_h(0).px(14).pb(8).overflow_y_scrollbar().text_size(sz(12.5))
         .track_scroll(this.scroll)
         .children(items.map(bubble))
+        .child(div().id("view-end").h(1))
         )
       // The agent's own screen while it is stuck on a question or an approval, with keys to answer it.
       .when(asking, (el) => el.child(v_flex().mx(10).mt(6).p(8).rounded(6).bg(c.chrome).border_1().border_color(c.accent)
-        .child(div().font_family("monospace").text_size(11).text_color(c.muted).children(lines.slice(-14).map((l) => div().child(l))))
+        .child(div().font_family("monospace").text_size(sz(11)).text_color(c.muted).children(lines.slice(-14).map((l) => div().child(l))))
         .child(h_flex().pt(6).gap(4).flex_wrap()
           .children(["1", "2", "3", "y", "n", "enter", "esc", "up", "down"].map((k) => small(`key-${k}`, k, (cx) => this.keys(k, cx)))))))
-      .when(!!this.said, (el) => el.child(div().px(12).py(4).text_size(12).text_color(c.blocked).child(this.said)))
-      .when(this.held.length > 0, (el) => el.child(h_flex().px(12).py(2).gap(6).text_size(11).text_color(c.dim)
+      .when(!!this.said, (el) => el.child(div().px(12).py(4).text_size(sz(12)).text_color(c.blocked).child(this.said)))
+      .when(this.held.length > 0, (el) => el.child(h_flex().px(12).py(2).gap(6).text_size(sz(11)).text_color(c.dim)
         .child(div().flex_1().min_w(0).truncate().child(`held until ${[...new Set(this.held.map((h) => role(h.to)))].join(", ")} finishes: ${this.held.map((h) => h.text).join(" / ")}`))
         .child(small("held-now", "send now", (cx) => { cx.spawn(async (cx) => { for (const to of [...new Set(this.held.map((h) => h.to))]) await this.release(to, cx); }); }))
         .child(small("held-drop", "drop", () => { this.held = []; }))))
       // The box: who it goes to, then the message.
       .child(v_flex().px(10).pt(6).pb(10).gap(6).border_t_1().border_color(c.input).bg(c.chrome)
-        .child(h_flex().gap(4).items_center().text_size(11).text_color(c.dim)
+        .child(h_flex().gap(4).items_center().text_size(sz(11)).text_color(c.dim)
           .children(this.agents.map(pick))
           // From a task, the orchestrator gets the message about that task: shown as "▸ task" beside it.
           .when(this.to === "drovr-orchestrator" && this.view.kind === "task", (el) => el.child(div().text_color(c.muted).child(`▸ ${this.view.name}`)))
           .child(div().flex_1())
           .child(div().text_color(c.dim).child([state, model].filter(Boolean).join(" · "))))
-        .child(Input.new(this.input).h(34).px(10).rounded(8).border_1().border_color(c.input).bg(c.background).text_size(12.5).text_color(c.foreground))
+        .child(Textarea.new(this.input).px(10).py(6).rounded(8).border_1().border_color(c.input).bg(c.background).text_size(sz(12.5)).text_color(c.foreground))
         .child(h_flex().gap(4).items_center()
           // Mid-turn, Enter waits for the turn to end; "now" interrupts it on purpose.
           .when(state === "working", (el) => el
