@@ -639,7 +639,17 @@ export default class Tasks extends View {
         }
       }
       const at = shared(`drovr-focus:${this.view.tab}`);
-      if (at && at !== this.focusAt) { this.focusAt = at; this.input.focus(); this.toEnd(3); }
+      if (at && at !== this.focusAt) { this.focusAt = at; this.focusUntil = Date.now() + 2000; this.toEnd(3); }
+      // Opening a task takes the keyboard into the box, and holds it for a moment: Herdr finishes switching tabs on its
+      // own time and may then give the keyboard to the pane that last had it there (often the hidden terminal).
+      if (Date.now() < (this.focusUntil ?? 0)) {
+        const me = this.mine();
+        if (me && focused()?.tab === me.tab) {
+          if (!me.focused) try { run("pane.focus", { pane: me.pane }); } catch {}
+          if (!this.typing || !me.focused) this.input.focus();
+          else this.focusUntil = 0; // the box has it
+        }
+      }
       if (this.settle > 0) { this.settle--; this.atEnd = false; cx.notify(); }
     });
     // Often while it is in sight; now and then otherwise, so held messages still go out.
