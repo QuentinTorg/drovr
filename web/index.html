@@ -91,7 +91,7 @@
 // One page, two screens: the task list, and one task's chats (a tab per agent, the orchestrator, and + for another).
 // Where you are lives in the address (#t/<task>/<role>, #orchestrator) so back and reload keep it.
 const S = { tasks: [], orch: {}, held: {}, open: null, sort: localStorage.sort || "status", confirm: null, err: null,
-            chat: [], chatKey: null, screen: "", hold: true, notes: false, busy: false };
+            chat: [], chatKey: null, screen: "", notes: false, busy: false };
 const $ = (sel) => document.querySelector(sel);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const brief = (t) => (t ?? "").match(/^(.+?[.?!])(\s|$)/s)?.[1] ?? (t ?? "");
@@ -260,12 +260,14 @@ function renderChat() {
     ${S.err ? `<div class="err">${esc(S.err)}</div>` : ""}
     <div class="compose">
       <div class="to">to <b style="color:var(--fg)">${esc(role ?? "nobody")}</b>
-        <label class="chk"><input type="checkbox" id="hold" ${S.hold ? "checked" : ""} style="flex:none"> hold until it finishes</label>
         <label class="chk"><input type="checkbox" id="notes" ${S.notes ? "checked" : ""} style="flex:none"> working notes</label>
         ${held ? `<span>${held} held <button class="pill" data-act="held-send">send now</button><button class="pill" data-act="held-drop">drop</button></span>` : ""}
       </div>
       <form id="sendform"><textarea id="box" rows="1" placeholder="Message — the whole of it is sent at once" ${agent ? "" : "disabled"}></textarea>
-        <button class="send" type="submit" ${agent ? "" : "disabled"}>Send</button></form>
+        ${agent?.state === "working"
+          // Mid-turn the message waits for the turn to end; interrupting is the deliberate, smaller choice.
+          ? `<button class="send" type="submit" value="wait">Send when done</button><button class="btn" type="submit" value="now" title="interrupt its turn with this now" style="padding:9px 12px">Now</button>`
+          : `<button class="send" type="submit" ${agent ? "" : "disabled"}>Send</button>`}</form>
     </div>`}`;
   const box = $("#box");
   if (box) { box.value = draft; grow(box); }
@@ -355,7 +357,6 @@ document.addEventListener("click", async (ev) => {
 });
 
 document.addEventListener("change", (ev) => {
-  if (ev.target.id === "hold") S.hold = ev.target.checked;
   if (ev.target.id === "notes") { S.notes = ev.target.checked; renderChat(); }
 });
 document.addEventListener("input", (ev) => { if (ev.target.id === "box") grow(ev.target); });
@@ -374,7 +375,7 @@ document.addEventListener("submit", async (ev) => {
     const agent = chatAgents(r).find((a) => a.role === (r.role ?? (chatAgents(r).find((x) => x.role === "author") ?? chatAgents(r)[0])?.role));
     if (!text || !agent) return;
     try {
-      await api("/api/send", { task: r.task === "orchestrator" ? null : r.task, to: agent.terminal, text, hold: S.hold });
+      await api("/api/send", { task: r.task === "orchestrator" ? null : r.task, to: agent.terminal, text, hold: ev.submitter?.value !== "now" });
       box.value = ""; S.err = null; S.jump = true; box.blur();
     } catch (e) { S.err = e.message; }
     await tick();
