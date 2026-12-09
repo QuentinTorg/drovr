@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#111317">
 <title>drovr</title>
 <style>
-  :root { --bg:#111317; --panel:#181b20; --hover:#22262d; --sel:#2a3140; --line:#2c313a; --fg:#e6e8eb; --muted:#a3a9b3;
+  :root { color-scheme: dark; --bg:#111317; --panel:#181b20; --hover:#22262d; --sel:#2a3140; --line:#2c313a; --fg:#e6e8eb; --muted:#a3a9b3;
           --dim:#6e7681; --accent:#7aa2f7; --done:#73c991; --bad:#f7768e; --you:#26324a; }
   * { box-sizing: border-box; }
   html, body { margin:0; height:100%; background:var(--bg); color:var(--fg); font:15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
@@ -19,8 +19,8 @@
   body.chatting #list { display:none; }
   @media (min-width: 900px) {
     #app { grid-template-columns: 340px 1fr; }
-    body #list { display:flex; border-right:1px solid var(--line); }
-    body #chat { display:flex; }
+    body.chatting #list, body:not(.chatting) #list { display:flex; border-right:1px solid var(--line); }
+    body:not(.chatting) #chat, body.chatting #chat { display:flex; }
     .back { display:none !important; }
   }
   header { display:flex; align-items:center; gap:8px; padding:12px 14px 8px; padding-top:max(12px, env(safe-area-inset-top)); background:var(--panel); }
@@ -302,7 +302,7 @@ async function loadChat() {
 
 // Not while typing in the box or the add form, so a redraw never eats what you wrote or your cursor.
 const typing = () => ["box", "addform"].some((id) => document.activeElement?.closest?.(`#${id}`) || document.activeElement?.id === id);
-function render() { renderList(); if (!typing()) renderChat(); }
+function render() { document.body.classList.toggle("chatting", !!route()); renderList(); if (!typing()) renderChat(); }
 
 async function tick() {
   await Promise.all([loadTasks(), loadChat()]);
