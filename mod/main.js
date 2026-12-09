@@ -579,6 +579,8 @@ export default class Tasks extends View {
     this.input.set_auto_grow(1, 8);
     this.input.set_soft_wrap(true);
     this.input.on("submit", (e, cx) => { if (!e?.shift) this.send(cx); });
+    this.images = []; // pasted images, already beside the agent, named by path when the message goes
+    this.input.on("paste_other", (_e, cx) => this.pasteImage(cx)); // a paste with no text: maybe an image
     if (checking()) return;
     this.ticks = 0;
     // Opened from the task list: take the keyboard and show the newest messages. Checked often, and cheaply: it
@@ -653,6 +655,29 @@ export default class Tasks extends View {
     this.paneSaid = bad ? `can't show the terminal: ${bad}` : null;
   }
 
+  // The clipboard's image, read on this computer and sent beside the agent (on its machine) with hc put.
+  pasteImage(cx) {
+    const to = this.to === "drovr-orchestrator" ? this.orchTerminal() : this.to;
+    if (!to) return;
+    cx.spawn(async (cx) => {
+      try {
+        const r = await exec("sh", ["-c", 'f=$(mktemp "${TMPDIR:-/tmp}/drovr-paste-XXXXXX.png") && '
+          + '{ wl-paste --type image/png 2>/dev/null || xclip -selection clipboard -t image/png -o 2>/dev/null || pngpaste - 2>/dev/null; } > "$f" '
+          + '&& [ -s "$f" ] && echo "$f" || { rm -f "$f"; exit 1; }'], { timeout: 10000 });
+        const local = r.stdout.trim();
+        if (r.code !== 0 || !local) throw new Error("no image on the clipboard");
+        const put = await exec("hc", ["put", (this.view.on ? `${this.view.on}/` : "") + to, local], { timeout: 60000 });
+        exec("rm", ["-f", local]).catch(() => {});
+        if (put.code !== 0) throw new Error(put.stderr.trim() || "could not send the image");
+        this.images.push(JSON.parse(put.stdout).path);
+        this.said = null;
+      } catch (e) {
+        this.said = String(e?.message ?? e);
+      }
+      cx.notify();
+    });
+  }
+
   orchTerminal() {
     const on = this.view.on ?? null;
     const t = terminals().find((x) => x.name === "drovr-orchestrator" && (on ? String(x.address ?? "").startsWith(`${on}/`) : !String(x.address ?? "").includes("/")));
@@ -725,17 +750,23 @@ export default class Tasks extends View {
   }
 
   send(cx, now = false) {
-    const message = this.input.value().trim();
+    // Pasted images go as their paths on the agent's machine, one per line, which agents open as images.
+    const images = [...this.images];
+    const message = [this.input.value().trim(), ...images].filter(Boolean).join("\n");
     if (!message || !this.to || this.sending) return;
     if (!now && this.state(this.to) === "working") { // kept here, out of the agent's prompt, until it finishes
       this.held = [...this.held, { to: this.to, text: message }];
       this.input.set_value("");
+      this.images = [];
       cx.notify();
       return;
     }
     this.sending = true;
     cx.spawn(async (cx) => {
-      if (await this.deliver(message, cx)) { this.input.set_value(""); this.atEnd = false; } // else it stays in the box to try again
+      if (await this.deliver(message, cx)) { // else it stays to try again
+        this.input.set_value(""); this.atEnd = false;
+        this.images = this.images.filter((p) => !images.includes(p));
+      }
       this.sending = false;
       this.loadView(cx);
     });
@@ -867,6 +898,11 @@ export default class Tasks extends View {
       // The box, as the agent's own prompt: a shaded bar that grows, and a status line under it with who it goes to
       // (click to change), what that agent is doing, and its model.
       .child(v_flex().px(sz(10)).pt(sz(8)).pb(sz(8)).gap(sz(4)).border_t_1().border_color(c.input)
+        .when(this.images.length > 0, (el) => el.child(h_flex().gap(sz(6)).flex_wrap().text_size(sz(11.5))
+          .children(this.images.map((p, n) => h_flex().gap(sz(6)).px(sz(6)).py(sz(1)).rounded(4).bg(c.hover).text_color(c.muted)
+            .child(div().child(`image ${n + 1}`))
+            .child(div().id(`unpaste-${n}`).cursor_pointer().text_color(c.dim).hover((x) => x.text_color(c.foreground))
+              .on_click((_e, cx) => { this.images.splice(n, 1); cx.notify(); }).child("×"))))))
         .child(h_flex().w_full().px(sz(8)).py(sz(6)).items_start().rounded(4).bg(c.hover)
           .child(div().flex_none().pr(sz(8)).pt(sz(2)).text_color(c.dim).child("›"))
           .child(div().flex_1().min_w(0).child(Textarea.new(this.input).w_full().bg(c.hover).text_size(sz(13)).text_color(c.foreground))))
