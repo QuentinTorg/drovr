@@ -72,7 +72,9 @@ export default class Tasks extends View {
     this.said = null; // what the last park or resume answered, if it failed
     if (checking()) return;
     this.frame = 0;
-    cx.timer.every(120, (cx) => { if (this.tasks.some(working)) { this.frame++; cx.notify(); } }); // only redraws while something works
+    // Only redraws while something works, and slowly: mods draw on the window's own thread, so every redraw of
+    // the list delays typing in every terminal.
+    cx.timer.every(500, (cx) => { if (this.tasks.some(working)) { this.frame++; cx.notify(); } });
     this.ticks = 0;
     cx.timer.every(EVERY, (cx) => {
       // Less often while the window is in the background, but still fresh when you come back.
@@ -113,7 +115,9 @@ export default class Tasks extends View {
       // even while an old list is still shown (drovr broken by an update, say, would otherwise go unnoticed).
       this.problem = answered === 0 && failed.length ? failed[0] : null;
       this.busy = false;
-      cx.notify();
+      // Redraw only when something changed (see the spinner above for why that matters).
+      const seen = JSON.stringify([this.tasks, this.problem, this.settings]);
+      if (seen !== this.seen) { this.seen = seen; cx.notify(); }
       this.name(this.tasks);
     });
   }
