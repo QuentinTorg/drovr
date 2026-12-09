@@ -45,12 +45,18 @@ function chatPane(tab, view) {
 
 // Chat and Terminal are two ways to look at one agent, so each fills the tab rather than sitting side by side:
 // show only this pane of its tab, un-zooming whichever other pane filled it.
+// Null, or which step went wrong and why.
 function fill(tab, pane) {
-  try {
-    for (const p of panes()) if (p.tab === tab && p.zoomed && p.pane !== pane) run("pane.zoom", { pane: p.pane });
-    if (!panes().find((p) => p.pane === pane)?.zoomed) run("pane.zoom", { pane });
-    run("pane.focus", { pane });
-  } catch {}
+  const step = (what, name, args) => { try { run(name, args); return null; } catch (e) { return `${what}: ${e?.message ?? e}`; } };
+  for (const p of panes()) if (p.tab === tab && p.zoomed && p.pane !== pane) {
+    const bad = step("un-zoom the other pane", "pane.zoom", { pane: p.pane });
+    if (bad) return bad;
+  }
+  if (!panes().find((p) => p.pane === pane)?.zoomed) {
+    const bad = step("zoom", "pane.zoom", { pane });
+    if (bad) return bad;
+  }
+  return step("focus", "pane.focus", { pane });
 }
 
 // Show a tab and its chat filling it. True, or what went wrong.
@@ -625,7 +631,8 @@ export default class Tasks extends View {
   showChat() {
     const me = this.mine();
     if (!me) return;
-    fill(me.tab, me.pane);
+    const bad = fill(me.tab, me.pane);
+    this.paneSaid = bad ? `can't show the chat: ${bad}` : null;
     this.input.focus();
   }
 
@@ -636,7 +643,8 @@ export default class Tasks extends View {
     const pre = this.view.on ? `${this.view.on}/` : "";
     const term = this.to === "drovr-orchestrator" ? this.orchTerminal() : this.to;
     const pane = term && panes().find((p) => p.tab === me.tab && p.terminal === pre + term);
-    if (pane) fill(me.tab, pane.pane);
+    const bad = pane ? fill(me.tab, pane.pane) : `its terminal (${pre + term}) isn't in this tab`;
+    this.paneSaid = bad ? `can't show the terminal: ${bad}` : null;
   }
 
   orchTerminal() {
@@ -819,6 +827,7 @@ export default class Tasks extends View {
         .child(h_flex().pt(6).gap(4).flex_wrap()
           .children(["1", "2", "3", "y", "n", "enter", "esc", "up", "down"].map((k) => small(`key-${k}`, k, (cx) => this.keys(k, cx)))))))
       .when(!!this.said, (el) => el.child(div().px(12).py(4).text_size(sz(12)).text_color(c.blocked).child(this.said)))
+      .when(!!this.paneSaid, (el) => el.child(div().px(12).py(4).text_size(sz(12)).text_color(c.blocked).child(this.paneSaid)))
       .when(this.held.length > 0, (el) => el.child(h_flex().px(12).py(2).gap(6).text_size(sz(11)).text_color(c.dim)
         .child(div().flex_1().min_w(0).truncate().child(`held until ${[...new Set(this.held.map((h) => role(h.to)))].join(", ")} finishes: ${this.held.map((h) => h.text).join(" / ")}`))
         .child(small("held-now", "send now", (cx) => { cx.spawn(async (cx) => { for (const to of [...new Set(this.held.map((h) => h.to))]) await this.release(to, cx); }); }))
