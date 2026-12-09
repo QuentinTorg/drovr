@@ -132,13 +132,6 @@ export default class Tasks extends View {
     });
   }
 
-  // Which machine's orchestrator the Orchestrator row opens: this computer's if it has one, else the first that does.
-  orchOn() {
-    const os = terminals().filter((x) => x.name === "drovr-orchestrator").map((x) => String(x.address ?? ""));
-    const here = os.find((a) => !a.includes("/"));
-    return here !== undefined || !os.length ? null : os[0].split("/")[0];
-  }
-
   // drovr's terminals arrive in spaces and tabs nobody has named yet: name them after the repo and the task.
   // A tab left with nothing but its chat pane (its agents ended) is closed: there is nothing in it to chat with.
   name(tasks) {
@@ -231,7 +224,10 @@ export default class Tasks extends View {
     if (this.view) return this.renderView(cx);
     const c = theme();
     const here = focused()?.tab;
-    const orchShown = panes().some((p) => p.tab === here && p.terminal && terminals().some((x) => x.address === p.terminal && x.name === "drovr-orchestrator"));
+    const orchs = terminals().filter((x) => x.name === "drovr-orchestrator").map((x) => {
+      const addr = String(x.address ?? "");
+      return { on: addr.includes("/") ? addr.split("/")[0] : null, pane: panes().find((p) => p.terminal === addr) };
+    }).sort((a, b) => (a.on ?? "").localeCompare(b.on ?? ""));
     const all = this.tasks.map((t) => ({ ...t, key: `${t.on ?? ""}:${t.id}` }));
     const tasks = all.filter((t) => t.mark !== "parked");
     const parked = all.filter((t) => t.mark === "parked");
@@ -253,8 +249,11 @@ export default class Tasks extends View {
       .on_click((_e, cx) => { this.linked = Date.now(); cx.stop_propagation(); fn(cx); }).child(text);
     const need = tasks.filter((t) => t.mark === "you" || t.mark === "error");
     // Repos with something that needs you come first.
-    const needs = (repo) => need.some((t) => t.repo_name === repo);
-    const repos = [...new Set(tasks.map((t) => t.repo_name))].sort((a, b) => needs(b) - needs(a) || a.localeCompare(b));
+    // A repo on two machines is two groups, each named with its machine once more than one machine has tasks.
+    const where = (t) => `${t.repo_name}\n${t.on ?? ""}`;
+    const machinesShown = new Set(all.map((t) => t.on ?? "")).size > 1;
+    const needs = (repo) => need.some((t) => where(t) === repo);
+    const repos = [...new Set(tasks.map(where))].sort((a, b) => needs(b) - needs(a) || a.localeCompare(b));
 
     const row = (t) => {
       const mine = t.mark === "you" || t.mark === "error";
@@ -334,12 +333,12 @@ export default class Tasks extends View {
     };
 
     const group = (repo) => {
-      const ts = tasks.filter((t) => t.repo_name === repo)
+      const ts = tasks.filter((t) => where(t) === repo)
         .sort((a, b) => (ORDER[a.mark] ?? 3) - (ORDER[b.mark] ?? 3) || a.name.localeCompare(b.name));
       const n = ts.filter((t) => t.mark === "you" || t.mark === "error").length;
       return v_flex().gap(1)
         .child(h_flex().px(10).pt(8).pb(2).gap(6).text_size(11).text_color(c.dim)
-          .child(div().flex_1().min_w(0).truncate().child(repo))
+          .child(div().flex_1().min_w(0).truncate().child(repo.replace(/\n(.*)$/, (_m, on) => machinesShown ? ` · ${on || "this computer"}` : "")))
           .when(n > 0, (el) => el.child(div().flex_none().text_color(c.accent).child(`${n}`))))
         .children(ts.map(row));
     };
@@ -353,10 +352,12 @@ export default class Tasks extends View {
           .text_size(12).text_color(c.accent).hover((x) => x.bg(c.hover))
           .on_click((_e, cx) => { this.open = null; this.show({ ...next }); cx.notify(); })
           .child(`${need.length} need you →`))))
-      .child(h_flex().id("drovr-orchestrator").mx(4).px(6).py(4).gap(6).rounded(6).cursor_pointer().text_size(12)
-        .text_color(c.muted).when(orchShown, (el) => el.bg(c.selected)).hover((el) => el.bg(c.hover))
-        .on_click((_e, cx) => { this.open = null; this.showOrchestrator(this.orchOn()); cx.notify(); })
-        .child(div().flex_none().w(10).child("✦")).child(div().child("Orchestrator")))
+      // One row per machine that runs an orchestrator, named with its machine when there are several.
+      .children(orchs.map((o) => h_flex().id(`drovr-orchestrator-${o.on ?? "here"}`).mx(4).px(6).py(4).gap(6).rounded(6).cursor_pointer().text_size(12)
+        .text_color(c.muted).when(o.pane?.tab === here, (el) => el.bg(c.selected)).hover((el) => el.bg(c.hover))
+        .on_click((_e, cx) => { this.open = null; this.showOrchestrator(o.on); cx.notify(); })
+        .child(div().flex_none().w(10).child("✦"))
+        .child(div().child(orchs.length > 1 ? `Orchestrator · ${o.on ?? "this computer"}` : "Orchestrator"))))
       .when(!!this.said, (el) => el.child(div().px(10).py(4).text_size(12).text_color(c.blocked).child(this.said)))
       .when(all.some((t) => t.watched === false), (el) => el.child(div().px(10).py(4).text_size(12).text_color(c.blocked)
         .child(`Nothing is watching${all.some((t) => t.on) ? ` on ${[...new Set(all.filter((t) => t.watched === false).map((t) => t.on ?? "this computer"))].join(", ")}` : ""}, so this list is not kept up to date.`))
