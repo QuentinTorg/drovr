@@ -44,7 +44,7 @@ if [ "$1" = web ]; then
 Description=drovr web page
 
 [Service]
-Environment="PATH=$(printf %s "$PATH" | sed 's/%/%%/g')"
+Environment="PATH=$HOME/.local/bin:$(printf %s "$PATH" | sed 's/%/%%/g')"
 ExecStart="$HOME/.local/bin/drovr" web
 Restart=always
 RestartSec=5

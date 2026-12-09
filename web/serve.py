@@ -30,6 +30,8 @@ def run(*cmd, timeout=60):
         r = subprocess.run(cmd, text=True, capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         return 1, "", f"{cmd[0]} took too long"
+    except OSError as e:
+        return 1, "", f"cannot run {cmd[0]}: {e.strerror}"
     return r.returncode, r.stdout, r.stderr.strip().removeprefix("drovr: ")
 
 
