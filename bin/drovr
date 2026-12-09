@@ -765,6 +765,15 @@ def agent_states(task):
     return "; ".join(out)
 
 
+PR_URL = re.compile(r"https://[^\s/]+/[^\s/]+/[^\s/]+/pull/\d+")
+
+
+def agent_links(turns):
+    """Pull request links the agents wrote in their own messages (not ones sent to them, which may be anyone's)."""
+    return {u for t in turns for m in t.get("msgs") or [] if m.get("kind") in ("reply", "note")
+            for u in PR_URL.findall(m.get("text") or "")}
+
+
 def next_status(task, turns, states="", final=True, force=False):
     """Status after `turns`, given the task's previous status. None if nothing is new.
 
@@ -795,6 +804,9 @@ def next_status(task, turns, states="", final=True, force=False):
         parts.append("PULL REQUESTS NOW: " + ", ".join(f"#{p['number']} {p['state']}" for p in task["prs"]))
     parts.append("CHAT SINCE THEN:\n" + render(shown + [t for t in turns if not t["done"]]))
     status = json.loads(model_call("status.md", "\n\n".join(parts), STATUS_MODEL, STATUS_SCHEMA))
+    # An agent may open pull requests from a branch drovr never sees (another worktree of its own, say), so the
+    # links it writes are kept too. All finished turns the first time, so tasks from before this catch up.
+    status["linked"] = sorted(set(prev.get("linked") or []) | agent_links(new if "linked" in prev else done))
     for t in new:
         upto[t["role"]] = max(upto.get(t["role"], ""), t["ts"])
     heard = any(" from the person: " in line for t in new for line in t["lines"])
@@ -1403,7 +1415,23 @@ def refresh_prs(task):
     listed = {d: v for d, v in listed.items() if v is not None}
     verdicts = {r["pr"]: r["verdict"] for r in (task.get("status") or {}).get("reviews") or []}
     prs = {p["url"]: p for p in task.get("prs") or []}  # one too old for GitHub's list keeps its last state
-    for p in (p for d, ps in listed.items() for p in ps if p["headRefName"] in places[d]):
+    found = [p for d, ps in listed.items() for p in ps if p["headRefName"] in places[d]]
+    # Pull requests its agents linked, looked up one by one: only ones opened since the task began and not another
+    # task's, since an agent also links others' work. A merged or closed one keeps its last state.
+    by_branch = {p["url"] for p in found}
+    others = {p["url"] for t in all_tasks() if t["id"] != task["id"] for p in t.get("prs") or []}
+    for url in (task.get("status") or {}).get("linked") or []:
+        if url in by_branch or url in others or (url in prs and prs[url]["state"] not in ("open", "draft")):
+            continue
+        r = sh("gh", "pr", "view", url, "--json", "number,url,state,isDraft,headRefName,baseRefName,isCrossRepository,"
+               "closedAt,createdAt,mergeable,statusCheckRollup", check=False, timeout=60)
+        try:
+            p = json.loads(r.stdout) if r.returncode == 0 else None
+        except ValueError:
+            p = None
+        if p and (p["createdAt"] >= task["created"] or url in prs):
+            found.append(p)
+    for p in found:
         if p.get("isCrossRepository"):
             continue
         if p["state"] != "OPEN" and (p.get("closedAt") or "~") < task["created"] and p["url"] not in prs:
