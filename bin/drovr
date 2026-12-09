@@ -42,9 +42,10 @@ for kv in (
 
 STATUS_SCHEMA = {
     "type": "object", "additionalProperties": False,
-    "required": ["ask", "next", "summary", "reviews"],
+    "required": ["ask", "next", "summary", "reviews", "ready"],
     "properties": {
         "ask": {"type": "string"},
+        "ready": {"type": "boolean"},
         "next": {"type": "string", "enum": ["you", "orchestrator", "author", "reviewer", "nobody"]},
         "summary": {"type": "string"},
         "reviews": {"type": "array", "items": {
@@ -838,6 +839,7 @@ def refresh(task_id, settle, tries=2, force=False):
     # and that is a step for the orchestrator (which hands it back if the guidance does not cover it).
     if status["next"] in ("author", "reviewer") and states and f"{status['next']}: working" not in states:
         status["next"] = "orchestrator"
+    status["ready"] = bool(status.get("ready")) and status["next"] == "you"  # only a merge left, and it's yours
     if task.get("adopted") and status["next"] == "orchestrator":  # an adopted session is never stepped on: what it needs goes to the person
         status["next"] = "you"
 
