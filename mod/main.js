@@ -436,7 +436,6 @@ export default class Tasks extends View {
     this.agents = [];
     this.to = this.view.kind === "orchestrator" ? "drovr-orchestrator" : null; // the terminal the box writes to
     this.picked = null; // the last pick the task list made for this view, so a new one is taken once
-    this.held = []; // a message to a working agent waits here until it finishes, unless sent with "now" // messages waiting for that, each with the terminal it is for
     this.screen = ""; // the end of the picked agent's terminal: its model, and any question it is stuck on
     this.notes = false; // the agents' working notes, hidden unless asked for
     this.scroll = ScrollHandle.new();
@@ -467,6 +466,11 @@ export default class Tasks extends View {
     const p = this.scroll;
     return p.offset().y + p.viewport_size().height >= p.content_size().height - 40;
   }
+
+  // Messages held until their agent finishes, each with the terminal it is for. Kept in Herdr's shared state, not
+  // on the view, so a reload of the panel (an update, say) doesn't lose them.
+  get held() { return shared(`drovr-held:${this.view.tab}`) ?? []; }
+  set held(list) { setShared(`drovr-held:${this.view.tab}`, list); }
 
   // This view's own pane, found by its tab: there is one chat pane per tab.
   mine() { return panes().find((p) => p.tab === this.view.tab && p.mod === "drovr"); }
@@ -565,7 +569,7 @@ export default class Tasks extends View {
     const message = this.input.value().trim();
     if (!message || !this.to || this.sending) return;
     if (!now && this.state(this.to) === "working") { // kept here, out of the agent's prompt, until it finishes
-      this.held.push({ to: this.to, text: message });
+      this.held = [...this.held, { to: this.to, text: message }];
       this.input.set_value("");
       cx.notify();
       return;
