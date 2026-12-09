@@ -84,7 +84,8 @@
   .sendrow { display:flex; gap:8px; align-items:center; justify-content:flex-end; }
   .about { flex:1; min-width:0; font-size:12px; color:var(--accent); padding:0 4px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .asking { border:1px solid var(--accent); }
-  textarea, input { flex:1; resize:none; font:inherit; color:var(--fg); background:var(--bg); border:1px solid var(--line); border-radius:12px; padding:9px 12px; max-height:40vh; }
+  /* 16px: Safari zooms the page in on any smaller text box when it gets focus, pushing it off the right edge. */
+  textarea, input { flex:1; resize:none; font:inherit; font-size:16px; color:var(--fg); background:var(--bg); border:1px solid var(--line); border-radius:12px; padding:9px 12px; max-height:40vh; }
   .send { padding:9px 16px; border-radius:12px; background:var(--accent); color:#0b1020; font-weight:600; }
   .err { color:var(--bad); font-size:13px; padding:6px 14px; }
   .empty { color:var(--dim); padding:20px 14px; }
