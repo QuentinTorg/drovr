@@ -30,7 +30,7 @@ NAMED = {"esc", "tab", "shift+tab", "enter", "backspace", "delete", "space", "up
 
 def a_key(k):
     k = str(k)
-    base = re.sub(r"^(ctrl|alt)\+", "", k)
+    base = re.sub(r"^(ctrl|alt|shift)\+", "", k)
     return base in NAMED or (len(base) == 1 and base.isprintable())
 VERBS = {"park", "resume", "continue", "close", "allow"}
 
@@ -311,9 +311,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, {"ok": True}) if not err else self.reply(400, {"error": err})
             if path == "/api/keys":
                 to = self.target(body.get("task"), body.get("to"))
-                if not a_key(body.get("key")):
+                # One key, or a run of keys typed while the last request was out, pressed in order.
+                keys = body["keys"] if isinstance(body.get("keys"), list) else [body.get("key")]
+                if not 0 < len(keys) <= 64 or not all(a_key(k) for k in keys):
                     return self.reply(400, {"error": "not a key this page sends"})
-                code, _, err = run("hc", "keys", to, body["key"], timeout=15)
+                code, _, err = run("hc", "keys", to, *map(str, keys), timeout=15)
                 return self.reply(200, {"ok": True}) if code == 0 else self.reply(400, {"error": err})
             if path == "/api/run":  # the terminal view: the whole line pasted at once, then Enter
                 to = self.target(body.get("task"), body.get("to"))

@@ -86,6 +86,9 @@
   .keys { display:flex; gap:6px; overflow-x:auto; padding:6px 10px; background:var(--panel); border-top:1px solid var(--line); scrollbar-width:none; }
   .keys button { flex:none; padding:7px 11px; border-radius:8px; background:var(--hover); color:var(--fg); font:13px ui-monospace, Menlo, monospace; }
   .keys button.on { background:var(--accent); color:#0b1020; }
+  .mode { display:inline-flex; margin-right:auto; border:1px solid var(--line); border-radius:999px; overflow:hidden; }
+  .mode button { padding:6px 12px; font-size:13px; color:var(--muted); } .mode button.on { background:var(--hover); color:var(--fg); }
+  #box.direct { border-color:var(--accent); caret-color:transparent; }
   .asking pre { margin:4px 0; font-size:11.5px; color:var(--muted); white-space:pre-wrap; max-height:40vh; overflow:auto; }
   body.kb .compose { padding-bottom:6px !important; }
   .compose { padding:8px 10px; padding-bottom:max(10px, env(safe-area-inset-bottom)); background:var(--panel); border-top:1px solid var(--line); }
@@ -334,6 +337,8 @@ const chatKey = (r) => (r.task === "orchestrator" || (shownRole(r) === "orchestr
 // ---------- an agent's own terminal ----------
 // The screen as hc reads it, a strip of the keys a phone keyboard lacks, and a box that sends a whole line.
 // ctrl and alt stay down for the next key: one from the strip, or one typed in the box.
+// Two ways to type, as in Herdr's app: "line" sends the whole box at once with Enter (a pasted password works:
+// the program reads the bytes); "keys" sends each key as it's pressed, for prompts that react key by key.
 const TKEYS = [["esc", "esc"], ["ctrl", "ctrl"], ["alt", "alt"], ["tab", "tab"], ["shift+tab", "⇧tab"], ["left", "←"], ["up", "↑"],
   ["down", "↓"], ["right", "→"], ["ctrl+c", "^C"], ["ctrl+d", "^D"], ["ctrl+\\", "^\\"], ["ctrl+z", "^Z"], ["ctrl+l", "^L"],
   ["enter", "⏎"], ["backspace", "⌫"], ["pageup", "pgup"], ["pagedown", "pgdn"]];
@@ -361,13 +366,42 @@ function drawScreen(toEnd) {
   if (toEnd && sc) sc.scrollTop = sc.scrollHeight;
 }
 
-async function press(key) {
+// Keys go out in the order pressed: one request at a time, with whatever piled up meanwhile batched behind it.
+const keyq = [];
+let keyBusy = false;
+function press(key) { keyq.push(key); flushKeys(); }
+async function flushKeys() {
+  if (keyBusy || !keyq.length) return;
   const a = termAgent(), r = route();
-  if (!a) return;
-  try { await api("/api/keys", { task: r.task === "orchestrator" ? null : r.task, to: a.terminal, key }); S.err = null; }
-  catch (e) { S.err = e.message; }
-  setTimeout(loadScreen, 250);
+  if (!a) { keyq.length = 0; return; }
+  keyBusy = true;
+  const keys = keyq.splice(0, 64);
+  try { await api("/api/keys", { task: r.task === "orchestrator" ? null : r.task, to: a.terminal, keys }); S.err = null; }
+  catch (e) { S.err = e.message; renderChat(); }
+  keyBusy = false;
+  if (keyq.length) flushKeys(); else setTimeout(loadScreen, 250);
 }
+
+// A typed character as hc names it. hc presses unshifted keys only: capitals go as shift+letter, and the
+// shifted symbols (!@#…) have no key name, so those can only go in a line.
+const PLAIN = "-=[]\\;',./`";
+function charKey(ch) {
+  if (/^[a-z0-9]$/.test(ch) || PLAIN.includes(ch)) return ch;
+  if (/^[A-Z]$/.test(ch)) return `shift+${ch.toLowerCase()}`;
+  if (ch === " ") return "space";
+  if (ch === "\n") return "enter";
+  return null;
+}
+function typeText(text) {
+  for (const ch of text) {
+    const k = charKey(ch);
+    if (k) press(k); else { S.err = `${ch} only goes in a line`; renderChat(); }
+  }
+}
+// In keys mode the box holds one invisible character with the caret after it, so a phone keyboard always has
+// something to backspace over and reports the key.
+const ZW = "\u200b";
+function resetBox(box) { box.value = ZW; box.setSelectionRange(1, 1); }
 
 function renderChat() {
   const r = route();
@@ -423,8 +457,9 @@ function renderChat() {
     : S.term ? `<div class="scroll term"><pre id="screen"></pre></div>
     ${S.err ? `<div class="err">${esc(S.err)}</div>` : ""}
     <div class="keys">${TKEYS.map(([k, label]) => `<button class="${S.mod === k ? "on" : ""}" data-act="${k === "ctrl" || k === "alt" ? "mod" : "tkey"}" data-key="${esc(k)}">${esc(label)}</button>`).join("")}</div>
-    <div class="compose"><form id="sendform"><textarea id="box" rows="1" placeholder="${S.mod ? `${S.mod} + a key` : "Command"}" autocapitalize="off" autocorrect="off" spellcheck="false" ${agent ? "" : "disabled"}></textarea>
-      <div class="sendrow"><button class="send" type="submit" ${agent ? "" : "disabled"}>Send</button></div></form></div>`
+    <div class="compose"><form id="sendform"><textarea id="box" class="${S.direct ? "direct" : ""}" rows="1" placeholder="${S.mod ? `${S.mod} + a key` : "Command"}" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" ${agent ? "" : "disabled"}></textarea>
+      <div class="sendrow"><div class="mode"><button type="button" class="${S.direct ? "" : "on"}" data-act="direct" data-on="">line</button><button type="button" class="${S.direct ? "on" : ""}" data-act="direct" data-on="1">keys</button></div>
+        ${S.direct ? "" : `<button class="send" type="submit" ${agent ? "" : "disabled"}>Send</button>`}</div></form></div>`
     : `<div class="scroll"><div class="msgs">${bubbles}</div></div>
     ${agent?.state === "blocked" ? `<div class="asking">
       <pre>${esc(S.screen.split("\n").filter((l) => l.trim()).slice(-14).join("\n"))}</pre>
@@ -449,7 +484,8 @@ function renderChat() {
     $("#chat").innerHTML = html;
     S.chatHtml = html;
     const box = $("#box");
-    if (box) { box.value = draft; grow(box); if (focused) { box.focus({ preventScroll: true }); box.setSelectionRange(...focused); } }
+    if (box && S.term && S.direct) { resetBox(box); if (focused) box.focus({ preventScroll: true }); }
+    else if (box) { box.value = draft.replaceAll(ZW, ""); grow(box); if (focused) { box.focus({ preventScroll: true }); box.setSelectionRange(...focused); } }
   }
   if (S.term) drawScreen(atEnd || S.jump);
   const sc = $("#chat .scroll");
@@ -712,6 +748,7 @@ document.addEventListener("click", async (ev) => {
     case "notes": S.notes = !S.notes; renderChat(); break;
     case "term": S.term = !S.term; S.mod = null; S.screen = ""; S.jump = true; renderChat(); loadScreen(); break;
     case "mod": S.mod = S.mod === d.key ? null : d.key; renderChat(); break;
+    case "direct": S.direct = !!d.on; S.mod = null; S.err = null; renderChat(); $("#box")?.focus(); break;
     case "tkey": { // with ctrl or alt held, the named key goes with it
       const k = S.mod && !d.key.includes("+") ? `${S.mod}+${d.key}` : d.key;
       S.mod = null; renderChat(); press(k); break; }
@@ -755,11 +792,35 @@ document.addEventListener("change", (ev) => {
 document.addEventListener("input", (ev) => { if (ev.target.id === "box") grow(ev.target); });
 // With ctrl or alt held in the terminal view, the next character typed goes with it instead of into the box.
 document.addEventListener("beforeinput", (ev) => {
-  if (ev.target.id !== "box" || !S.term || !S.mod || ev.inputType !== "insertText" || !ev.data) return;
+  if (ev.target.id !== "box" || !S.term) return;
+  if (S.mod && ev.inputType === "insertText" && ev.data) {
+    ev.preventDefault();
+    const k = `${S.mod}+${ev.data.slice(-1).toLowerCase()}`;
+    S.mod = null; renderChat(); press(k);
+    return;
+  }
+  if (!S.direct) return;
+  // Keys mode: nothing lands in the box; each key goes to the terminal.
   ev.preventDefault();
-  const k = `${S.mod}+${ev.data.slice(-1).toLowerCase()}`;
-  S.mod = null; renderChat(); press(k);
+  const t = ev.inputType;
+  if (t === "deleteContentBackward") press("backspace");
+  else if (t === "deleteContentForward") press("delete");
+  else if (t === "insertLineBreak" || t === "insertParagraph") press("enter");
+  else if (t.startsWith("insert")) typeText(ev.data ?? ev.dataTransfer?.getData("text/plain") ?? "");
+  resetBox(ev.target);
 });
+// Keys mode on a real keyboard: the keys a phone lacks, and ctrl/alt chords, go straight through too.
+const KEYNAMES = { Escape: "esc", Tab: "tab", ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right",
+  Home: "home", End: "end", PageUp: "pageup", PageDown: "pagedown", Enter: "enter", Backspace: "backspace", Delete: "delete" };
+document.addEventListener("keydown", (ev) => {
+  if (ev.target.id !== "box" || !S.term || !S.direct || ev.isComposing) return;
+  let k = KEYNAMES[ev.key];
+  if (k === "tab" && ev.shiftKey) k = "shift+tab";
+  else if (!k && (ev.ctrlKey || ev.altKey) && ev.key.length === 1) k = `${ev.ctrlKey ? "ctrl" : "alt"}+${ev.key.toLowerCase()}`;
+  if (!k) return;
+  ev.preventDefault(); ev.stopImmediatePropagation(); press(k); resetBox(ev.target);
+}, true);
+document.addEventListener("focusin", (ev) => { if (ev.target.id === "box" && S.term && S.direct) resetBox(ev.target); });
 // Enter sends on a keyboard; Shift+Enter is a new line. On a phone, the Send button.
 document.addEventListener("keydown", (ev) => {
   if (ev.target.id === "box" && ev.key === "Enter" && !ev.shiftKey && !ev.isComposing && window.matchMedia("(pointer: fine)").matches) {
