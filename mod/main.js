@@ -57,17 +57,27 @@ function openChat(space, tab, view) {
 // started by xdg-open as a program of its own is kept behind the window you are in (GNOME's focus guard).
 const openUrl = (url, cx) => /^https?:\/\//i.test(url) && (cx?.open_url ? cx.open_url(url) : exec(opener(), [url]).catch(() => {}));
 
+// "#599" -> its link, for numbers only one of the task's pull requests has: a task with pull requests in several
+// repos can have two #30s, and a bare number can't say which.
+function prUrls(prs) {
+  const n = {};
+  for (const p of prs) n[p.number] = (n[p.number] ?? 0) + 1;
+  return Object.fromEntries(prs.filter((p) => n[p.number] === 1).map((p) => [String(p.number), p.url]));
+}
+
 // Plain text as Markdown with its links live: web addresses, and "#599" for the task's own pull requests.
 function linked(text, prs = []) {
-  const url = Object.fromEntries(prs.map((p) => [String(p.number), p.url]));
+  const url = prUrls(prs);
   return (text ?? "").split(/(https?:\/\/[^\s)<>]*[^\s)<>.,;:!?'"])/).map((part, i) => i % 2 ? `<${part}>`
     : part.replace(/[\\`*_[\]<>]/g, "\\$&").replace(/#(\d+)\b/g, (m, n) => (url[n] ? `[#${n}](${url[n]})` : m))).join("");
 }
 
 // An agent's own Markdown, kept as it wrote it, with "#599" linked for the task's own pull requests.
 const mdLinked = (text, prs = []) => {
-  const url = Object.fromEntries(prs.map((p) => [String(p.number), p.url]));
-  return (text ?? "").replace(/(^|[\s(])#(\d+)\b/g, (m, pre, n) => (url[n] ? `${pre}[#${n}](${url[n]})` : m));
+  const url = prUrls(prs);
+  // Links, addresses and code the agent wrote stay as they are: a number inside a link's text made a link in a link.
+  return (text ?? "").split(/(\[[^\]\n]*\]\([^)\s]*\)|`[^`\n]*`|https?:\/\/\S+)/).map((part, i) => i % 2 ? part
+    : part.replace(/(^|[\s(])#(\d+)\b/g, (m, pre, n) => (url[n] ? `${pre}[#${n}](${url[n]})` : m))).join("");
 };
 
 // Codex shows its model in the status line at the bottom, e.g. "GPT-6.2-Sol medium · Context 3% used".
