@@ -458,40 +458,40 @@ function renderPR(r) {
       : pr.isDraft ? ["Draft", "b-draft", "◌"] : ["Open", "b-open", "⬤"];
     const checks = (pr.statusCheckRollup ?? []).map((c) => ({ name: c.name ?? c.context ?? "check", flow: c.workflowName, res: checkResult(c) }));
     const failed = checks.filter((c) => c.res === "bad").length, running = checks.filter((c) => c.res === "wait").length;
-    const checkRow = !checks.length ? ["i-none", "–", "No checks", "Nothing reports on this pull request."]
-      : failed ? ["i-bad", "✕", "Some checks were not successful", `${failed} failing, ${checks.length - failed - running} successful${running ? `, ${running} running` : ""}`]
-      : running ? ["i-wait", "●", "Some checks haven't completed yet", `${running} running, ${checks.length - running} successful`]
-      : ["i-ok", "✓", "All checks have passed", `${checks.length} successful check${checks.length > 1 ? "s" : ""}`];
+    const checkRow = !checks.length ? ["i-none", "–", "No checks", ""]
+      : failed ? ["i-bad", "✕", "Checks failing", `${failed} failing${running ? `, ${running} running` : ""}`]
+      : running ? ["i-wait", "●", "Checks running", `${running} of ${checks.length}`]
+      : ["i-ok", "✓", "Checks passed", ""];
     const reviews = pr.latestReviews ?? [];
-    const reviewRow = pr.reviewDecision === "APPROVED" ? ["i-ok", "✓", "Changes approved", reviews.filter((v) => v.state === "APPROVED").map((v) => v.author?.login).join(", ") + " approved"]
-      : pr.reviewDecision === "CHANGES_REQUESTED" ? ["i-bad", "✕", "Changes requested", reviews.filter((v) => v.state === "CHANGES_REQUESTED").map((v) => v.author?.login).join(", ") + " requested changes"]
-      : pr.reviewDecision === "REVIEW_REQUIRED" ? ["i-wait", "●", "Review required", "At least one approving review is required."]
-      : ["i-none", "–", "No review required", reviews.length ? `${reviews.length} review${reviews.length > 1 ? "s" : ""}` : "Nobody has reviewed it."];
-    const conflictRow = pr.mergeable === "CONFLICTING" ? ["i-bad", "✕", "This branch has conflicts", "They must be resolved before it can merge."]
-      : pr.mergeable === "MERGEABLE" ? ["i-ok", "✓", "No conflicts with the base branch", "It can merge cleanly."]
-      : ["i-none", "?", "Conflicts not checked yet", "GitHub is still working it out."];
+    const reviewRow = pr.reviewDecision === "APPROVED" ? ["i-ok", "✓", "Approved", ""]
+      : pr.reviewDecision === "CHANGES_REQUESTED" ? ["i-bad", "✕", "Changes requested", ""]
+      : pr.reviewDecision === "REVIEW_REQUIRED" ? ["i-wait", "●", "Review required", ""]
+      : ["i-none", "–", "No review required", ""];
+    const conflictRow = pr.mergeable === "CONFLICTING" ? ["i-bad", "✕", "Conflicts", ""]
+      : pr.mergeable === "MERGEABLE" ? ["i-ok", "✓", "No conflicts", ""]
+      : ["i-none", "?", "Checking for conflicts", ""];
     // Drovr's reviewer agents do not post GitHub reviews: say when one has passed it.
     const agentPassed = known?.review === "passed";
-    const row = ([ic, sym, title, sub], extra = "") => `<div class="mrow"><span class="mico ${ic}">${sym}</span><div style="flex:1;min-width:0"><div class="mtitle">${esc(title)}</div><div class="msub">${esc(sub)}</div>${extra}</div></div>`;
-    const checkList = checks.length ? `<details class="fold"><summary class="msub" style="color:var(--accent)">${failed || running ? "Show" : "Show all"} checks</summary><div class="mlist">${checks
+    const row = ([ic, sym, title, sub], extra = "") => `<div class="mrow"><span class="mico ${ic}">${sym}</span><div style="flex:1;min-width:0"><div class="mtitle">${esc(title)}</div>${sub ? `<div class="msub">${esc(sub)}</div>` : ""}${extra}</div></div>`;
+    const checkList = checks.length ? `<details class="fold"><summary class="msub" style="color:var(--accent)">${checks.length} check${checks.length > 1 ? "s" : ""} ▾</summary><div class="mlist">${checks
       .sort((a, b) => ({ bad: 0, wait: 1, ok: 2 }[a.res] - { bad: 0, wait: 1, ok: 2 }[b.res]))
       .map((c) => `<div><span class="${c.res}">${{ ok: "✓", bad: "✕", wait: "●" }[c.res]}</span><span>${esc(c.name)}${c.flow && c.flow !== c.name ? ` <span class="dim">${esc(c.flow)}</span>` : ""}</span></div>`).join("")}</div></details>` : "";
     const reviewList = reviews.length ? `<div class="mlist">${reviews.map((v) => `<div><span class="${v.state === "APPROVED" ? "ok" : v.state === "CHANGES_REQUESTED" ? "bad" : "dim"}">${v.state === "APPROVED" ? "✓" : v.state === "CHANGES_REQUESTED" ? "✕" : "💬"}</span>${esc(v.author?.login ?? "someone")}</div>`).join("")}</div>` : "";
     const files = pr.files ?? [];
     html = `<h2 class="prh1">${esc(pr.title)} <span class="num">#${pr.number}</span></h2>
       <div class="prmeta"><span class="badge ${cls}">${icon} ${label}</span>
-        <span><b>${esc(pr.author?.login ?? "")}</b> wants to merge into <span class="ref">${esc(pr.baseRefName)}</span> from <span class="ref">${esc(pr.headRefName)}</span></span></div>
-      <div class="card"><div class="ch"><b style="color:var(--fg)">${esc(pr.author?.login ?? "")}</b> commented</div>
-        <div class="cb">${md(pr.body || "_No description provided._", t?.prs, r.task)}</div></div>
+        <span class="ref">${esc(pr.baseRefName)}</span> ← <span class="ref">${esc(pr.headRefName)}</span></div>
+      ${pr.body ? `<div class="card"><div class="ch"><b style="color:var(--fg)">${esc(pr.author?.login ?? "")}</b></div>
+        <div class="cb">${md(pr.body, t?.prs, r.task)}</div></div>` : ""}
       ${pr.state === "OPEN" ? `<div class="card">
         ${row(checkRow, checkList)}
-        ${row(reviewRow, reviewList + (agentPassed ? `<div class="msub ok" style="margin-top:4px">✓ drovr's reviewer agent passed it</div>` : ""))}
+        ${row(reviewRow, reviewList + (agentPassed ? `<div class="mlist"><div><span class="ok">✓</span>reviewer agent</div></div>` : ""))}
         ${row(conflictRow)}
         <div id="mergebox"></div>
       </div>` : ""}
-      <div class="seclabel">Files changed <span class="dim">${files.length}</span> <span class="da" style="font-size:13px">+${pr.additions}</span><span class="dd" style="font-size:13px">−${pr.deletions}</span></div>
+      <div class="seclabel">Files <span class="dim">${files.length}</span> <span class="da" style="font-size:13px">+${pr.additions}</span><span class="dd" style="font-size:13px">−${pr.deletions}</span></div>
       <div class="card"><div class="cb" style="padding:4px 12px">${files.map((f) => `<div class="fstat"><span class="dpath" title="${esc(f.path)}">${esc(f.path)}</span><span class="da">+${f.additions}</span><span class="dd">−${f.deletions}</span>${blocks(f.additions, f.deletions)}</div>`).join("") || `<span class="dim">none</span>`}</div></div>
-      ${diffHtml(pr.diff ?? "")}${pr.diff_cut ? `<div class="dim">The rest of the diff is too long to show here.</div>` : ""}`;
+      ${diffHtml(pr.diff ?? "")}${pr.diff_cut ? `<div class="dim">…</div>` : ""}`;
   }
   const sc = $("#chat .scroll"), top = sc && S.prShown === r.pr ? sc.scrollTop : 0;
   $("#chat").innerHTML = head + `<div class="scroll"><div class="prview">${html}</div></div>`;
