@@ -420,13 +420,18 @@ document.addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const r = route();
   if (ev.target.id === "sendform") {
-    const box = $("#box"), text = box.value.trim();
+    const text = $("#box").value.trim();
     const agent = chatAgents(r).find((a) => a.role === (r.role ?? (chatAgents(r).find((x) => x.role === "author") ?? chatAgents(r)[0])?.role));
-    if (!text || !agent) return;
+    if (!text || !agent || S.sending) return;
+    S.sending = true;
     try {
       await api("/api/send", { task: r.task === "orchestrator" ? null : r.task, to: agent.terminal, text, hold: ev.submitter?.value !== "now" });
-      box.value = ""; S.err = null; S.jump = true; box.blur();
+      // The chat may have been redrawn while this was sent, so clear the box on screen now, not the one we started with.
+      const box = $("#box");
+      if (box) { box.value = ""; grow(box); box.blur(); }
+      S.err = null; S.jump = true;
     } catch (e) { S.err = e.message; }
+    finally { S.sending = false; }
     await tick();
   }
   if (ev.target.id === "addform") {
