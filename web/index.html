@@ -574,7 +574,10 @@ document.addEventListener("click", async (ev) => {
     case "orch": go("orchestrator"); break;
     case "back": backTo(""); break;
     case "notes": S.notes = !S.notes; renderChat(); break;
-    case "tochat": go(d.task); break;
+    case "tochat": { // back to the chat it was opened from, whichever tab; else to the task's chat in place
+      const from = history.state?.from ?? "", base = chatHash(d.task);
+      if (from === base || from.startsWith(base + "/")) history.back(); else nav(base, true);
+      break; }
     case "sort": S.sort = localStorage.sort = d.sort; render(); break;
     case "tab": go(r.task, d.role); break;
     case "close?": S.confirm = { task: d.task, force: false, text: "Close? Ends its agents and removes its worktree." }; render(); break;
