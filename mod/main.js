@@ -130,6 +130,11 @@ const mdLinked = (text, prs = []) => {
 const modelOf = (screen) => screen.split("\n").filter((l) => l.trim()).slice(-4).join(" ")
   .match(/\b((?:gpt|claude|o\d)[\w.-]*(?:\s+(?:minimal|low|medium|high|xhigh|max))?)\s+·/i)?.[1];
 
+// What the task list last heard, by machine, for the chat panes: the list and the panes run in one script, so a pane
+// needn't ask the task's machine again. Each look at another machine crosses the same link your typing to its
+// terminals does.
+const HEARD = { at: 0, byMachine: {} };
+
 export default class Tasks extends View {
   init(_props, cx) {
     this.view = props()?.view ?? null; // a chat pane in a task's (or the orchestrator's) tab
@@ -184,6 +189,7 @@ export default class Tasks extends View {
         } catch {}
       }));
       this.byMachine = heard;
+      Object.assign(HEARD, { at: Date.now(), byMachine: heard });
       this.tasks = Object.values(heard).flat();
       // A computer that is only a window onto others needs no drovr of its own: complain only if no machine answered,
       // even while an old list is still shown (drovr broken by an update, say, would otherwise go unnoticed).
@@ -698,11 +704,16 @@ export default class Tasks extends View {
     cx.spawn(async (cx) => {
       try {
         const orch = kind === "orchestrator";
+        // The task as the list last heard it, if that's fresh; else asked of its machine.
+        const fresh = Date.now() - HEARD.at < 3 * EVERY ? HEARD.byMachine[on ?? ""] : null;
+        // The agent's screen only says two things here: the question it is stuck on, and its model. So read it
+        // while it asks something, and otherwise once a minute.
+        const readScreen = this.to && (this.state(this.to) === "blocked" || !this.screen || Date.now() - (this.screenAt ?? 0) > 60000);
         const [chat, ls, screen] = await Promise.all([
           exec("drovr", ["chat", ...(orch ? ["--orchestrator"] : [id]), "--json", "--last", "30"], { on, timeout: 15000 }),
-          orch ? null : exec("drovr", ["ls", "--json"], { on, timeout: 10000 }),
-          this.to ? exec("hc", ["read", this.to, "--lines", "40"], { on, timeout: 10000 }) : null]);
-        if (screen?.code === 0) this.screen = screen.stdout;
+          orch || fresh ? null : exec("drovr", ["ls", "--json"], { on, timeout: 10000 }),
+          readScreen ? exec("hc", ["read", this.to, "--lines", "40"], { on, timeout: 10000 }) : null]);
+        if (screen?.code === 0) { this.screen = screen.stdout; this.screenAt = Date.now(); }
         if (chat.code === 0) {
           const turns = JSON.parse(chat.stdout);
           if (JSON.stringify(turns) !== JSON.stringify(this.turns)) {
@@ -713,7 +724,7 @@ export default class Tasks extends View {
           }
         }
         this.said = chat.code === 0 ? null : chat.stderr.trim();
-        const t = ls?.code === 0 ? JSON.parse(ls.stdout).find((x) => x.id === id) : null;
+        const t = (fresh ?? (ls?.code === 0 ? JSON.parse(ls.stdout) : [])).find((x) => x.id === id) ?? null;
         if (t) {
           this.task = t;
           // The orchestrator too, so you can tell it about this task (for example "carry on").
