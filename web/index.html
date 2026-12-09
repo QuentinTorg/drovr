@@ -1,0 +1,397 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#111317">
+<title>drovr</title>
+<style>
+  :root { --bg:#111317; --panel:#181b20; --hover:#22262d; --sel:#2a3140; --line:#2c313a; --fg:#e6e8eb; --muted:#a3a9b3;
+          --dim:#6e7681; --accent:#7aa2f7; --done:#73c991; --bad:#f7768e; --you:#26324a; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--fg); font:15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  button { font:inherit; color:inherit; background:none; border:0; padding:0; cursor:pointer; }
+  a { color:var(--accent); }
+  #app { display:grid; height:100dvh; grid-template-columns: 1fr; }
+  #list, #chat { min-height:0; overflow:hidden; display:flex; flex-direction:column; }
+  /* Phone: one screen at a time. Wide: the list beside the chat, like the app. */
+  body:not(.chatting) #chat { display:none; }
+  body.chatting #list { display:none; }
+  @media (min-width: 900px) {
+    #app { grid-template-columns: 340px 1fr; }
+    body #list { display:flex; border-right:1px solid var(--line); }
+    body #chat { display:flex; }
+    .back { display:none !important; }
+  }
+  header { display:flex; align-items:center; gap:8px; padding:12px 14px 8px; padding-top:max(12px, env(safe-area-inset-top)); background:var(--panel); }
+  header h1 { flex:1; margin:0; font-size:17px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .scroll { flex:1; min-height:0; overflow-y:auto; -webkit-overflow-scrolling:touch; }
+  .pill { padding:4px 10px; border-radius:999px; font-size:13px; color:var(--accent); }
+  .pill:hover, .pill:active { background:var(--hover); }
+  .pill.on { background:var(--sel); color:var(--fg); }
+  .bar { display:flex; gap:4px; align-items:center; padding:4px 12px 8px; background:var(--panel); font-size:13px; color:var(--dim); flex-wrap:wrap; }
+  .orch { display:flex; gap:8px; align-items:center; margin:8px 10px 0; padding:10px 12px; border-radius:10px; background:var(--hover); width:calc(100% - 20px); text-align:left; }
+  .orch.sel { background:var(--sel); }
+  .group { padding:14px 14px 4px; font-size:12px; font-weight:600; display:flex; justify-content:space-between; text-transform:uppercase; letter-spacing:.04em; }
+  .task { display:block; width:100%; text-align:left; padding:10px 14px; border-radius:10px; }
+  .task:hover { background:var(--hover); }
+  .task.sel { background:var(--sel); }
+  .row1 { display:flex; gap:8px; align-items:baseline; }
+  .mark { width:12px; flex:none; text-align:center; }
+  .name { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .repo { flex:none; max-width:40%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; color:var(--dim); }
+  .ask { padding-left:20px; font-size:13px; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .open .ask { white-space:normal; }
+  .prs { padding-left:20px; display:flex; gap:8px; flex-wrap:wrap; font-size:13px; }
+  .prs a { text-decoration:none; }
+  .prs a.ready { color:var(--done); } .prs a.bad { color:var(--bad); } .prs a.wait { color:var(--muted); } .prs a.gone { color:var(--dim); text-decoration:line-through; }
+  .more { margin:2px 10px 8px 34px; font-size:13px; color:var(--muted); }
+  .more .summary { margin:6px 0; }
+  .controls { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px; }
+  .btn { padding:6px 12px; border-radius:8px; background:var(--hover); color:var(--accent); font-size:13px; }
+  .btn.main { background:var(--accent); color:#0b1020; font-weight:600; }
+  .btn.warn { color:var(--bad); }
+  .confirm { margin-top:8px; padding:8px; border-radius:8px; background:var(--hover); color:var(--fg); }
+  .tabs { display:flex; gap:4px; padding:0 10px 8px; background:var(--panel); overflow-x:auto; border-bottom:1px solid var(--line); }
+  .tab { padding:6px 12px; border-radius:8px; font-size:14px; color:var(--muted); white-space:nowrap; }
+  .tab.on { background:var(--sel); color:var(--fg); }
+  .tab .st { font-size:11px; color:var(--dim); margin-left:4px; }
+  .msgs { padding:8px 12px 12px; display:flex; flex-direction:column; }
+  .who { font-size:12px; color:var(--dim); margin:12px 4px 3px; }
+  .who b { color:var(--muted); font-weight:600; }
+  .bub { max-width:min(85%, 760px); padding:8px 12px; border-radius:14px; background:var(--hover); overflow-wrap:anywhere; }
+  .bub.reply { background:var(--panel); border:1px solid var(--line); }
+  .mine { align-self:flex-end; text-align:right; } .bub.mine { background:var(--you); text-align:left; }
+  .note { font-size:13px; color:var(--dim); margin:6px 4px; }
+  .state { align-self:center; font-size:12px; color:var(--dim); margin:10px 0; }
+  .bub p { margin:0 0 6px; } .bub p:last-child { margin:0; }
+  .bub pre { background:var(--bg); padding:8px; border-radius:8px; overflow-x:auto; font-size:12.5px; }
+  .bub code { font-size:12.5px; background:var(--bg); padding:1px 4px; border-radius:4px; }
+  .bub pre code { background:none; padding:0; }
+  .asking { margin:0 10px 8px; padding:8px; border-radius:10px; background:var(--panel); font-size:13px; }
+  .asking pre { margin:4px 0; font-size:11.5px; color:var(--muted); white-space:pre-wrap; max-height:40vh; overflow:auto; }
+  .compose { padding:8px 10px; padding-bottom:max(10px, env(safe-area-inset-bottom)); background:var(--panel); border-top:1px solid var(--line); }
+  .compose .to { font-size:12px; color:var(--dim); margin:0 2px 6px; display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .compose form { display:flex; gap:8px; align-items:flex-end; }
+  textarea, input { flex:1; resize:none; font:inherit; color:var(--fg); background:var(--bg); border:1px solid var(--line); border-radius:12px; padding:9px 12px; max-height:40vh; }
+  .send { padding:9px 16px; border-radius:12px; background:var(--accent); color:#0b1020; font-weight:600; }
+  .err { color:var(--bad); font-size:13px; padding:6px 14px; }
+  .empty { color:var(--dim); padding:20px 14px; }
+  .add { padding:14px; display:flex; flex-direction:column; gap:10px; max-width:640px; }
+  label.chk { display:flex; gap:6px; align-items:center; }
+</style>
+</head>
+<body>
+<div id="app">
+  <section id="list"></section>
+  <section id="chat"></section>
+</div>
+<script>
+"use strict";
+// One page, two screens: the task list, and one task's chats (a tab per agent, the orchestrator, and + for another).
+// Where you are lives in the address (#t/<task>/<role>, #orchestrator) so back and reload keep it.
+const S = { tasks: [], orch: {}, held: {}, open: null, sort: localStorage.sort || "status", confirm: null, err: null,
+            chat: [], chatKey: null, screen: "", hold: true, notes: false, busy: false };
+const $ = (sel) => document.querySelector(sel);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const brief = (t) => (t ?? "").match(/^(.+?[.?!])(\s|$)/s)?.[1] ?? (t ?? "");
+const working = (t) => / (working|finished)$/.test(t.doing ?? "");
+const blocked = (t) => (t.doing ?? "").endsWith(" blocked");
+const stage = (t) => (t.mark === "you" || t.mark === "error" || blocked(t) ? "you" : t.status?.next === "nobody" && !working(t) ? "done" : "busy");
+const OPEN = (p) => p.state === "open" || p.state === "draft";
+
+async function api(path, body) {
+  const r = await fetch(path, body ? { method: "POST", headers: { "Content-Type": "application/json", "X-Drovr": "1" }, body: JSON.stringify(body) } : {});
+  const j = await r.json().catch(() => ({ error: `HTTP ${r.status}` }));
+  if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+  return j;
+}
+
+// A little Markdown, after escaping everything: code blocks, inline code, bold, web links, and #N for the task's PRs.
+function md(text, prs = []) {
+  const url = Object.fromEntries(prs.map((p) => [String(p.number), p.url]));
+  const parts = String(text ?? "").split(/```[^\n]*\n?([\s\S]*?)```/);
+  return parts.map((part, i) => {
+    if (i % 2) return `<pre><code>${esc(part)}</code></pre>`;
+    return esc(part).split(/\n{2,}/).map((p) => `<p>${p
+      .replace(/`([^`\n]+)`/g, "<code>$1</code>")
+      .replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>")
+      .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
+      .replace(/(^|[\s(])(https?:\/\/[^\s<)]*[^\s<).,;:!?'"])/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>')
+      .replace(/(^|[\s(])#(\d+)\b/g, (m, pre, n) => (url[n] ? `${pre}<a href="${esc(url[n])}" target="_blank" rel="noopener">#${n}</a>` : m))
+      .replace(/\n/g, "<br>")}</p>`).join("");
+  }).join("");
+}
+
+function route() {
+  const h = location.hash.slice(1).split("/").map(decodeURIComponent);
+  if (h[0] === "orchestrator") return { task: "orchestrator", role: "orchestrator" };
+  if (h[0] === "t" && h[1]) return { task: h[1], role: h[2] || null };
+  return null;
+}
+const go = (task, role) => { location.hash = task === "orchestrator" ? "#orchestrator" : `#t/${encodeURIComponent(task)}${role ? "/" + encodeURIComponent(role) : ""}`; };
+
+// ---------- the list ----------
+
+function prLink(p) {
+  const cls = !OPEN(p) ? "gone" : !p.wait || p.wait === "draft" ? "ready" : p.conflicts || p.checks === "fail" || p.review === "changes" ? "bad" : "wait";
+  const tip = [p.state, OPEN(p) && p.review === "passed" && "review passed", p.wait !== p.state && p.wait].filter(Boolean).join(", ");
+  return `<a class="${cls}" href="${esc(p.url)}" target="_blank" rel="noopener" title="${esc(tip)}">#${p.number}${OPEN(p) && p.review === "passed" ? "✓" : ""}</a>`;
+}
+
+function taskRow(t, showRepo) {
+  const s = t.status ?? {}, open = S.open === t.id, here = route()?.task === t.id;
+  const mine = t.mark === "you" || t.mark === "error";
+  const mark = t.mark === "error" ? `<span style="color:var(--bad)">!</span>` : mine ? `<span style="color:var(--accent)">●</span>`
+    : blocked(t) ? `<span style="color:var(--accent)">?</span>` : t.mark === "parked" ? "z" : working(t) ? `<span style="color:var(--muted)">…</span>`
+    : stage(t) === "done" ? `<span style="color:var(--done)">✓</span>` : `<span style="color:var(--dim)">·</span>`;
+  const ask = t.error ? `status failed: ${t.error}` : blocked(t) ? `${t.doing.split(" ")[0]} is asking something — open its chat`
+    : working(t) && (t.mark === "" || t.mark === "waiting") ? `${t.doing}…` : (open ? s.ask : brief(s.ask)) || "no status yet";
+  const prs = (t.prs ?? []).filter((p) => open || OPEN(p));
+  const live = (t.agents ?? []).some((a) => !a.ended);
+  const allow = (k) => (t.allow ?? []).includes(k);
+  let more = "";
+  if (open) {
+    more = `<div class="more">
+      ${s.summary ? `<div class="summary">${md(s.summary, t.prs)}</div>` : ""}
+      <div class="controls">
+        <button class="btn main" data-act="chat" data-task="${esc(t.id)}">Open chat</button>
+        ${t.status?.flagged && / steps without you; continue\?/.test(s.ask ?? "") ? `<button class="btn" data-act="continue" data-task="${esc(t.id)}">Continue</button>` : ""}
+        <button class="btn" data-act="${live ? "park" : "resume"}" data-task="${esc(t.id)}">${live ? "Park" : "Resume"}</button>
+        <button class="btn" data-act="allow" data-what="review" data-off="${allow("review") ? 1 : ""}" data-task="${esc(t.id)}">${allow("review") ? "☑" : "☐"} auto review</button>
+        <button class="btn" data-act="allow" data-what="merge" data-off="${allow("merge") ? 1 : ""}" data-task="${esc(t.id)}">${allow("merge") ? "☑" : "☐"} may merge</button>
+        <button class="btn warn" data-act="close?" data-task="${esc(t.id)}">Close…</button>
+      </div>
+      ${S.confirm?.task === t.id ? `<div class="confirm">${esc(S.confirm.text)}
+        <div class="controls"><button class="btn warn" data-act="close" data-force="${S.confirm.force ? 1 : ""}" data-task="${esc(t.id)}">${S.confirm.force ? "Discard and close" : "Close"}</button>
+        <button class="btn" data-act="cancel">Cancel</button></div></div>` : ""}
+    </div>`;
+  }
+  return `<div class="${open ? "open" : ""}"><button class="task ${here ? "sel" : ""}" data-act="open" data-task="${esc(t.id)}">
+      <div class="row1"><span class="mark">${mark}</span><span class="name" style="${mine ? "font-weight:600" : "color:var(--muted)"}">${esc(t.name)}</span>
+        ${showRepo ? `<span class="repo">${esc(t.repo_name)}</span>` : ""}</div>
+      <div class="ask">${esc(ask)}</div>
+    </button>
+    ${prs.length ? `<div class="prs" style="padding:0 14px 6px 34px">${prs.map(prLink).join("")}</div>` : ""}
+    ${more}</div>`;
+}
+
+function renderList() {
+  const tasks = S.tasks.filter((t) => t.mark !== "parked"), parked = S.tasks.filter((t) => t.mark === "parked");
+  const sorted = (ts) => ts.sort((a, b) => a.name.localeCompare(b.name));
+  let groups;
+  if (S.sort === "repo") {
+    const repos = [...new Set(tasks.map((t) => t.repo_name))].sort();
+    groups = repos.map((r) => [r, "var(--dim)", sorted(tasks.filter((t) => t.repo_name === r)), false]);
+  } else {
+    groups = [["Needs you", "var(--accent)", "you"], ["In progress", "var(--muted)", "busy"], ["Done", "var(--done)", "done"]]
+      .map(([label, color, key]) => [label, color, sorted(tasks.filter((t) => stage(t) === key)), true]);
+  }
+  const o = S.orch;
+  $("#list").innerHTML = `
+    <header><h1>Tasks</h1></header>
+    <div class="bar" style="padding-top:0">
+      <button class="orch ${route()?.task === "orchestrator" ? "sel" : ""}" data-act="orch">✦ <span style="flex:1">Orchestrator</span>
+        <span style="font-size:12px;color:var(--dim)">${o.live ? esc(o.state ?? "") : "not running"}</span></button>
+    </div>
+    <div class="bar">sort <button class="pill ${S.sort === "status" ? "on" : ""}" data-act="sort" data-sort="status">status</button>
+      <button class="pill ${S.sort === "repo" ? "on" : ""}" data-act="sort" data-sort="repo">repo</button></div>
+    ${S.err ? `<div class="err">${esc(S.err)}</div>` : ""}
+    <div class="scroll">
+      ${groups.filter((g) => g[2].length).map(([label, color, ts, showRepo]) => `<div class="group" style="color:${color}"><span>${esc(label)}</span><span>${ts.length}</span></div>${ts.map((t) => taskRow(t, showRepo)).join("")}`).join("")}
+      ${!S.tasks.length ? `<div class="empty">No tasks yet. Ask the orchestrator to start one.</div>` : ""}
+      ${parked.length ? `<div class="group" style="color:var(--dim)"><span>Parked</span><span>${parked.length}</span></div>${sorted(parked).map((t) => taskRow(t, true)).join("")}` : ""}
+    </div>`;
+}
+
+// ---------- one task's chats ----------
+
+function chatAgents(r) {
+  if (r.task === "orchestrator") return [{ role: "orchestrator", terminal: "drovr-orchestrator", state: S.orch.state }];
+  const t = S.tasks.find((x) => x.id === r.task);
+  return [...(t?.agents ?? []).filter((a) => !a.ended), { role: "orchestrator", terminal: "drovr-orchestrator", state: S.orch.state }];
+}
+
+function renderChat() {
+  const r = route();
+  if (!r) { $("#chat").innerHTML = `<div class="empty">Pick a task, or the orchestrator.</div>`; return; }
+  const t = S.tasks.find((x) => x.id === r.task);
+  const agents = chatAgents(r);
+  const role = r.role ?? (agents.find((a) => a.role === "author") ?? agents[0])?.role;
+  const adding = role === "+";
+  const agent = agents.find((a) => a.role === role);
+  // Each agent's tab shows its own turns; the orchestrator's tab shows the orchestrator's chat.
+  const items = [];
+  for (const turn of S.chat) {
+    if (turn.role !== role) continue;
+    for (const m of turn.msgs) if (S.notes || m.kind !== "note") items.push(m);
+    if (!turn.done) items.push({ kind: "state", text: `${turn.role} is working…` });
+  }
+  const time = (ts) => (ts ?? "").slice(11, 16);
+  const bubbles = items.map((m) => {
+    if (m.kind === "state") return `<div class="state">${esc(m.text)}</div>`;
+    if (m.kind === "note") return `<div class="note">${esc(m.from)}, working: ${esc(m.text)}</div>`;
+    const you = m.kind === "to" && m.from === "person";
+    const head = m.kind === "to" ? `${you ? "you" : m.from} → ${m.to}` : m.from;
+    return `<div class="who ${you ? "mine" : ""}"><b>${esc(head)}</b> ${time(m.ts)}</div>
+      <div class="bub ${m.kind === "reply" ? "reply" : ""} ${you ? "mine" : ""}">${md(m.text, t?.prs)}</div>`;
+  }).join("");
+  const held = agent ? S.held[agent.terminal] : 0;
+  const scroller = $("#chat .scroll");
+  const atEnd = !scroller || scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 60;
+  const draft = $("#box")?.value ?? "";
+  $("#chat").innerHTML = `
+    <header><button class="pill back" data-act="back">‹ Tasks</button><h1>${esc(r.task === "orchestrator" ? "Orchestrator" : t?.name ?? r.task)}</h1></header>
+    <div class="tabs">
+      ${agents.map((a) => `<button class="tab ${a.role === role ? "on" : ""}" data-act="tab" data-role="${esc(a.role)}">${esc(a.role)}<span class="st">${esc(a.state ?? "")}</span></button>`).join("")}
+      ${r.task !== "orchestrator" ? `<button class="tab ${adding ? "on" : ""}" data-act="tab" data-role="+" title="add an agent">+</button>` : ""}
+    </div>
+    ${adding ? `<div class="scroll"><form class="add" id="addform">
+        <div style="color:var(--muted);font-size:14px">Start another agent on this task, in its worktree.</div>
+        <input name="role" placeholder="role, e.g. reviewer or tester" autocomplete="off" required pattern="[a-z][a-z0-9-]{0,19}">
+        <textarea name="prompt" rows="4" placeholder="What it should do first"></textarea>
+        <div><button class="send" type="submit">Start</button></div>
+        ${S.err ? `<div class="err" style="padding:0">${esc(S.err)}</div>` : ""}
+      </form></div>`
+    : `<div class="scroll"><div class="msgs">${bubbles || `<div class="empty">Nothing yet.</div>`}</div></div>
+    ${agent?.state === "blocked" ? `<div class="asking"><div style="color:var(--accent)">${esc(role)} is asking — answer with these keys:</div>
+      <pre>${esc(S.screen.split("\n").filter((l) => l.trim()).slice(-14).join("\n"))}</pre>
+      <div class="controls">${["1", "2", "3", "y", "n", "enter", "esc", "up", "down"].map((k) => `<button class="btn" data-act="key" data-key="${k}">${k}</button>`).join("")}</div></div>` : ""}
+    ${S.err ? `<div class="err">${esc(S.err)}</div>` : ""}
+    <div class="compose">
+      <div class="to">to <b style="color:var(--fg)">${esc(role ?? "nobody")}</b>
+        <label class="chk"><input type="checkbox" id="hold" ${S.hold ? "checked" : ""} style="flex:none"> hold until it finishes</label>
+        <label class="chk"><input type="checkbox" id="notes" ${S.notes ? "checked" : ""} style="flex:none"> working notes</label>
+        ${held ? `<span>${held} held <button class="pill" data-act="held-send">send now</button><button class="pill" data-act="held-drop">drop</button></span>` : ""}
+      </div>
+      <form id="sendform"><textarea id="box" rows="1" placeholder="Message — the whole of it is sent at once" ${agent ? "" : "disabled"}></textarea>
+        <button class="send" type="submit" ${agent ? "" : "disabled"}>Send</button></form>
+    </div>`}`;
+  const box = $("#box");
+  if (box) { box.value = draft; grow(box); }
+  const sc = $("#chat .scroll");
+  if (sc && (atEnd || S.jump)) sc.scrollTop = sc.scrollHeight;
+  S.jump = false;
+}
+
+function grow(el) { el.style.height = "auto"; el.style.height = Math.min(el.scrollHeight, window.innerHeight * 0.4) + "px"; }
+
+// ---------- loading ----------
+
+async function loadTasks() {
+  try {
+    const j = await api("/api/tasks");
+    S.tasks = j.tasks; S.orch = j.orchestrator; S.held = j.held; S.err = null;
+  } catch (e) { S.err = e.message; }
+}
+
+async function loadChat() {
+  const r = route();
+  if (!r) return;
+  const key = r.role === "orchestrator" ? "orchestrator" : r.task; // the orchestrator's tab reads its own chat
+  try {
+    const turns = await api(`/api/chat?task=${encodeURIComponent(key)}`);
+    const now = route();
+    if (key !== (now?.role === "orchestrator" ? "orchestrator" : now?.task)) return;
+    if (S.chatKey !== key) S.jump = true;
+    S.chat = turns; S.chatKey = key;
+    const agent = chatAgents(r).find((a) => a.role === (r.role ?? "author"));
+    S.screen = agent?.state === "blocked" ? (await api(`/api/screen?task=${encodeURIComponent(r.task)}&to=${encodeURIComponent(agent.terminal)}`)).screen : "";
+  } catch (e) { S.err = e.message; }
+}
+
+// Not while typing in the box or the add form, so a redraw never eats what you wrote or your cursor.
+const typing = () => ["box", "addform"].some((id) => document.activeElement?.closest?.(`#${id}`) || document.activeElement?.id === id);
+function render() { renderList(); if (!typing()) renderChat(); }
+
+async function tick() {
+  await Promise.all([loadTasks(), loadChat()]);
+  render();
+}
+
+// ---------- actions ----------
+
+async function act(body, after) {
+  if (S.busy) return;
+  S.busy = true; S.err = null;
+  try { await api("/api/act", body); if (after) after(); }
+  catch (e) {
+    // Refused because something would be lost: ask again, now offering to discard it.
+    const lost = body.verb === "close" && e.message.match(/not closing '[^']*': (.*)\. Use --force to discard\.$/)?.[1];
+    if (lost) S.confirm = { task: body.task, force: true, text: `${lost[0].toUpperCase() + lost.slice(1)}. Discard it?` };
+    else S.err = e.message;
+  }
+  S.busy = false;
+  await tick();
+}
+
+document.addEventListener("click", async (ev) => {
+  const b = ev.target.closest("[data-act]");
+  if (!b) return;
+  const d = b.dataset, r = route();
+  switch (d.act) {
+    case "open": S.open = S.open === d.task ? null : d.task; S.confirm = null; if (window.innerWidth >= 900 && S.open) go(d.task); render(); break;
+    case "chat": go(d.task); break;
+    case "orch": go("orchestrator"); break;
+    case "back": location.hash = ""; break;
+    case "sort": S.sort = localStorage.sort = d.sort; render(); break;
+    case "tab": go(r.task, d.role); break;
+    case "close?": S.confirm = { task: d.task, force: false, text: "Close? Ends its agents and removes its worktree." }; render(); break;
+    case "cancel": S.confirm = null; render(); break;
+    case "close": act({ verb: "close", task: d.task, force: !!d.force }, () => { S.confirm = null; S.open = null; }); break;
+    case "allow": act({ verb: "allow", task: d.task, what: d.what, off: !!d.off }); break;
+    case "park": case "resume": case "continue": act({ verb: d.act, task: d.task }); break;
+    case "key": {
+      const agent = chatAgents(r).find((a) => a.role === (r.role ?? "author"));
+      try { await api("/api/keys", { task: r.task, to: agent.terminal, key: d.key }); } catch (e) { S.err = e.message; }
+      await tick(); break;
+    }
+    case "held-send": case "held-drop": {
+      const agent = chatAgents(r).find((a) => a.role === (r.role ?? "author"));
+      try { await api("/api/held", { task: r.task === "orchestrator" ? null : r.task, to: agent.terminal, send: d.act === "held-send" }); } catch (e) { S.err = e.message; }
+      await tick(); break;
+    }
+  }
+});
+
+document.addEventListener("change", (ev) => {
+  if (ev.target.id === "hold") S.hold = ev.target.checked;
+  if (ev.target.id === "notes") { S.notes = ev.target.checked; renderChat(); }
+});
+document.addEventListener("input", (ev) => { if (ev.target.id === "box") grow(ev.target); });
+// Enter sends on a keyboard; Shift+Enter is a new line. On a phone, the Send button.
+document.addEventListener("keydown", (ev) => {
+  if (ev.target.id === "box" && ev.key === "Enter" && !ev.shiftKey && !ev.isComposing && window.matchMedia("(pointer: fine)").matches) {
+    ev.preventDefault(); $("#sendform").requestSubmit();
+  }
+});
+
+document.addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const r = route();
+  if (ev.target.id === "sendform") {
+    const box = $("#box"), text = box.value.trim();
+    const agent = chatAgents(r).find((a) => a.role === (r.role ?? (chatAgents(r).find((x) => x.role === "author") ?? chatAgents(r)[0])?.role));
+    if (!text || !agent) return;
+    try {
+      await api("/api/send", { task: r.task === "orchestrator" ? null : r.task, to: agent.terminal, text, hold: S.hold });
+      box.value = ""; S.err = null; S.jump = true; box.blur();
+    } catch (e) { S.err = e.message; }
+    await tick();
+  }
+  if (ev.target.id === "addform") {
+    const f = new FormData(ev.target);
+    try {
+      await api("/api/add", { task: r.task, role: f.get("role"), prompt: f.get("prompt") });
+      S.err = null; document.activeElement?.blur(); await loadTasks(); go(r.task, f.get("role"));
+    } catch (e) { S.err = e.message; renderChat(); }
+  }
+});
+
+window.addEventListener("hashchange", () => { S.chat = []; S.screen = ""; S.err = null; render(); tick(); });
+setInterval(() => { if (!document.hidden) tick(); }, 4000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) tick(); });
+tick();
+</script>
+</body>
+</html>

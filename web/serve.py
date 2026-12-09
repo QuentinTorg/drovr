@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+"""drovr's web page: the task list and chats, for a phone or any browser on your tailnet.
+
+It listens on this computer only. Tailscale Serve puts it on your tailnet over HTTPS and tells it who is
+asking (the Tailscale-User-Login header, which tailscaled sets and a client cannot); it answers only the
+Tailscale account this computer is logged in as, or DROVR_WEB_OWNER. Everything it does goes through the
+same `drovr` and `hc` commands the Herdr panel uses.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+HERE = Path(__file__).resolve().parent
+DROVR = str(HERE.parent / "bin" / "drovr")
+PORT = int(os.environ.get("DROVR_WEB_PORT", "8377"))
+ORCH = "drovr-orchestrator"
+KEYS = {"1", "2", "3", "y", "n", "enter", "esc", "up", "down"}
+VERBS = {"park", "resume", "continue", "close", "allow"}
+
+
+def run(*cmd, timeout=60):
+    try:
+        r = subprocess.run(cmd, text=True, capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return 1, "", f"{cmd[0]} took too long"
+    return r.returncode, r.stdout, r.stderr.strip().removeprefix("drovr: ")
+
+
+def owner():
+    """The Tailscale login allowed in: DROVR_WEB_OWNER, else the account this computer is logged in as."""
+    if os.environ.get("DROVR_WEB_OWNER"):
+        return os.environ["DROVR_WEB_OWNER"]
+    code, out, _ = run("tailscale", "status", "--json", timeout=15)
+    try:
+        d = json.loads(out)
+        return d["User"][str(d["Self"]["UserID"])]["LoginName"]
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def terminals():
+    """hc's live terminals: address and name -> status."""
+    code, out, _ = run("hc", "ls", "--json", timeout=15)
+    try:
+        ts = json.loads(out).get("terminals", [])
+    except (ValueError, AttributeError):
+        return {}
+    states = {}
+    for t in ts:
+        states[t["address"]] = t.get("status")
+        if t.get("name"):
+            states[t["name"]] = t.get("status")
+    return states
+
+
+def tasks():
+    code, out, err = run(DROVR, "ls", "--json", timeout=30)
+    if code:
+        raise RuntimeError(err or "drovr ls failed")
+    return json.loads(out)
+
+
+def task(tid):
+    return next((t for t in tasks() if t["id"] == tid), None)
+
+
+# Messages written while their agent works wait here until it is idle, so they do not land mid-turn.
+held, held_lock = {}, threading.Lock()
+
+
+def send(to, text):
+    code, _, err = run("hc", "send", to, "--", text, timeout=120)
+    return None if code == 0 else (err or "hc send failed")
+
+
+def release_held():
+    while True:
+        time.sleep(3)
+        with held_lock:
+            waiting = list(held)
+        if not waiting:
+            continue
+        states = terminals()
+        for to in waiting:
+            if states.get(to) in ("idle", "done"):
+                with held_lock:
+                    texts = held.pop(to, [])
+                if texts and send(to, "\n\n".join(texts)):
+                    with held_lock:
+                        held[to] = texts + held.get(to, [])
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "drovr-web"
+
+    def log_message(self, fmt, *args):  # quiet: the journal gets errors only
+        pass
+
+    def allowed(self):
+        who = self.headers.get("Tailscale-User-Login")
+        if not who or who != self.server.owner:
+            self.reply(403, {"error": "not yours"})
+            return False
+        return True
+
+    def reply(self, code, body, kind="application/json"):
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if not self.allowed():
+            return
+        url = urlparse(self.path)
+        q = {k: v[0] for k, v in parse_qs(url.query).items()}
+        try:
+            if url.path in ("/", "/index.html"):
+                return self.reply(200, (HERE / "index.html").read_bytes(), "text/html; charset=utf-8")
+            if url.path == "/api/tasks":
+                states = terminals()
+                with held_lock:
+                    hold = {k: len(v) for k, v in held.items()}
+                return self.reply(200, {"tasks": tasks(), "orchestrator": {"state": states.get(ORCH), "live": ORCH in states}, "held": hold})
+            if url.path == "/api/chat":
+                args = ["--orchestrator"] if q.get("task") == "orchestrator" else [q.get("task", "")]
+                code, out, err = run(DROVR, "chat", *args, "--json", "--last", "40", timeout=30)
+                return self.reply(200, json.loads(out)) if code == 0 else self.reply(400, {"error": err})
+            if url.path == "/api/screen":
+                to = self.target(q.get("task"), q.get("to"))
+                code, out, err = run("hc", "read", to, "--lines", "40", timeout=15)
+                return self.reply(200, {"screen": out if code == 0 else ""})
+            if url.path == "/api/settings":
+                code, out, err = run(DROVR, "set", "--json", timeout=15)
+                return self.reply(200, json.loads(out)) if code == 0 else self.reply(400, {"error": err})
+            self.reply(404, {"error": "no such page"})
+        except (ValueError, RuntimeError) as e:
+            self.reply(400, {"error": str(e)})
+
+    def do_POST(self):
+        if not self.allowed():
+            return
+        # A page on another site cannot set this header without the browser asking first, and nothing here says yes.
+        if self.headers.get("X-Drovr") != "1":
+            return self.reply(403, {"error": "missing X-Drovr header"})
+        try:
+            body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 200_000)) or b"{}")
+            path = urlparse(self.path).path
+            if path == "/api/send":
+                to = self.target(body.get("task"), body.get("to"))
+                text = str(body.get("text") or "").strip()
+                if not text:
+                    return self.reply(400, {"error": "nothing to send"})
+                if body.get("task") and to == ORCH:  # say which task, as the panel does
+                    t = task(body["task"])
+                    text = f"About task {t['id']} ({t['name']}): {text}"
+                if body.get("hold") and terminals().get(to) == "working":
+                    with held_lock:
+                        held.setdefault(to, []).append(text)
+                    return self.reply(200, {"held": True})
+                err = send(to, text)
+                return self.reply(200, {"ok": True}) if not err else self.reply(400, {"error": err})
+            if path == "/api/held":  # send now, or drop
+                to = self.target(body.get("task"), body.get("to"))
+                with held_lock:
+                    texts = held.pop(to, [])
+                err = send(to, "\n\n".join(texts)) if texts and body.get("send") else None
+                return self.reply(200, {"ok": True}) if not err else self.reply(400, {"error": err})
+            if path == "/api/keys":
+                to = self.target(body.get("task"), body.get("to"))
+                if body.get("key") not in KEYS:
+                    return self.reply(400, {"error": "not a key this page sends"})
+                code, _, err = run("hc", "keys", to, body["key"], timeout=15)
+                return self.reply(200, {"ok": True}) if code == 0 else self.reply(400, {"error": err})
+            if path == "/api/act":
+                verb, t = body.get("verb"), task(str(body.get("task")))
+                if verb not in VERBS or not t:
+                    return self.reply(400, {"error": "unknown action or task"})
+                extra = []
+                if verb == "allow":
+                    if body.get("what") not in ("review", "merge"):
+                        return self.reply(400, {"error": "allow review or merge"})
+                    extra = [body["what"]] + (["--off"] if body.get("off") else [])
+                if verb == "close" and body.get("force"):
+                    extra = ["--force"]
+                code, out, err = run(DROVR, verb, t["id"], *extra, timeout=120)
+                return self.reply(200, {"ok": True}) if code == 0 else self.reply(400, {"error": err})
+            if path == "/api/add":
+                t, role = task(str(body.get("task"))), str(body.get("role") or "")
+                if not t or not re.fullmatch(r"[a-z][a-z0-9-]{0,19}", role):
+                    return self.reply(400, {"error": "a task and a short role name (letters, digits, -)"})
+                prompt = str(body.get("prompt") or "").strip()
+                code, out, err = run(DROVR, "add", t["id"], role, *([prompt] if prompt else []), timeout=180)
+                return self.reply(200, {"ok": True}) if code == 0 else self.reply(400, {"error": err})
+            self.reply(404, {"error": "no such action"})
+        except (ValueError, RuntimeError, TypeError) as e:
+            self.reply(400, {"error": str(e)})
+
+    def target(self, tid, to):
+        """Only the orchestrator, or a running agent of the named task."""
+        if to == ORCH:
+            return ORCH
+        t = task(str(tid)) if tid else None
+        if not t or not any(a["terminal"] == to and not a.get("ended") for a in t["agents"]):
+            raise ValueError("not one of this task's running agents")
+        return to
+
+
+def main():
+    who = owner()
+    if not who:
+        sys.exit("drovr web: cannot tell whose Tailscale account this is; set DROVR_WEB_OWNER")
+    srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    srv.owner = who
+    threading.Thread(target=release_held, daemon=True).start()
+    print(f"drovr web on 127.0.0.1:{PORT}, for {who} only", flush=True)
+    srv.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

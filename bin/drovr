@@ -1446,6 +1446,9 @@ def main():
     s.add_argument("task", nargs="?"); s.add_argument("--orchestrator", action="store_true", help="the orchestrator's own chat instead")
     s.add_argument("--json", action="store_true"); s.add_argument("--last", type=int, metavar="N", help="only the last N turns"); s.set_defaults(fn=cmd_chat)
 
+    s = sub.add_parser("web", help="serve the task list and chats to your own devices (see web/serve.py)")
+    s.set_defaults(fn=lambda a: os.execv(sys.executable, [sys.executable, str(Path(__file__).resolve().parent.parent / "web" / "serve.py")]))
+
     s = sub.add_parser("ls", help="tasks by repo with what each needs"); s.add_argument("--json", action="store_true"); s.set_defaults(fn=cmd_ls)
     s = sub.add_parser("show", help="one task's summary"); s.add_argument("task"); s.set_defaults(fn=cmd_show)
     s = sub.add_parser("status", help="refresh one task's status from its agents' chat"); s.add_argument("task")
