@@ -4,6 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#111317">
+<!-- Added to the Home Screen it opens full screen, without Safari's address bar. -->
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="drovr">
 <title>drovr</title>
 <style>
   :root { color-scheme: dark; --bg:#111317; --panel:#181b20; --hover:#22262d; --sel:#2a3140; --line:#2c313a; --fg:#e6e8eb; --muted:#a3a9b3;
@@ -72,8 +77,11 @@
   .asking pre { margin:4px 0; font-size:11.5px; color:var(--muted); white-space:pre-wrap; max-height:40vh; overflow:auto; }
   .compose { padding:8px 10px; padding-bottom:max(10px, env(safe-area-inset-bottom)); background:var(--panel); border-top:1px solid var(--line); }
   .compose .to { font-size:12px; color:var(--dim); margin:0 2px 6px; display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
-  .compose form { display:flex; gap:8px; align-items:flex-end; flex-wrap:wrap; }
-  .about { flex-basis:100%; font-size:12px; color:var(--accent); padding:0 4px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  /* The message gets the full width; the chip and the buttons sit under it. */
+  .compose form { display:flex; flex-direction:column; gap:6px; }
+  .compose form textarea { width:100%; box-sizing:border-box; }
+  .sendrow { display:flex; gap:8px; align-items:center; justify-content:flex-end; }
+  .about { flex:1; min-width:0; font-size:12px; color:var(--accent); padding:0 4px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .asking { border:1px solid var(--accent); }
   textarea, input { flex:1; resize:none; font:inherit; color:var(--fg); background:var(--bg); border:1px solid var(--line); border-radius:12px; padding:9px 12px; max-height:40vh; }
   .send { padding:9px 16px; border-radius:12px; background:var(--accent); color:#0b1020; font-weight:600; }
@@ -266,18 +274,27 @@ function renderChat() {
     <div class="compose">
       ${held ? `<div class="to">⏸ ${held} <button class="pill" data-act="held-send">send now</button><button class="pill" data-act="held-drop">drop</button></div>` : ""}
       <form id="sendform">
-        ${/* From a task, the orchestrator gets the message about that task. */ role === "orchestrator" && r.task !== "orchestrator" ? `<span class="about">▸ ${esc(t?.name ?? r.task)}</span>` : ""}
         <textarea id="box" rows="1" placeholder="Message" ${agent ? "" : "disabled"}></textarea>
+        <div class="sendrow">
+        ${/* From a task, the orchestrator gets the message about that task. */ role === "orchestrator" && r.task !== "orchestrator" ? `<span class="about">▸ ${esc(t?.name ?? r.task)}</span>` : ""}
         ${agent?.state === "working"
           // Mid-turn the message waits for the turn to end; interrupting is the deliberate, smaller choice.
           ? `<button class="send" type="submit" value="wait">Send when done</button><button class="btn" type="submit" value="now" title="interrupt its turn with this now" style="padding:9px 12px">Now</button>`
-          : `<button class="send" type="submit" ${agent ? "" : "disabled"}>Send</button>`}</form>
+          : `<button class="send" type="submit" ${agent ? "" : "disabled"}>Send</button>`}</div></form>
     </div>`}`;
   const box = $("#box");
   if (box) { box.value = draft; grow(box); }
   const sc = $("#chat .scroll");
   if (sc && (atEnd || S.jump)) sc.scrollTop = sc.scrollHeight;
   S.jump = false;
+}
+
+// iOS keeps the page full height under the keyboard and scrolls it, pushing the header off the top.
+// Fit the app to the part of the screen the keyboard leaves, and keep it pinned there.
+if (window.visualViewport) {
+  const fit = () => { $("#app").style.height = `${visualViewport.height}px`; window.scrollTo(0, 0); };
+  visualViewport.addEventListener("resize", fit);
+  visualViewport.addEventListener("scroll", () => window.scrollTo(0, 0));
 }
 
 function grow(el) { el.style.height = "auto"; el.style.height = Math.min(el.scrollHeight, window.innerHeight * 0.4) + "px"; }
