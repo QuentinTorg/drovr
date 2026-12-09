@@ -18,6 +18,8 @@ const MARK = { error: "!", you: "●", waiting: "○", parked: "z", "": "·" };
 const SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
 const working = (t) => /( working| finished)$/.test(t.doing ?? ""); // finished: a turn ended and the status is being read
 const blocked = (t) => (t.doing ?? "").endsWith(" blocked");
+// Where a task stands, for sorting by status: it needs you, it is under way, or nothing is left but closing it.
+const stage = (t) => (t.mark === "you" || t.mark === "error" || blocked(t) ? "you" : t.status?.next === "nobody" && !working(t) ? "done" : "busy");
 const OPEN = (p) => p.state === "open" || p.state === "draft";
 const opener = () => (window()?.platform === "macos" ? "open" : "xdg-open");
 // A tab's chat pane, made the first time it is wanted: beside its first terminal, named so it can be told
@@ -93,6 +95,7 @@ export default class Tasks extends View {
     this.problem = null;
     this.open = null; // the task whose summary is shown
     this.parked = false; // whether the parked tasks are unfolded
+    this.sort = shared("drovr-sort") ?? "status"; // "status": needs you, in progress, done; "repo": by repo
     this.settings = null; // machine -> its drovr settings, read while the settings are unfolded
     this.said = null; // what the last park or resume answered, if it failed
     if (checking()) return;
@@ -295,12 +298,15 @@ export default class Tasks extends View {
         }))
         .child(
           h_flex().gap(6).items_center()
-            .child(div().flex_none().w(10).text_color(t.mark === "error" ? c.blocked : mine || blocked(t) ? c.accent : c.dim)
+            .child(div().flex_none().w(10).text_color(t.mark === "error" ? c.blocked : mine || blocked(t) ? c.accent : stage(t) === "done" ? c.done : c.dim)
               // A working agent spins even when its last summary asked you something: the summary is a turn behind.
               .child(t.mark === "error" || t.mark === "parked" ? MARK[t.mark]
                 : blocked(t) ? "?" : working(t) ? SPIN[this.frame % SPIN.length]
                 : t.status?.next === "nobody" ? "✓" : MARK[t.mark] ?? "·"))
-            .child(div().flex_1().min_w(0).truncate().text_color(mine ? c.foreground : c.muted).when(mine, (el) => el.font_semibold()).child(t.name)))
+            .child(div().flex_1().min_w(0).truncate().text_color(mine ? c.foreground : c.muted).when(mine, (el) => el.font_semibold()).child(t.name))
+            // In the status view the repo (and machine, when there are several) is on the row, since groups no longer say it.
+            .when(this.sort !== "repo", (el) => el.child(div().flex_none().max_w("40%").truncate().text_size(11).text_color(c.dim)
+              .child(machinesShown ? `${t.repo_name} · ${t.on ?? "this computer"}` : t.repo_name))))
         .child(div().id(`ask-${t.key}`).pl(16).text_size(12).text_color(mine ? c.muted : c.dim).when(!open, (el) => el.truncate())
           .when(!t.error && !!s.ask && brief(s.ask) !== s.ask, (el) => el.tooltip(String(s.ask)))
           .child(t.error ? `status failed: ${t.error}`
@@ -381,6 +387,19 @@ export default class Tasks extends View {
         .children(ts.map(row));
     };
 
+    // By status: one group per stage, each with its colour; the repo is on each row instead.
+    const STAGES = [["you", "Needs you", c.accent], ["busy", "In progress", c.muted], ["done", "Done", c.done]];
+    const stageGroup = ([key, label, color]) => {
+      const ts = tasks.filter((t) => stage(t) === key).sort((a, b) => (ORDER[a.mark] ?? 3) - (ORDER[b.mark] ?? 3) || a.name.localeCompare(b.name));
+      return !ts.length ? null : v_flex().gap(1)
+        .child(h_flex().px(10).pt(8).pb(2).gap(6).text_size(11).text_color(color)
+          .child(div().flex_1().font_semibold().child(label)).child(div().flex_none().child(`${ts.length}`)))
+        .children(ts.map(row));
+    };
+    const sortBy = (key, label) => div().id(`sort-${key}`).flex_none().px(6).py(1).rounded(4).cursor_pointer().text_size(11)
+      .text_color(this.sort === key ? c.foreground : c.dim).when(this.sort === key, (el) => el.bg(c.selected)).hover((el) => el.bg(c.hover))
+      .on_click((_e, cx) => { this.sort = key; setShared("drovr-sort", key); cx.notify(); }).child(label);
+
     // The one after the open task, so clicking again walks through all that need you.
     const next = need[(need.findIndex((t) => t.key === this.open) + 1) % (need.length || 1)];
     return v_flex().id("drovr-root").size_full().bg(c.chrome).text_size(13).overflow_y_scrollbar()
@@ -411,7 +430,9 @@ export default class Tasks extends View {
       .when(!!this.problem, (el) => el.child(div().px(10).py(4).text_size(12).text_color(c.blocked).child(this.problem)))
       .when(!this.problem && all.length === 0, (el) => el.child(div().px(10).py(4).text_size(12).text_color(c.dim)
         .child("No tasks yet. Ask the orchestrator to start one.")))
-      .children(repos.map(group))
+      .child(h_flex().px(8).pt(6).gap(2).items_center().child(div().pl(2).pr(4).text_size(11).text_color(c.dim).child("sort"))
+        .child(sortBy("status", "status")).child(sortBy("repo", "repo")))
+      .children(this.sort === "repo" ? repos.map(group) : STAGES.map(stageGroup).filter(Boolean))
       .when(parked.length > 0, (el) => el
         .child(h_flex().id("drovr-parked").px(10).pt(12).pb(2).gap(6).cursor_pointer().text_size(11).text_color(c.dim)
           .hover((x) => x.text_color(c.muted))
