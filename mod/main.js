@@ -54,6 +54,19 @@ function openChat(space, tab, view) {
   return true;
 }
 
+// Where a task's agents show: the space and tab drovr made for it, or for an adopted session (started
+// wherever you started it, in a tab drovr never made) the tab its agent's terminal is in. Null if neither is open.
+function place(t) {
+  const pre = t.on ? `${t.on}/` : "";
+  const all = spaces();
+  const space = all.find((s) => s.id === pre + t.space);
+  if (space?.tabs.some((x) => x.id === pre + t.tab)) return { space: space.id, tab: pre + t.tab };
+  const mine = new Set((t.agents ?? []).filter((a) => !a.ended).map((a) => pre + a.terminal));
+  const pane = panes().find((p) => mine.has(p.terminal));
+  const home = pane && all.find((s) => s.tabs.some((x) => x.id === pane.tab));
+  return home ? { space: home.id, tab: pane.tab } : null;
+}
+
 // Web links only: agent text could otherwise hide a local file or another scheme behind a link.
 // Through Herdr when there's a context: it asks the desktop properly, so the browser comes to the front. A browser
 // started by xdg-open as a program of its own is kept behind the window you are in (GNOME's focus guard).
@@ -175,18 +188,22 @@ export default class Tasks extends View {
 
   // Open a task: its row unfolds and its tab shows its chat. Open again: it folds, and the orchestrator's chat shows.
   show(t) {
-    const pre = t.on ? `${t.on}/` : "";
     this.open = this.open === t.key ? null : t.key;
     this.confirming = this.forceFor = this.refusal = null; // a close question belongs to the moment it was asked
     if (!this.open) return this.showOrchestrator(t.on);
-    openChat(pre + t.space, pre + t.tab, { kind: "task", id: t.id, on: t.on ?? null, name: t.name });
+    this.openTask(t);
+  }
+
+  openTask(t) {
+    const at = place(t);
+    this.said = at && openChat(at.space, at.tab, { kind: "task", id: t.id, on: t.on ?? null, name: t.name })
+      ? null : `${t.name}: its terminal isn't open in this window`;
   }
 
   // An agent's name in a task: its chat, with the box writing to that agent.
   showAgent(t, a) {
     setShared(`drovr-pick:${t.on ?? ""}:${t.id}`, { to: a.terminal, at: Date.now() });
-    const pre = t.on ? `${t.on}/` : "";
-    openChat(pre + t.space, pre + t.tab, { kind: "task", id: t.id, on: t.on ?? null, name: t.name });
+    this.openTask(t);
   }
 
   showOrchestrator(on = null) {
@@ -301,7 +318,7 @@ export default class Tasks extends View {
     const onMachine = (on) => div().flex_none().px(5).rounded(4).bg(c.hover).text_size(10).text_color(c.muted).child(on);
     const row = (t) => {
       const mine = t.mark === "you" || t.mark === "error";
-      const shown = here === (t.on ? `${t.on}/` : "") + t.tab;
+      const shown = here === place(t)?.tab;
       const open = this.open === t.key;
       const s = t.status ?? {};
       const prs = (t.prs ?? []).filter((p) => open || OPEN(p)); // merged and closed ones only when the task is open
