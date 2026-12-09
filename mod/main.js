@@ -391,9 +391,10 @@ export default class Tasks extends View {
                 .on_click((_e, cx) => { this.linked = Date.now(); cx.stop_propagation(); this.act(t, step[0], cx); })
                 .child(step[1]))))
             .child(h_flex().pl(16).pr(4).pt(4).gap(10).items_center()
-              .child(toggle("review", "auto review")).child(toggle("merge", "may merge"))
+              // Nothing runs on its own on an adopted session, and parking would not stop it.
+              .when(!t.adopted, (x) => x.child(toggle("review", "auto review")).child(toggle("merge", "may merge")))
               .child(div().flex_1())
-              .when(live, (x) => x.child(quiet(`park-${t.key}`, "park", c.dim, (cx) => this.act(t, "park", cx))))
+              .when(live && !t.adopted, (x) => x.child(quiet(`park-${t.key}`, "park", c.dim, (cx) => this.act(t, "park", cx))))
               .child(quiet(`close-${t.key}`, "close…", c.blocked, (cx) => { this.confirming = t.key; this.forceFor = null; cx.notify(); })));
         });
     };
