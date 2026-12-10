@@ -531,7 +531,25 @@ def cmd_adopt(a):
     top = sh("git", "rev-parse", "--show-toplevel", cwd=cwd, check=False).stdout.strip() or cwd
     task_id = slug(a.name)
     if (TASKS / f"{task_id}.json").exists():
-        sys.exit(f"drovr: there is already a task '{task_id}'")
+        # The same adopted task found again, for example after a reboot or when the person reopened the session in a
+        # new terminal: point it at this terminal, provided its earlier agent is gone or it is the very same session.
+        task = load(task_id)
+        live = live_terminals(agents=True) or set()
+        mine = [x for x in task["agents"] if x["role"] == a.role]
+        if not task.get("adopted") or any(x["terminal"] in live and x.get("session") != sid for x in mine):
+            sys.exit(f"drovr: there is already a task '{task_id}'")
+
+        def change(t):
+            t["agents"] = [x for x in t["agents"] if x["role"] != a.role] + [
+                {"role": a.role, "terminal": a.terminal, "name": info.get("name") or a.terminal, "started": time.time(),
+                 "kind": "claude", "session": sid, "log": claude_log(sid), "pid": pid}]
+            st = t.get("status") or {}
+            if ENDED in st.get("ask", ""):  # what it waited for before it was lost
+                t["status"] = {**{k: v for k, v in st.items() if k != "before"}, "flagged": False,
+                               **(st.get("before") or {"next": "you", "ask": "Back; nothing asked yet"}), "updated": now()}
+        update(task_id, change)
+        print(task_id)
+        return
     save({"id": task_id, "name": a.name, "repo": top, "worktree": cwd, "created": now(), "adopted": True,
           "guidance": a.guidance or "", "allow": [], "prs": [], "status": None,
           "agents": [{"role": a.role, "terminal": a.terminal, "name": info.get("name") or a.terminal, "started": time.time(),
