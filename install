@@ -35,6 +35,30 @@ EOF
     exit 0
 fi
 
+if [ "$1" = web ]; then
+    # The web page for your phone and other browsers, on a socket only you can open; `drovr web on` puts it on your tailnet.
+    unit="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/drovr-web.service"
+    mkdir -p "$(dirname "$unit")"
+    cat > "$unit" <<EOF
+[Unit]
+Description=drovr web page
+
+[Service]
+Environment="PATH=$HOME/.local/bin:$(printf %s "$PATH" | sed 's/%/%%/g')"
+ExecStart="$HOME/.local/bin/drovr" web
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+EOF
+    systemctl --user daemon-reload
+    systemctl --user enable drovr-web.service
+    systemctl --user restart drovr-web.service
+    echo "service drovr-web started; \`drovr web on\` also puts it on your tailnet"
+    exit 0
+fi
+
 if [ ! -f "$app/layouts/main.json" ]; then
     echo "Herdr app not set up at $app (open it once, then run this again for the task list)."
     exit 0

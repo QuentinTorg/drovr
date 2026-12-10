@@ -4,7 +4,7 @@
 One file per task in the state folder. Everything else (viewer, orchestrator)
 only reads those files. No dependencies beyond Python and the hc and codex CLIs.
 """
-import argparse, contextlib, fcntl, glob, json, os, re, shlex, subprocess, sys, tempfile, time
+import argparse, contextlib, fcntl, glob, json, os, re, shlex, shutil, subprocess, sys, tempfile, time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -953,6 +953,48 @@ def cmd_chat(a):
     print(json.dumps([{k: t[k] for k in ("ts", "role", "msgs", "done")} for t in turns]) if a.json else render(turns))
 
 
+# ---------- the phone page ----------
+
+WEB_SOCKET = STATE / "web.sock"
+
+
+def web_status():
+    """Whether the page runs, whether Tailscale Serve points at it, and its address."""
+    running = sh("systemctl", "--user", "is-active", "drovr-web", check=False).stdout.strip() == "active"
+    serve = sh("tailscale", "serve", "status", "--json", check=False).stdout if shutil.which("tailscale") else ""
+    me = sh("tailscale", "status", "--json", check=False).stdout if shutil.which("tailscale") else ""
+    try:
+        name = json.loads(me)["Self"]["DNSName"].rstrip(".")
+    except (ValueError, KeyError, TypeError):
+        name = None
+    return {"running": running, "serving": str(WEB_SOCKET) in serve, "url": f"https://{name}/" if name else None,
+            "tailscale": bool(shutil.which("tailscale"))}
+
+
+def cmd_web(a):
+    here = Path(__file__).resolve().parent.parent
+    if a.action == "serve":
+        os.execv(sys.executable, [sys.executable, str(here / "web" / "serve.py")])
+    if a.action == "on":
+        if not shutil.which("tailscale"):
+            sys.exit("drovr: the phone page needs Tailscale on this computer")
+        sh(str(here / "install"), "web")
+        r = sh("tailscale", "serve", "--bg", "--yes", f"unix:{WEB_SOCKET}", check=False)
+        if r.returncode:
+            if "denied" in (r.stderr + r.stdout).lower() or "must be root" in (r.stderr + r.stdout).lower():
+                # Tailscale shares a socket file only for root, even for an operator: one sudo, and it stays on.
+                sys.exit(f"drovr: Tailscale wants root to share it; run this once on this computer: sudo tailscale serve --bg --yes unix:{WEB_SOCKET}")
+            sys.exit(f"drovr: tailscale serve failed: {(r.stderr or r.stdout).strip()[-300:]}")
+    if a.action == "off":
+        sh("tailscale", "serve", "--https=443", "off", check=False)
+        sh("systemctl", "--user", "disable", "--now", "drovr-web", check=False)
+    st = web_status()
+    if a.json:
+        print(json.dumps(st))
+    else:
+        print(f"phone page: {'on at ' + st['url'] if st['running'] and st['serving'] else 'running, not on your tailnet' if st['running'] else 'off'}")
+
+
 # ---------- seeing ----------
 
 def cmd_ls(a):
@@ -1445,6 +1487,10 @@ def main():
     s = sub.add_parser("chat", help="what a task's agents and the messages to them said, without tool output")
     s.add_argument("task", nargs="?"); s.add_argument("--orchestrator", action="store_true", help="the orchestrator's own chat instead")
     s.add_argument("--json", action="store_true"); s.add_argument("--last", type=int, metavar="N", help="only the last N turns"); s.set_defaults(fn=cmd_chat)
+
+    s = sub.add_parser("web", help="the phone page: serve it, or status / on / off (on your tailnet, for your account only)")
+    s.add_argument("action", nargs="?", choices=["serve", "status", "on", "off"], default="serve"); s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_web)
 
     s = sub.add_parser("ls", help="tasks by repo with what each needs"); s.add_argument("--json", action="store_true"); s.set_defaults(fn=cmd_ls)
     s = sub.add_parser("show", help="one task's summary"); s.add_argument("task"); s.set_defaults(fn=cmd_show)
