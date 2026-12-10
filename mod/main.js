@@ -645,7 +645,11 @@ export default class Tasks extends View {
     const pane = term && panes().find((p) => p.tab === me.tab && p.terminal === pre + term);
     // The orchestrator's terminal lives in its own tab, not this task's: go there instead of filling this one.
     const away = !pane && term && panes().find((p) => p.terminal === pre + term);
-    const bad = pane ? fill(me.tab, pane.pane) : away ? fill(away.tab, away.pane) : `its terminal (${pre + term}) isn't open`;
+    // Over there its space and tab are selected first, since zooming a pane doesn't bring its tab into view.
+    const space = away && spaces().find((s) => s.tabs.some((x) => x.id === away.tab));
+    const bad = pane ? fill(me.tab, pane.pane)
+      : away ? (space && openTerminal(space.id, away.tab, away.terminal) ? null : "can't open the orchestrator's tab")
+      : `its terminal (${pre + term}) isn't open`;
     this.paneSaid = bad ? `can't show the terminal: ${bad}` : null;
   }
 
