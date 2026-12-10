@@ -44,6 +44,8 @@
   .task.sel { background:var(--sel); }
   .row1 { display:flex; gap:8px; align-items:baseline; }
   .mark { width:12px; flex:none; text-align:center; }
+  .spin { display:inline-block; width:8px; height:8px; border:1.5px solid currentColor; border-right-color:transparent; border-radius:50%; animation:spin .9s linear infinite; }
+  @keyframes spin { to { transform:rotate(360deg); } }
   .name { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .repo { flex:none; max-width:40%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; color:var(--dim); }
   .ask { padding-left:20px; font-size:13px; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -175,7 +177,17 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const brief = (t) => (t ?? "").match(/^(.+?[.?!])(\s|$)/s)?.[1] ?? (t ?? "");
 const working = (t) => / (working|finished)$/.test(t.doing ?? "");
 const blocked = (t) => (t.doing ?? "").endsWith(" blocked");
-const stage = (t) => (t.mark === "you" || t.mark === "error" || blocked(t) ? "you" : t.status?.next === "nobody" && !working(t) ? "done" : "busy");
+// Only a working agent spins; one that has just finished waits a few seconds for its summary.
+const spinning = (t) => (t.doing ?? "").endsWith(" working");
+// Where a task stands, as in the desktop panel: it needs you, only your merge is left, it is under way, or done.
+// A working agent's task is under way even if its last summary asked you something: that summary is a turn behind.
+const stage = (t) => (t.mark === "error" || blocked(t) ? "you" : working(t) ? "busy"
+  : t.mark === "you" ? (t.status?.ready ? "merge" : "you") : t.status?.next === "nobody" ? "done" : "busy");
+// Seen: when you last opened a task's chat on this phone. A task with news since is drawn bold with a filled dot.
+const latest = (t) => Math.max(0, ...Object.values(t.status?.upto ?? {}).map((x) => Date.parse(x) || 0));
+const seenAll = () => { try { return JSON.parse(localStorage.seen || "null"); } catch { return null; } };
+function markSeen(id) { const all = seenAll() ?? {}; all[id] = Date.now(); localStorage.seen = JSON.stringify(all); }
+const fresh = (t) => latest(t) > ((seenAll() ?? {})[t.id] ?? 0);
 const OPEN = (p) => p.state === "open" || p.state === "draft";
 
 async function api(path, body) {
@@ -258,10 +270,11 @@ function prLink(p, task) {
 
 function taskRow(t, showRepo) {
   const s = t.status ?? {}, open = S.open === t.id, here = route()?.task === t.id;
-  const mine = t.mark === "you" || t.mark === "error";
-  const mark = t.mark === "error" ? `<span style="color:var(--bad)">!</span>` : mine ? `<span style="color:var(--accent)">●</span>`
-    : blocked(t) ? `<span style="color:var(--accent)">?</span>` : t.mark === "parked" ? "z" : working(t) ? `<span style="color:var(--muted)">…</span>`
-    : stage(t) === "done" ? `<span style="color:var(--done)">✓</span>` : `<span style="color:var(--dim)">·</span>`;
+  const mine = t.mark === "you" || t.mark === "error", st = stage(t), news = mine && fresh(t);
+  // Filled while it has news you haven't opened, hollow once you have; green when only a merge is left.
+  const color = t.mark === "error" ? "var(--bad)" : st === "merge" || st === "done" ? "var(--done)" : mine || blocked(t) ? "var(--accent)" : "var(--dim)";
+  const mark = `<span style="color:${color}">${t.mark === "error" ? "!" : t.mark === "parked" ? "z" : blocked(t) ? "?"
+    : spinning(t) ? `<i class="spin"></i>` : working(t) ? "…" : st === "done" ? "✓" : mine ? (news ? "●" : "○") : "·"}</span>`;
   const ask = t.error ? `status failed: ${t.error}` : blocked(t) ? `${t.doing.split(" ")[0]} is asking`
     : working(t) && (t.mark === "" || t.mark === "waiting") ? `${t.doing}…` : (open ? s.ask : brief(s.ask)) || "no status yet";
   const prs = (t.prs ?? []).filter((p) => open || OPEN(p));
@@ -288,7 +301,7 @@ function taskRow(t, showRepo) {
     </div>`;
   }
   return `<div class="${open ? "open" : ""}"><button class="task ${here ? "sel" : ""}" data-act="open" data-task="${esc(t.id)}">
-      <div class="row1"><span class="mark">${mark}</span><span class="name" style="${mine ? "font-weight:600" : "color:var(--muted)"}">${esc(t.name)}</span>
+      <div class="row1"><span class="mark">${mark}</span><span class="name" style="${fresh(t) ? "font-weight:600" : "color:var(--muted)"}">${esc(t.name)}</span>
         ${showRepo ? `<span class="repo">${esc(t.repo_name)}</span>` : ""}</div>
       <div class="ask">${esc(ask)}</div>
     </button>
@@ -304,7 +317,7 @@ function renderList() {
     const repos = [...new Set(tasks.map((t) => t.repo_name))].sort();
     groups = repos.map((r) => [r, "var(--dim)", sorted(tasks.filter((t) => t.repo_name === r)), false]);
   } else {
-    groups = [["Needs you", "var(--accent)", "you"], ["In progress", "var(--muted)", "busy"], ["Done", "var(--done)", "done"]]
+    groups = [["Needs you", "var(--accent)", "you"], ["Ready to merge", "var(--done)", "merge"], ["In progress", "var(--muted)", "busy"], ["Done", "var(--done)", "done"]]
       .map(([label, color, key]) => [label, color, sorted(tasks.filter((t) => stage(t) === key)), true]);
   }
   const o = S.orch;
@@ -681,7 +694,11 @@ function renderFile(r) {
 // Fit the app to the part of the screen the keyboard leaves, and keep it pinned there.
 if (window.visualViewport) {
   const fit = () => {
+    // Keep the chat's end in view when the keyboard opens (the chat gets shorter) and the box within its new room.
+    const sc = $("#chat .scroll"), atEnd = sc && sc.scrollHeight - sc.scrollTop - sc.clientHeight < 60;
     $("#app").style.height = `${visualViewport.height}px`; window.scrollTo(0, 0);
+    const box = $("#box"); if (box) grow(box);
+    if (atEnd) sc.scrollTop = sc.scrollHeight;
     // With the keyboard up the home-bar margin sits above the keyboard as a gap; drop it then.
     document.body.classList.toggle("kb", visualViewport.height < window.innerHeight - 120);
   };
@@ -690,7 +707,16 @@ if (window.visualViewport) {
 }
 
 // The text's height plus the border (the box is border-box), so a few lines never show a scrollbar.
-function grow(el) { el.style.height = "auto"; el.style.height = Math.min(el.scrollHeight + el.offsetHeight - el.clientHeight, window.innerHeight * 0.4) + "px"; }
+// At most a third of what the keyboard leaves visible (iOS keeps innerHeight full height under the keyboard, so a cap
+// on that let the box cover the screen and push Send under the keyboard); past that the box scrolls inside.
+// A chat that was at its end stays there as the box grows, so the last message stays right above it.
+function grow(el) {
+  const sc = $("#chat .scroll"), atEnd = sc && sc.scrollHeight - sc.scrollTop - sc.clientHeight < 60;
+  const room = window.visualViewport?.height ?? window.innerHeight;
+  el.style.height = "auto";
+  el.style.height = Math.min(el.scrollHeight + el.offsetHeight - el.clientHeight, Math.max(room / 3, 60)) + "px";
+  if (atEnd) sc.scrollTop = sc.scrollHeight;
+}
 
 // ---------- loading ----------
 
@@ -698,6 +724,11 @@ async function loadTasks() {
   try {
     const j = await api("/api/tasks");
     S.tasks = j.tasks; S.orch = j.orchestrator; S.held = j.held; S.err = null;
+    // The first time on this phone, everything so far counts as seen; after that a new task is seen as it appears,
+    // and it is the news after that which marks it. The task whose chat is open is seen as its news arrives.
+    const all = seenAll() ?? {}, open = route()?.task;
+    for (const t of S.tasks) if (!(t.id in all) || t.id === open) all[t.id] = Date.now();
+    localStorage.seen = JSON.stringify(all);
   } catch (e) { S.err = e.message; }
 }
 
@@ -925,7 +956,7 @@ document.addEventListener("paste", (ev) => {
   if (files.length) { ev.preventDefault(); files.forEach(attach); }
 });
 
-function routed() { S.attach.forEach((a) => URL.revokeObjectURL(a.url)); S.attach = []; S.chat = []; S.screen = ""; S.err = null; S.chatHtml = null; if (!route()) S.term = false; render(); tick(); if (S.term) loadScreen(); }
+function routed() { if (route()?.task) markSeen(route().task); S.attach.forEach((a) => URL.revokeObjectURL(a.url)); S.attach = []; S.chat = []; S.screen = ""; S.err = null; S.chatHtml = null; if (!route()) S.term = false; render(); tick(); if (S.term) loadScreen(); }
 window.addEventListener("popstate", routed);
 // In-page links (pull requests, files) go through nav too, so they record what is behind them.
 document.addEventListener("click", (ev) => {
