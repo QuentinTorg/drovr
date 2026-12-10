@@ -536,7 +536,10 @@ def cmd_adopt(a):
         task = load(task_id)
         live = live_terminals(agents=True) or set()
         mine = [x for x in task["agents"] if x["role"] == a.role]
-        if not task.get("adopted") or any(x["terminal"] in live and x.get("session") != sid for x in mine):
+        # And only the same work: its session, or a session in its folder. Another session under a name already
+        # taken would inherit this task's folder, pull requests and status.
+        same = any(x.get("session") == sid for x in mine) or os.path.realpath(cwd) == os.path.realpath(task["worktree"])
+        if not task.get("adopted") or not same or any(x["terminal"] in live and x.get("session") != sid for x in mine):
             sys.exit(f"drovr: there is already a task '{task_id}'")
 
         def change(t):
@@ -1682,24 +1685,39 @@ def resume_after_boot():
         time.sleep(2)
     else:
         return  # try again when the watcher next starts
-    up = float(Path("/proc/uptime").read_text().split()[0])
-    booted = datetime.fromtimestamp(time.time() - up, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    lost, failed = [], False
-    for task in all_tasks():
-        finished = task.get("prs") and all(p["state"] in ("merged", "closed") for p in task["prs"])
-        if task.get("parked") or task.get("adopted") or finished or not os.path.isdir(task["worktree"]):
-            continue
-        # Still marked running, or found gone only since this boot (something swept first): lost to the reboot.
-        lost += [(task["id"], x["role"]) for x in task["agents"] if x.get("log") and x["terminal"] not in live
-                 and (not x.get("ended") or isinstance(x["ended"], str) and x["ended"] >= booted)]
-    for task_id, role in lost:
+    # Who was lost is decided once, at the first try after the boot; later tries (the watcher restarted) retry only
+    # those, at most three times. Deciding again would take in agents that ended later in this boot, ones the
+    # person quit on purpose included, and one agent that can never come back would keep that going for days.
+    pending = read_json(STATE / "boot-pending") or {}
+    if pending.get("boot") == now_boot:
+        lost = [tuple(x) for x in pending["lost"]]
+    else:
+        up = float(Path("/proc/uptime").read_text().split()[0])
+        booted = datetime.fromtimestamp(time.time() - up, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        lost = []
+        for task in all_tasks():
+            finished = task.get("prs") and all(p["state"] in ("merged", "closed") for p in task["prs"])
+            if task.get("parked") or task.get("adopted") or finished or not os.path.isdir(task["worktree"]):
+                continue
+            # Still marked running, or found gone only since this boot (something swept first): lost to the reboot.
+            lost += [(task["id"], x["role"]) for x in task["agents"] if x.get("log") and x["terminal"] not in live
+                     and (not x.get("ended") or isinstance(x["ended"], str) and x["ended"] >= booted)]
+    failed = []
+    for task_id, role in dict.fromkeys(lost):  # one try per agent, though a role can have several old entries
+        with contextlib.suppress(SystemExit):
+            if any(x["role"] == role and x["terminal"] in live and not x.get("ended") for x in load(task_id)["agents"]):
+                continue  # back already
         try:
             start_agent(load(task_id), role, None, resume=True)
             print(f"{task_id}: {role} resumed after the reboot", flush=True)
         except SystemExit as e:
-            failed = True
+            failed.append((task_id, role))
             print(e, file=sys.stderr, flush=True)
-    if not failed:  # otherwise the watcher's next start tries again
+    tries = pending.get("tries", 0) + 1 if pending.get("boot") == now_boot else 1
+    if failed and tries < 3:  # the watcher's next start tries these again
+        write_json(STATE / "boot-pending", {"boot": now_boot, "lost": failed, "tries": tries})
+    else:
+        (STATE / "boot-pending").unlink(missing_ok=True)
         seen.write_text(now_boot + "\n")
     for task_id in {t for t, _ in lost}:
         with contextlib.suppress(Exception, SystemExit):
