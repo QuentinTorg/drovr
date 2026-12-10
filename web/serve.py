@@ -86,7 +86,20 @@ def send(to, text):
 
 # A pull request as the page draws it, fetched by this computer (which can reach GitHub) and kept a minute.
 pr_cache, pr_lock = {}, threading.Lock()
-PR_FIELDS = "title,body,state,isDraft,author,baseRefName,headRefName,reviewDecision,latestReviews,statusCheckRollup,mergeable,additions,deletions,files,url,number"
+PR_FIELDS = "title,body,state,isDraft,author,baseRefName,headRefName,reviewDecision,latestReviews,statusCheckRollup,mergeable,mergeStateStatus,additions,deletions,files,url,number"
+
+
+default_branches = {}
+
+
+def default_branch(repo):
+    """The repo's default branch: a pull request into anything else is stacked, and merging it there would bury it."""
+    if repo not in default_branches:
+        code, out, _ = run("gh", "repo", "view", repo, "--json", "defaultBranchRef", "-q", ".defaultBranchRef.name", timeout=60)
+        if code:
+            return None  # not cached: ask again next time
+        default_branches[repo] = out.strip()
+    return default_branches[repo]
 
 
 def pull_request(url):
@@ -101,6 +114,7 @@ def pull_request(url):
     code, diff, err = run("gh", "pr", "diff", url, "--color", "never", timeout=90)
     limit = 600_000  # enough for a reviewable change; the rest is cut, and said so
     pr["diff"], pr["diff_cut"] = (diff[:limit], len(diff) > limit) if code == 0 else ("", False)
+    pr["defaultBranch"] = default_branch("/".join(url.split("/")[3:5]))
     with pr_lock:
         pr_cache[url] = (time.time(), pr)
     return pr
@@ -243,10 +257,18 @@ class Handler(BaseHTTPRequestHandler):
             if path in ("/api/merge", "/api/ready"):
                 # You merging from your own page: the same message rules drovr follows, and the override only when you tick it.
                 t = task(str(body.get("task")))
-                known = next((p for p in (t or {}).get("prs") or [] if str(p["number"]) == str(body.get("n"))), None)
+                known = next((p for p in (t or {}).get("prs") or [] if f"{p['url'].split('/')[4]}:{p['number']}" == str(body.get("n"))), None)
                 if not known:
                     return self.reply(404, {"error": "not one of this task's pull requests"})
                 url = known["url"]
+                if path == "/api/merge":  # a stacked PR merges after the one below it, onto the default branch, not into it
+                    code, base, err = run("gh", "pr", "view", url, "--json", "baseRefName", "-q", ".baseRefName", timeout=60)
+                    if code:
+                        return self.reply(400, {"error": err or "could not read its base"})
+                    main = default_branch("/".join(url.split("/")[3:5]))
+                    if base.strip() != main:
+                        below = next((p for p in t.get("prs") or [] if p.get("head") == base.strip()), None)
+                        return self.reply(400, {"error": f"merge #{below['number']} first" if below else f"it is based on {base.strip()}, not {main}"})
                 if path == "/api/ready":
                     code, out, err = run("gh", "pr", "ready", url, timeout=60)
                 else:
