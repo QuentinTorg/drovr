@@ -425,11 +425,12 @@ def orchestrator_sends():
             # the terminal is the first word after the command and any options
             text = str(p.get("input") or p.get("arguments") or "")
             targets = set(re.findall(r"hc\s+send\s+(?:--?[\w-]+\s+)*[\\\"']*(?:[\w-]+/)?([\w-]+)", text))
-            # The task may be a quoted name with spaces. Looked up by its file only: resolving every old line
-            # of a log that keeps growing would read all records each time.
+            # The task may be a quoted name with spaces. Looked up by its file first: resolving every old line
+            # of a log that keeps growing would read all records each time. Only a numbered id (see cmd_new),
+            # which isn't its name made into an id, needs all records read.
             for m in re.finditer(SEND_RE, text):
                 task_name, role = m["quoted"] or m["bare"], m["role"]
-                task = read_json(TASKS / f"{slug(task_name)}.json") or {}
+                task = read_json(TASKS / f"{slug(task_name)}.json") or read_json(TASKS / f"{resolve(task_name)}.json") or {}
                 targets |= {x for ag in task.get("agents", []) if ag["role"] == role for x in (ag["terminal"], ag.get("name"))}
             if targets:
                 sends.append((_epoch(r.get("timestamp", "")), targets))
