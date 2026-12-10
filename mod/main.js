@@ -705,8 +705,10 @@ export default class Tasks extends View {
       // chat every few seconds delays typing in every terminal. The screen counts only for what is drawn from it:
       // the question an agent is stuck on, or its model; a working agent's spinner changes it constantly.
       const state = this.to ? this.state(this.to) : null;
+      // While an agent works, its "Working for 3m…" line moves on once a minute (not every few seconds: see above).
+      const ticking = (this.agents ?? []).some((a) => this.state(a.terminal) === "working") ? Math.floor(Date.now() / 60000) : 0;
       const seen = JSON.stringify([this.turns, this.said, this.task, this.agents, this.to, state, this.held.length,
-        state === "blocked" ? this.screen : modelOf(this.screen)]);
+        state === "blocked" ? this.screen : modelOf(this.screen), ticking]);
       if (seen !== this.seen) { this.seen = seen; cx.notify(); }
     });
   }
@@ -810,6 +812,8 @@ export default class Tasks extends View {
       if (isNaN(s)) return "";
       return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor(s / 60) % 60}m`;
     };
+    // A turn still running counts in whole minutes, as it is only redrawn once a minute.
+    const running = (a) => { const t = took(a); return !t || t.endsWith("s") && !t.includes("m") ? "" : ` for ${t.replace(/ \d+s$/, "")}`; };
     const gutter = (mark, color) => div().flex_none().w(sz(16)).text_color(color).child(mark);
     const md = (i, text) => TextView.markdown(`msg-${i}`, mdLinked(text, this.task?.prs)).selectable(true).on_link_click((url, cx) => openUrl(url, cx));
     const keys = {};
@@ -817,7 +821,7 @@ export default class Tasks extends View {
     const bubble = (m, i) => {
       const who = (r) => (many ? `${r} ` : "");
       if (m.kind === "state") return h_flex().pt(sz(12)).text_color(c.dim)
-        .child(gutter("•", c.dim)).child(div().child(`${many ? m.role : "Working"}${many ? " working" : ""} for ${took(m.from)}…`));
+        .child(gutter("•", c.dim)).child(div().child(`${many ? m.role : "Working"}${many ? " working" : ""}${running(m.from)}…`));
       if (m.kind === "worked") return h_flex().pt(sz(12)).text_color(c.dim)
         .child(gutter("•", c.dim)).child(div().child(`${many ? `${m.role} worked` : "Worked"}${m.from ? ` for ${took(m.from, m.ts)}` : ""} · ${clock(m.ts)}`));
       if (m.kind === "note") return h_flex().pt(sz(6)).items_start().text_color(c.dim).text_size(sz(12))
@@ -836,7 +840,7 @@ export default class Tasks extends View {
       .on_click((_e, cx) => { fn(cx); cx.notify(); }).child(text);
     // The terminal's font, so the chat reads like the panes beside it.
     return v_flex().id("drovr-view").size_full().bg(c.background).text_color(c.foreground).text_size(sz(13))
-      .font_family(String(settings()?.font || "JetBrains Mono"))
+      .font_family(String(settings()?.font_family || "JetBrains Mono")) // Herdr's terminal font, so the chat matches it
       // The name, and the one switch: the chat, or the agent's terminal.
       .child(h_flex().px(12).pt(8).pb(6).gap(6).items_center().border_b_1().border_color(c.input).bg(c.chrome)
         .child(div().flex_1().min_w(0).truncate().font_semibold().child(this.view.kind === "orchestrator" ? "Orchestrator" : this.view.name))
