@@ -1194,8 +1194,9 @@ def write_orch_record(old, new):
 
 
 def last_orchestrator_session():
-    """The id of the orchestrator's most recent Codex session: the newest one opened in its folder by a person-facing
-    Codex (not a sub-agent or a reviewer it spawned). Codex names the log by it, which is what resuming takes."""
+    """The orchestrator's most recent Codex session, as (id, log): the newest one opened in its folder by a
+    person-facing Codex (not a sub-agent or a reviewer it spawned). Codex names the log by the id, which is what
+    resuming takes."""
     for f in sorted(glob.glob(str(HOME / ".codex/sessions/*/*/*/rollout-*.jsonl")), key=os.path.getmtime, reverse=True)[:200]:
         try:
             meta = json.loads(open(f).readline()).get("payload", {})
@@ -1205,8 +1206,8 @@ def last_orchestrator_session():
                 and meta.get("thread_source", "user") == "user" and not meta.get("parent_thread_id")):
             m = re.search(r"([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$", f)
             if m:
-                return m[1]
-    return None
+                return m[1], f
+    return None, None
 
 
 def launch_orchestrator(a):
@@ -1247,12 +1248,14 @@ def launch_orchestrator(a):
         sid = last if last and claude_log(last) else str(uuid.uuid4())
         cmd = [*CLAUDE, *(["--resume", sid] if sid == last else ["--session-id", sid])] + (["--model", model] if model else [])
     else:
-        last = None if getattr(a, "fresh", False) or old.get("kind", "codex") != "codex" else last_orchestrator_session()
+        last, log = (None, None) if getattr(a, "fresh", False) or old.get("kind", "codex") != "codex" else last_orchestrator_session()
         cmd = [*CODEX, *(["resume", last] if last else [])] + (["-m", model] if model else [])
     started = time.time()
     # Space and tab ids no repo or task can get.
     terminal = launch("drovr-orchestrator", ORCH, "drovr", "drovr", ["drovr.role=orchestrator"], cmd, replace=True, trust=kind == "codex")
-    write_orch_record(old, {"terminal": terminal, "started": started, "model": model, "kind": kind, **({"session": sid} if sid else {})})
+    # A resumed Codex session keeps its old log, which the search by start time would never find: record it.
+    write_orch_record(old, {"terminal": terminal, "started": started, "model": model, "kind": kind,
+                            **({"session": sid} if sid else {}), **({"log": log} if kind == "codex" and last else {})})
     print(f"orchestrator started ({terminal})")
 
 
