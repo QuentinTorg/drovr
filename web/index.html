@@ -54,6 +54,11 @@
   .open .ask { white-space:normal; }
   .prs { padding-left:20px; display:flex; gap:8px; flex-wrap:wrap; font-size:13px; }
   .prs a { text-decoration:none; }
+  /* A folded task shows its numbers when they fit on one line, else a dot per pull request. */
+  .prs .dots { display:none; align-items:center; gap:4px; } .prs .dots i { width:7px; height:7px; border-radius:50%; background:var(--muted); }
+  .prs .dots i.ready { background:var(--done); } .prs .dots i.bad { background:var(--bad); } .prs .dots i.wait { background:var(--dim); }
+  .prs .dots b { font-size:11px; font-weight:400; color:var(--dim); margin-left:2px; }
+  .prs.dotted a { display:none; } .prs.dotted .dots { display:inline-flex; }
   .prs a.ready { color:var(--done); } .prs a.bad { color:var(--bad); } .prs a.wait { color:var(--muted); } .prs a.gone { color:var(--dim); text-decoration:line-through; }
   .more { margin:2px 10px 8px 34px; font-size:13px; color:var(--muted); }
   .more .summary { margin:6px 0; }
@@ -264,8 +269,11 @@ function backTo(hash) { if ((history.state?.from ?? null) === hash) history.back
 
 // ---------- the list ----------
 
+// As in the desktop panel: red when something needs fixing (conflicts, failing checks, changes asked for), green when
+// only the merge is left, muted while it waits on something else, struck through once merged or closed.
+const prClass = (p) => !OPEN(p) ? "gone" : p.conflicts || p.checks === "fail" || p.review === "changes" ? "bad" : !p.wait || p.wait === "draft" ? "ready" : "wait";
 function prLink(p, task) {
-  const cls = !OPEN(p) ? "gone" : !p.wait || p.wait === "draft" ? "ready" : p.conflicts || p.checks === "fail" || p.review === "changes" ? "bad" : "wait";
+  const cls = prClass(p);
   const tip = [p.state, OPEN(p) && p.review === "passed" && "review passed", p.wait !== p.state && p.wait].filter(Boolean).join(", ");
   return `<a class="${cls}" href="${prHref(task, p)}" title="${esc(tip)}">#${p.number}${OPEN(p) && p.review === "passed" ? "✓" : ""}</a>`;
 }
@@ -307,7 +315,8 @@ function taskRow(t, showRepo) {
         ${showRepo ? `<span class="repo">${esc(t.repo_name)}</span>` : ""}</div>
       <div class="ask">${esc(ask)}</div>
     </button>
-    ${prs.length ? `<div class="prs" style="padding:0 14px 6px 34px">${prs.map((p) => prLink(p, t.id)).join("")}</div>` : ""}
+    ${prs.length ? `<div class="prs ${open ? "" : "fold"}" style="padding:0 14px 6px 34px">${prs.map((p) => prLink(p, t.id)).join("")}${
+      open ? "" : `<span class="dots">${prs.slice(0, 12).map((p) => `<i class="${prClass(p)}"></i>`).join("")}${prs.length > 12 ? `<b>+${prs.length - 12}</b>` : ""}</span>`}</div>` : ""}
     ${more}</div>`;
 }
 
@@ -498,8 +507,11 @@ function renderChat() {
         <span class="attachers"><button type="button" class="attach" data-act="att-pick" aria-label="add a photo or file" ${agent ? "" : "disabled"}><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.8"/><path d="M21 16l-5.5-5.5L5 20"/></svg></button><button type="button" class="attach" data-act="att-paste" aria-label="paste an image" ${agent ? "" : "disabled"}><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V3h6v1M9 4a1 1 0 0 0 0 2h6a1 1 0 0 0 0-2"/></svg></button></span>
         ${/* From a task, the orchestrator gets the message about that task. */ role === "orchestrator" && r.task !== "orchestrator" ? `<span class="about">▸ ${esc(t?.name ?? r.task)}</span>` : ""}
         ${agent?.state === "working"
-          // Mid-turn the message waits for the turn to end; interrupting is the deliberate, smaller choice.
-          ? `<button class="send" type="submit" value="wait">Send when done</button><button class="btn" type="submit" value="now" title="interrupt its turn with this now" style="padding:9px 12px">Now</button>`
+          // As in the desktop panel: an agent gets the message at once (a working one takes it in as it goes), the
+          // orchestrator once it finishes, since it is usually mid-way through something else. The other choice is beside.
+          ? (role === "orchestrator"
+            ? `<button class="send" type="submit" value="wait">Send when done</button><button class="btn" type="submit" value="now" title="interrupt its turn with this now" style="padding:9px 12px">Now</button>`
+            : `<button class="btn" type="submit" value="wait" title="hold it until its turn ends" style="padding:9px 12px">When done</button><button class="send" type="submit" value="now">Send</button>`)
           : `<button class="send" type="submit" ${agent ? "" : "disabled"}>Send</button>`}</div></form>
     </div>`}`;
   // The page looks again every few seconds. Redraw only what changed, and keep your place, your typing and
@@ -757,7 +769,16 @@ async function loadChat() {
 
 // Not while typing in the box or the add form, so a redraw never eats what you wrote or your cursor.
 const typing = () => ["box", "addform"].some((id) => document.activeElement?.closest?.(`#${id}`) || document.activeElement?.id === id);
-function render() { document.body.classList.toggle("chatting", !!route()); renderList(); if (!typing()) renderChat(); }
+function render() { document.body.classList.toggle("chatting", !!route()); renderList(); fitPRs(); if (!typing()) renderChat(); }
+// A folded task's numbers when they fit on one line; when they would wrap, its dots instead.
+function fitPRs() {
+  for (const el of document.querySelectorAll(".prs.fold")) {
+    el.classList.remove("dotted");
+    const first = el.querySelector("a");
+    if (first && el.scrollHeight > first.offsetHeight * 1.6 + 6) el.classList.add("dotted");
+  }
+}
+window.addEventListener("resize", fitPRs);
 
 async function tick() {
   await Promise.all([loadTasks(), loadChat()]);
@@ -906,7 +927,7 @@ document.addEventListener("submit", async (ev) => {
       // Attached images go as their paths on the computer, one per line, which agents open as images.
       const paths = await Promise.all(atts.map((a) => a.done));
       const text = [typed, ...paths].filter(Boolean).join("\n");
-      await api("/api/send", { task: r.task === "orchestrator" ? null : r.task, to: agent.terminal, text, hold: ev.submitter?.value !== "now" });
+      await api("/api/send", { task: r.task === "orchestrator" ? null : r.task, to: agent.terminal, text, hold: ev.submitter ? ev.submitter.value === "wait" : agent.role === "orchestrator" });
       // The chat may have been redrawn while this was sent, so clear the box on screen now, not the one we started with.
       const box = $("#box");
       if (box) { box.value = ""; grow(box); box.blur(); }
