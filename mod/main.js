@@ -820,11 +820,18 @@ export default class Tasks extends View {
     });
   }
 
+  // Take one held message out of the list, found by what it is, not where it was drawn: release() may have sent
+  // and removed others since. False if it is gone (sent already).
+  takeHeld(h) {
+    const list = this.held, i = list.findIndex((x) => x.to === h.to && x.text === h.text);
+    if (i < 0) return false;
+    this.held = list.filter((_x, j) => j !== i);
+    return true;
+  }
+
   // A held message back into the box (after anything already there), to be changed and sent again.
-  unhold(n, cx) {
-    const h = this.held[n];
-    if (!h) return;
-    this.held = this.held.filter((_x, i) => i !== n);
+  unhold(h, cx) {
+    if (!this.takeHeld(h)) return;
     this.to = h.to;
     const now = this.input.value().trim();
     this.input.set_value(now ? `${now}\n${h.text}` : h.text);
@@ -833,10 +840,8 @@ export default class Tasks extends View {
   }
 
   // One held message, sent at once; kept if the send fails.
-  async releaseOne(n, cx) {
-    const h = this.held[n];
-    if (!h) return;
-    this.held = this.held.filter((_x, i) => i !== n);
+  async releaseOne(h, cx) {
+    if (!this.takeHeld(h)) return;
     if (!(await this.deliver(h.text, cx, h.to))) this.held = [h, ...this.held];
   }
 
@@ -964,9 +969,9 @@ export default class Tasks extends View {
         .rounded(4).border_1().border_color(c.input).text_size(sz(11.5)).text_color(c.muted)
         .child(div().flex_none().text_color(c.dim).child(`⏸ ${role(h.to)}`))
         .child(div().id(`held-edit-${n}`).flex_1().min_w(0).truncate().cursor_pointer().hover((x) => x.text_color(c.foreground))
-          .tooltip("change it").on_click((_e, cx) => this.unhold(n, cx)).child(h.text))
-        .child(small(`held-now-${n}`, "send now", (cx) => cx.spawn(async (cx) => this.releaseOne(n, cx))))
-        .child(small(`held-drop-${n}`, "×", () => { this.held = this.held.filter((_x, i) => i !== n); }))))
+          .tooltip("change it").on_click((_e, cx) => this.unhold(h, cx)).child(h.text))
+        .child(small(`held-now-${n}`, "send now", (cx) => cx.spawn(async (cx) => this.releaseOne(h, cx))))
+        .child(small(`held-drop-${n}`, "×", () => { this.takeHeld(h); }))))
       // The box, as the agent's own prompt: a shaded bar that grows, and a status line under it with who it goes to
       // (click to change), what that agent is doing, and its model.
       .child(v_flex().px(sz(10)).pt(sz(8)).pb(sz(8)).gap(sz(4)).border_t_1().border_color(c.input)
@@ -988,7 +993,7 @@ export default class Tasks extends View {
           .when(!!state, (el) => el.child(div().text_color(state === "working" ? c.accent : state === "blocked" ? c.blocked : c.dim).child(state)))
           .when(!!model, (el) => el.child(div().text_color(c.muted).child(model)))
           .child(div().flex_1())
-          // Mid-turn, Enter waits for the turn to end; "now" interrupts it on purpose.
+          // Mid-turn, Enter sends now to an agent and waits for the orchestrator; this button is the other choice.
           .when(state === "working", (el) => el
             .child(this.holdsByDefault()
               ? small("view-now", "send now", (cx) => this.send(cx, true))
