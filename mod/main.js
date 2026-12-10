@@ -620,6 +620,8 @@ export default class Tasks extends View {
     this.input.on("submit", (e, cx) => { if (!e?.shift) this.send(cx); });
     this.images = []; // pasted images, already beside the agent, named by path when the message goes
     this.input.on("paste_other", (_e, cx) => this.pasteImage(cx)); // a paste with no text: maybe an image
+    this.input.on("focus", () => { this.typing = true; });
+    this.input.on("blur", () => { this.typing = false; });
     if (checking()) return;
     this.ticks = 0;
     // Opened from the task list: take the keyboard and show the newest messages. Checked often, and cheaply: it
@@ -637,7 +639,17 @@ export default class Tasks extends View {
         }
       }
       const at = shared(`drovr-focus:${this.view.tab}`);
-      if (at && at !== this.focusAt) { this.focusAt = at; this.input.focus(); this.toEnd(3); }
+      if (at && at !== this.focusAt) { this.focusAt = at; this.focusUntil = Date.now() + 2000; this.toEnd(3); }
+      // Opening a task takes the keyboard into the box, and holds it for a moment: Herdr finishes switching tabs on its
+      // own time and may then give the keyboard to the pane that last had it there (often the hidden terminal).
+      if (Date.now() < (this.focusUntil ?? 0)) {
+        const me = this.mine();
+        if (me && focused()?.tab === me.tab) {
+          if (!me.focused) try { run("pane.focus", { pane: me.pane }); } catch {}
+          if (!this.typing || !me.focused) this.input.focus();
+          else this.focusUntil = 0; // the box has it
+        }
+      }
       if (this.settle > 0) { this.settle--; this.atEnd = false; cx.notify(); }
     });
     // Often while it is in sight; now and then otherwise, so held messages still go out.
@@ -952,7 +964,30 @@ export default class Tasks extends View {
       .on_click((_e, cx) => { fn(cx); cx.notify(); }).child(text);
     // The terminal's font, so the chat reads like the panes beside it.
     return v_flex().id("drovr-view").size_full().bg(c.background).text_color(c.foreground).text_size(sz(13))
-      .font_family(String(settings()?.font_family || "JetBrains Mono")) // Herdr's terminal font, so the chat matches it
+      // The box is where typing goes. A plain click anywhere in the chat puts the cursor back in it; a drag (selecting
+      // text to copy) or a double-click (a word) leaves the selection alone.
+      .on_mouse_down("left", (e) => { this.pressed = { ...e.position, n: e.click_count }; this.presses = (this.presses ?? 0) + 1; })
+      .on_mouse_up("left", (e, cx) => {
+        const p = this.pressed;
+        this.pressed = null;
+        if (!p || p.n !== 1 || Math.hypot(e.position.x - p.x, e.position.y - p.y) > 4) return;
+        // Once the click has done its own job, and only if the chat is still what's shown (not after "Terminal").
+        // A second press meanwhile (a double-click selecting a word) cancels it.
+        const press = this.presses;
+        cx.timer.after(150, () => { if (press === this.presses && !this.typing && this.inSight()) this.input.focus(); });
+      })
+      // Typing while the keyboard is elsewhere in the chat (on selected text, say) goes into the box as well. Copy and
+      // other shortcuts are left alone: only a key that types a character, without Ctrl, Alt or the system key.
+      .on_key_down((e, cx) => {
+        if (this.typing || !e.key_char || e.key_char.length !== 1 || e.key_char < " "
+          || e.modifiers.control || e.modifiers.alt || e.modifiers.platform) return;
+        const text = this.input.value() + e.key_char;
+        this.input.set_value(text);
+        this.input.focus();
+        this.input.set_selected_range({ start: text.length, end: text.length });
+        cx.stop_propagation();
+      })
+            .font_family(String(settings()?.font_family || "JetBrains Mono")) // Herdr's terminal font, so the chat matches it
       // The name, and the one switch: the chat, or the agent's terminal.
       .child(h_flex().px(12).pt(8).pb(6).gap(6).items_center().border_b_1().border_color(c.input).bg(c.chrome)
         .child(div().flex_1().min_w(0).truncate().font_semibold().child(this.view.kind === "orchestrator" ? "Orchestrator" : this.view.name))
