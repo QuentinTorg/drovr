@@ -927,7 +927,9 @@ document.addEventListener("submit", async (ev) => {
       // Attached images go as their paths on the computer, one per line, which agents open as images.
       const paths = await Promise.all(atts.map((a) => a.done));
       const text = [typed, ...paths].filter(Boolean).join("\n");
-      await api("/api/send", { task: r.task === "orchestrator" ? null : r.task, to: agent.terminal, text, hold: ev.submitter ? ev.submitter.value === "wait" : agent.role === "orchestrator" });
+      // The plain Send (shown while the agent was idle) has no value: it follows the default, as Enter does. The
+      // buttons are drawn when typing starts, so the agent may be working by the time it is tapped.
+      await api("/api/send", { task: r.task === "orchestrator" ? null : r.task, to: agent.terminal, text, hold: ev.submitter?.value ? ev.submitter.value === "wait" : agent.role === "orchestrator" });
       // The chat may have been redrawn while this was sent, so clear the box on screen now, not the one we started with.
       const box = $("#box");
       if (box) { box.value = ""; grow(box); box.blur(); }
