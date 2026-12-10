@@ -36,17 +36,19 @@ export default class Tasks extends View {
     cx.spawn(async (cx) => {
       const ms = machines().map((m) => m.name);
       const heard = {};
-      let problem = null;
+      const failed = [];
+      let answered = 0; // machines that answered this time; kept old lists don't count
       await Promise.all((ms.length ? ms : [null]).map(async (on) => {
         const key = on ?? "";
         try {
           const r = await exec("drovr", ["ls", "--json"], { on, timeout: 10000 });
           if (r.code !== 0) throw new Error(r.stderr.trim() || `drovr exited ${r.code}`);
           heard[key] = JSON.parse(r.stdout).map((t) => ({ ...t, on }));
+          answered++;
         } catch (e) {
           // A machine that did not answer keeps what it last said; one without drovr is not a problem.
           if (this.byMachine[key]) heard[key] = this.byMachine[key];
-          if (on === null) problem = String(e?.message ?? e);
+          failed.push(String(e?.message ?? e));
         }
         if (!this.settings) return;
         try { // only while the settings are unfolded
@@ -56,7 +58,9 @@ export default class Tasks extends View {
       }));
       this.byMachine = heard;
       this.tasks = Object.values(heard).flat();
-      this.problem = problem;
+      // A computer that is only a window onto others needs no drovr of its own: complain only if no machine answered,
+      // even while an old list is still shown (drovr broken by an update, say, would otherwise go unnoticed).
+      this.problem = answered === 0 && failed.length ? failed[0] : null;
       this.busy = false;
       cx.notify();
       this.name(this.tasks);
@@ -205,6 +209,8 @@ export default class Tasks extends View {
           .on_click((_e, cx) => { this.open = null; this.show({ ...next }); cx.notify(); })
           .child(`${need.length} need you →`))))
       .when(!!this.said, (el) => el.child(div().px(10).py(4).text_size(12).text_color(c.blocked).child(this.said)))
+      .when(all.some((t) => t.watched === false), (el) => el.child(div().px(10).py(4).text_size(12).text_color(c.blocked)
+        .child(`Nothing is watching${all.some((t) => t.on) ? ` on ${[...new Set(all.filter((t) => t.watched === false).map((t) => t.on ?? "this computer"))].join(", ")}` : ""}, so this list is not kept up to date. Start it there: drovr orchestrator`)))
       .when(!!this.problem, (el) => el.child(div().px(10).py(4).text_size(12).text_color(c.blocked).child(this.problem)))
       .when(!this.problem && all.length === 0, (el) => el.child(div().px(10).py(4).text_size(12).text_color(c.dim)
         .child('No tasks yet. Start one: drovr new <name> "<prompt>" --repo <path>')))

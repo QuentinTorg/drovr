@@ -1,5 +1,6 @@
 #!/bin/sh
 # Puts drovr on your PATH and its task list into the Herdr app. Safe to run again.
+# `./install service` also keeps the watcher and an orchestrator running (Linux, systemd).
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 app=${HERDR_APP_HOME:-$HOME/.config/herdr-app}
@@ -7,6 +8,32 @@ app=${HERDR_APP_HOME:-$HOME/.config/herdr-app}
 mkdir -p "$HOME/.local/bin"
 ln -sfn "$here/bin/drovr" "$HOME/.local/bin/drovr"
 echo "drovr -> $HOME/.local/bin/drovr"
+
+if [ "$1" = service ]; then
+    # Keeps the watcher and an orchestrator running: from login (or boot, with lingering), restarted if they stop.
+    unit="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/drovr.service"
+    mkdir -p "$(dirname "$unit")"
+    cat > "$unit" <<EOF
+[Unit]
+Description=drovr watcher and orchestrator
+
+[Service]
+Environment="PATH=$(printf %s "$PATH" | sed 's/%/%%/g')"
+ExecStart="$HOME/.local/bin/drovr" watch --orchestrator
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+EOF
+    hc kill drovr-watch >/dev/null 2>&1 || true  # a watcher started by hand gives way to the service
+    hc rm drovr-watch >/dev/null 2>&1 || true
+    systemctl --user daemon-reload
+    systemctl --user enable drovr.service
+    systemctl --user restart drovr.service
+    echo "service drovr started (systemctl --user status drovr; stop it for good with: systemctl --user disable --now drovr)"
+    exit 0
+fi
 
 if [ ! -f "$app/layouts/main.json" ]; then
     echo "Herdr app not set up at $app (open it once, then run this again for the task list)."
