@@ -966,13 +966,15 @@ export default class Tasks extends View {
     return v_flex().id("drovr-view").size_full().bg(c.background).text_color(c.foreground).text_size(sz(13))
       // The box is where typing goes. A plain click anywhere in the chat puts the cursor back in it; a drag (selecting
       // text to copy) or a double-click (a word) leaves the selection alone.
-      .on_mouse_down("left", (e) => { this.pressed = { ...e.position, n: e.click_count }; })
+      .on_mouse_down("left", (e) => { this.pressed = { ...e.position, n: e.click_count }; this.presses = (this.presses ?? 0) + 1; })
       .on_mouse_up("left", (e, cx) => {
         const p = this.pressed;
         this.pressed = null;
         if (!p || p.n !== 1 || Math.hypot(e.position.x - p.x, e.position.y - p.y) > 4) return;
         // Once the click has done its own job, and only if the chat is still what's shown (not after "Terminal").
-        cx.timer.after(150, () => { if (!this.typing && this.inSight()) this.input.focus(); });
+        // A second press meanwhile (a double-click selecting a word) cancels it.
+        const press = this.presses;
+        cx.timer.after(150, () => { if (press === this.presses && !this.typing && this.inSight()) this.input.focus(); });
       })
       // Typing while the keyboard is elsewhere in the chat (on selected text, say) goes into the box as well. Copy and
       // other shortcuts are left alone: only a key that types a character, without Ctrl, Alt or the system key.
