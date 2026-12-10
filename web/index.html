@@ -828,8 +828,11 @@ document.addEventListener("click", async (ev) => {
     case "held-send": case "held-drop": case "held-edit": {
       const agent = chatAgents(r).find((a) => a.role === shownRole(r));
       const n = Number(d.n), text = (S.held[agent.terminal] ?? [])[n];
-      try { await api("/api/held", { task: r.task === "orchestrator" ? null : r.task, to: agent.terminal, n, send: d.act === "held-send" }); } catch (e) { S.err = e.message; }
-      if (d.act === "held-edit" && text != null) { // back into the box, after anything already there
+      let taken = [];
+      try { taken = (await api("/api/held", { task: r.task === "orchestrator" ? null : r.task, to: agent.terminal, n, text, send: d.act === "held-send" })).taken ?? []; }
+      catch (e) { S.err = e.message; }
+      // Back into the box only if it was still held: one sent meanwhile would otherwise go twice.
+      if (d.act === "held-edit" && text != null && taken.includes(text)) { // after anything already there
         const box = $("#box"); if (box) { box.value = box.value ? `${box.value}\n${text}` : text; grow(box); box.focus(); }
       }
       await tick(); break;
