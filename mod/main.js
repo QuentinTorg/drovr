@@ -37,12 +37,14 @@ export default class Tasks extends View {
       const ms = machines().map((m) => m.name);
       const heard = {};
       const failed = [];
+      let answered = 0; // machines that answered this time; kept old lists don't count
       await Promise.all((ms.length ? ms : [null]).map(async (on) => {
         const key = on ?? "";
         try {
           const r = await exec("drovr", ["ls", "--json"], { on, timeout: 10000 });
           if (r.code !== 0) throw new Error(r.stderr.trim() || `drovr exited ${r.code}`);
           heard[key] = JSON.parse(r.stdout).map((t) => ({ ...t, on }));
+          answered++;
         } catch (e) {
           // A machine that did not answer keeps what it last said; one without drovr is not a problem.
           if (this.byMachine[key]) heard[key] = this.byMachine[key];
@@ -56,8 +58,9 @@ export default class Tasks extends View {
       }));
       this.byMachine = heard;
       this.tasks = Object.values(heard).flat();
-      // A computer that is only a window onto others needs no drovr of its own: complain only if no machine answered.
-      this.problem = Object.keys(heard).length === 0 && failed.length ? failed[0] : null;
+      // A computer that is only a window onto others needs no drovr of its own: complain only if no machine answered,
+      // even while an old list is still shown (drovr broken by an update, say, would otherwise go unnoticed).
+      this.problem = answered === 0 && failed.length ? failed[0] : null;
       this.busy = false;
       cx.notify();
       this.name(this.tasks);
