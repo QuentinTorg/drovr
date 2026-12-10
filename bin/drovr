@@ -270,9 +270,18 @@ def claude_trusts(path):
     return any((projects.get(os.path.realpath(x)) or projects.get(x) or {}).get("hasTrustDialogAccepted") for x in seen)
 
 
-def claude_session(pid):
-    """The session a running Claude Code process has now (it notes its pid and session id), or None."""
-    return (read_json(HOME / ".claude/sessions" / f"{pid}.json") or {}).get("sessionId") if pid and os.path.exists(f"/proc/{pid}") else None
+def claude_session(pid, since=None):
+    """The session a running Claude Code process has now (it notes its pid and session id), or None. With `since`
+    (when drovr first saw the process), a process started after that is another one that got the same pid."""
+    if not pid or not os.path.exists(f"/proc/{pid}"):
+        return None
+    if since:
+        with contextlib.suppress(OSError, ValueError, IndexError):
+            ticks = int(open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[19])
+            booted = time.time() - float(open("/proc/uptime").read().split()[0])
+            if booted + ticks / os.sysconf("SC_CLK_TCK") > since + 5:
+                return None
+    return (read_json(HOME / ".claude/sessions" / f"{pid}.json") or {}).get("sessionId")
 
 
 def claude_in(pid):
@@ -299,7 +308,8 @@ def resolve_logs(task):
     taken = {x.get("log") for t in all_tasks() for x in t["agents"]}
     changed = False
     for agent in sorted(task["agents"], key=lambda x: x.get("started", 0)):
-        sid = claude_session(agent.get("pid"))  # an adopted session: follow it if the person starts a new one there
+        # An adopted session: follow it if the person starts a new one there (not once it ended: its pid is reused).
+        sid = None if agent.get("ended") else claude_session(agent.get("pid"), agent.get("started"))
         if sid and sid != agent.get("session") and claude_log(sid):
             agent.update(session=sid, log=claude_log(sid))
             changed = True
@@ -381,6 +391,8 @@ def start_agent(task, role, prompt, model=None, resume=False, kind=None):
         sys.exit(f"drovr: '{task['id']}' has no earlier {role} session to resume; start one with: drovr add {task['id']} {role} \"<prompt>\"")
     for x in task["agents"]:  # hc may have left a plain shell where an ended agent in this role was
         if x["role"] == role and x["terminal"] in live:
+            if task.get("adopted"):  # there it is the person's own terminal, which drovr never closes
+                sys.exit(f"drovr: '{task['id']}' is your own session and its terminal is still open; resume it there")
             sh("hc", "kill", x["terminal"], check=False)
             sh("hc", "rm", x["terminal"], check=False)
     sid = None
