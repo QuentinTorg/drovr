@@ -643,7 +643,9 @@ export default class Tasks extends View {
     const pre = this.view.on ? `${this.view.on}/` : "";
     const term = this.to === "drovr-orchestrator" ? this.orchTerminal() : this.to;
     const pane = term && panes().find((p) => p.tab === me.tab && p.terminal === pre + term);
-    const bad = pane ? fill(me.tab, pane.pane) : `its terminal (${pre + term}) isn't in this tab`;
+    // The orchestrator's terminal lives in its own tab, not this task's: go there instead of filling this one.
+    const away = !pane && term && panes().find((p) => p.terminal === pre + term);
+    const bad = pane ? fill(me.tab, pane.pane) : away ? fill(away.tab, away.pane) : `its terminal (${pre + term}) isn't open`;
     this.paneSaid = bad ? `can't show the terminal: ${bad}` : null;
   }
 
