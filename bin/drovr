@@ -66,6 +66,9 @@ DEFAULTS = {
     "summary": "codex",       # what writes drovr's status summaries and catch-ups
 }
 AGENTS = ("codex", "claude")
+# Codex started by drovr. Its update offer is a question on screen at start, which nobody is there to answer when
+# drovr brings agents back after a reboot; updating stays the person's, done outside drovr.
+CODEX = ["codex", "-c", "check_for_update_on_startup=false"]
 # Claude Code started by drovr, with its one-off extras off (surveys, prompt suggestions, tips, the away recap),
 # since typing into a terminal that shows one answers it. Only documented switches, for drovr's agents only;
 # its auto-mode setup question has none, which is why drovr send also looks for a question first.
@@ -416,7 +419,10 @@ def start_agent(task, role, prompt, model=None, resume=False, kind=None):
     kind is codex or claude; unset, a resumed agent keeps what it ran and a new one gets the setting.
     """
     live = live_terminals() or set()
-    if any(x["role"] == role and x["terminal"] in live and not x.get("ended") for x in task["agents"]):
+    # Running means an agent is there: after a reboot hc puts a plain shell at a lost agent's address, and the agent
+    # may not be marked ended yet (the boot-time resume runs before anything sweeps).
+    running = live_terminals(agents=True) or set()
+    if any(x["role"] == role and x["terminal"] in running and not x.get("ended") for x in task["agents"]):
         sys.exit(f"drovr: '{task['id']}' already has a running {role}; give the new agent another role name")
     # hc allows 32 characters: shorten the task, never the role. Cut exactly, not at a word, so roles of up to 11
     # characters keep the 20 that cmd_new makes unique among tasks.
@@ -442,7 +448,7 @@ def start_agent(task, role, prompt, model=None, resume=False, kind=None):
         sid = session[1] if session else str(uuid.uuid4())
         cmd = [*CLAUDE, *(["--resume", sid] if session else ["--session-id", sid])] + (["--model", model] if model else []) + ([prompt] if prompt else [])
     else:
-        cmd = ["codex"] + (["resume", session[1]] if session else []) + (["-m", model] if model else []) + ([prompt] if prompt else [])
+        cmd = [*CODEX, *(["resume", session[1]] if session else [])] + (["-m", model] if model else []) + ([prompt] if prompt else [])
     started = time.time()
     # One space per repo, one tab per task.
     terminal = launch(name, task["worktree"], herdr_id(Path(task["repo"]).name), herdr_id(task["id"]),
@@ -525,7 +531,28 @@ def cmd_adopt(a):
     top = sh("git", "rev-parse", "--show-toplevel", cwd=cwd, check=False).stdout.strip() or cwd
     task_id = slug(a.name)
     if (TASKS / f"{task_id}.json").exists():
-        sys.exit(f"drovr: there is already a task '{task_id}'")
+        # The same adopted task found again, for example after a reboot or when the person reopened the session in a
+        # new terminal: point it at this terminal, provided its earlier agent is gone or it is the very same session.
+        task = load(task_id)
+        live = live_terminals(agents=True) or set()
+        mine = [x for x in task["agents"] if x["role"] == a.role]
+        # And only the same work: its session, or a session in its folder. Another session under a name already
+        # taken would inherit this task's folder, pull requests and status.
+        same = any(x.get("session") == sid for x in mine) or os.path.realpath(cwd) == os.path.realpath(task["worktree"])
+        if not task.get("adopted") or not same or any(x["terminal"] in live and x.get("session") != sid for x in mine):
+            sys.exit(f"drovr: there is already a task '{task_id}'")
+
+        def change(t):
+            t["agents"] = [x for x in t["agents"] if x["role"] != a.role] + [
+                {"role": a.role, "terminal": a.terminal, "name": info.get("name") or a.terminal, "started": time.time(),
+                 "kind": "claude", "session": sid, "log": claude_log(sid), "pid": pid}]
+            st = t.get("status") or {}
+            if ENDED in st.get("ask", ""):  # what it waited for before it was lost
+                t["status"] = {**{k: v for k, v in st.items() if k != "before"}, "flagged": False,
+                               **(st.get("before") or {"next": "you", "ask": "Back; nothing asked yet"}), "updated": now()}
+        update(task_id, change)
+        print(task_id)
+        return
     save({"id": task_id, "name": a.name, "repo": top, "worktree": cwd, "created": now(), "adopted": True,
           "guidance": a.guidance or "", "allow": [], "prs": [], "status": None,
           "agents": [{"role": a.role, "terminal": a.terminal, "name": info.get("name") or a.terminal, "started": time.time(),
@@ -1169,6 +1196,23 @@ def write_orch_record(old, new):
     write_json(ORCH / "record.json", {**new, "past": past})
 
 
+def last_orchestrator_session():
+    """The orchestrator's most recent Codex session, as (id, log): the newest one opened in its folder by a
+    person-facing Codex (not a sub-agent or a reviewer it spawned). Codex names the log by the id, which is what
+    resuming takes."""
+    for f in sorted(glob.glob(str(HOME / ".codex/sessions/*/*/*/rollout-*.jsonl")), key=os.path.getmtime, reverse=True)[:200]:
+        try:
+            meta = json.loads(open(f).readline()).get("payload", {})
+        except (ValueError, OSError):
+            continue
+        if (os.path.realpath(meta.get("cwd", "")) == os.path.realpath(ORCH)
+                and meta.get("thread_source", "user") == "user" and not meta.get("parent_thread_id")):
+            m = re.search(r"([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$", f)
+            if m:
+                return m[1], f
+    return None, None
+
+
 def launch_orchestrator(a):
     old = read_json(ORCH / "record.json") or {}
     for t in (hc_json("ls") or {}).get("terminals", []):
@@ -1202,14 +1246,19 @@ def launch_orchestrator(a):
         # its drovr, and looking at and messaging terminals. Starting, killing and keys still ask.
         (ORCH / ".claude").mkdir(exist_ok=True)
         write_json(ORCH / ".claude/settings.json", {"permissions": {"allow": [f"Bash({mine}:*)"] + [f"Bash(hc {c}:*)" for c in ("ls", "get", "read", "send")]}})
-        sid = str(uuid.uuid4())
-        cmd = [*CLAUDE, "--session-id", sid] + (["--model", model] if model else [])
+        # Back in its last session when there is one (after a reboot, say), so it keeps what it was told.
+        last = None if getattr(a, "fresh", False) or old.get("kind") != "claude" else old.get("session")
+        sid = last if last and claude_log(last) else str(uuid.uuid4())
+        cmd = [*CLAUDE, *(["--resume", sid] if sid == last else ["--session-id", sid])] + (["--model", model] if model else [])
     else:
-        cmd = ["codex"] + (["-m", model] if model else [])
+        last, log = (None, None) if getattr(a, "fresh", False) or old.get("kind", "codex") != "codex" else last_orchestrator_session()
+        cmd = [*CODEX, *(["resume", last] if last else [])] + (["-m", model] if model else [])
     started = time.time()
     # Space and tab ids no repo or task can get.
     terminal = launch("drovr-orchestrator", ORCH, "drovr", "drovr", ["drovr.role=orchestrator"], cmd, replace=True, trust=kind == "codex")
-    write_orch_record(old, {"terminal": terminal, "started": started, "model": model, "kind": kind, **({"session": sid} if sid else {})})
+    # A resumed Codex session keeps its old log, which the search by start time would never find: record it.
+    write_orch_record(old, {"terminal": terminal, "started": started, "model": model, "kind": kind,
+                            **({"session": sid} if sid else {}), **({"log": log} if kind == "codex" and last else {})})
     print(f"orchestrator started ({terminal})")
 
 
@@ -1597,7 +1646,7 @@ def sweep(quiet=False):
         def change(t):
             for x in t["agents"]:
                 if x["terminal"] not in live and x["started"] < young:
-                    x["ended"] = True
+                    x["ended"] = x.get("ended") or now()  # when it was found gone: a boot-time resume looks at that
             t["worktree_gone"] = gone
             if lost and not t.get("parked"):  # an agent that ends cannot say so; tell the person
                 prev = t.get("status") or {}
@@ -1619,6 +1668,62 @@ def cmd_sweep(a):
 HOUSEKEEPING, PRS, ORCHESTRATOR = "/sweep", "/prs", "/orchestrator"  # not possible task ids
 
 
+def resume_after_boot():
+    """Once per boot, from the service's watcher: bring back each agent the computer lost when it went down, in its
+    own session. Only agents that were still running (not ones that had already ended or were stopped on purpose),
+    on tasks that are not parked, adopted (the person's own) or finished."""
+    boot = Path("/proc/sys/kernel/random/boot_id")
+    if not boot.exists():
+        return
+    now_boot, seen = boot.read_text().strip(), STATE / "boot"
+    if seen.exists() and seen.read_text().strip() == now_boot:
+        return  # the watcher restarted, the computer did not
+    for _ in range(60):  # hc may still be coming up
+        live = live_terminals(agents=True)
+        if live is not None:
+            break
+        time.sleep(2)
+    else:
+        return  # try again when the watcher next starts
+    # Who was lost is decided once, at the first try after the boot; later tries (the watcher restarted) retry only
+    # those, at most three times. Deciding again would take in agents that ended later in this boot, ones the
+    # person quit on purpose included, and one agent that can never come back would keep that going for days.
+    pending = read_json(STATE / "boot-pending") or {}
+    if pending.get("boot") == now_boot:
+        lost = [tuple(x) for x in pending["lost"]]
+    else:
+        up = float(Path("/proc/uptime").read_text().split()[0])
+        booted = datetime.fromtimestamp(time.time() - up, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        lost = []
+        for task in all_tasks():
+            finished = task.get("prs") and all(p["state"] in ("merged", "closed") for p in task["prs"])
+            if task.get("parked") or task.get("adopted") or finished or not os.path.isdir(task["worktree"]):
+                continue
+            # Still marked running, or found gone only since this boot (something swept first): lost to the reboot.
+            lost += [(task["id"], x["role"]) for x in task["agents"] if x.get("log") and x["terminal"] not in live
+                     and (not x.get("ended") or isinstance(x["ended"], str) and x["ended"] >= booted)]
+    failed = []
+    for task_id, role in dict.fromkeys(lost):  # one try per agent, though a role can have several old entries
+        with contextlib.suppress(SystemExit):
+            if any(x["role"] == role and x["terminal"] in live and not x.get("ended") for x in load(task_id)["agents"]):
+                continue  # back already
+        try:
+            start_agent(load(task_id), role, None, resume=True)
+            print(f"{task_id}: {role} resumed after the reboot", flush=True)
+        except SystemExit as e:
+            failed.append((task_id, role))
+            print(e, file=sys.stderr, flush=True)
+    tries = pending.get("tries", 0) + 1 if pending.get("boot") == now_boot else 1
+    if failed and tries < 3:  # the watcher's next start tries these again
+        write_json(STATE / "boot-pending", {"boot": now_boot, "lost": failed, "tries": tries})
+    else:
+        (STATE / "boot-pending").unlink(missing_ok=True)
+        seen.write_text(now_boot + "\n")
+    for task_id in {t for t, _ in lost}:
+        with contextlib.suppress(Exception, SystemExit):
+            refresh(task_id, False)
+
+
 def cmd_watch(a):
     """Follow hc; whenever an agent of a known task changes state, see whether that task's status needs a refresh."""
     me = str(Path(__file__).resolve())
@@ -1628,6 +1733,8 @@ def cmd_watch(a):
     if watching():
         print("drovr: another watcher is running; waiting for it to stop", file=sys.stderr, flush=True)
     fcntl.flock(only, fcntl.LOCK_EX)  # one watcher at a time: a second one waits here until the first is gone
+    if a.orchestrator:  # the service's watcher, so this runs when the computer starts
+        resume_after_boot()
 
     def start(task_id):
         if task_id in running and running[task_id].poll() is None:
@@ -1716,7 +1823,10 @@ def cmd_resume(a):
     if a.all:  # after a reboot: every agent that ended on a task that is not parked, back in its session
         for task in all_tasks():
             finished = task.get("prs") and all(p["state"] in ("merged", "closed") for p in task["prs"])
-            for x in [] if task.get("parked") or finished or not os.path.isdir(task["worktree"]) else list(task["agents"]):
+            # An adopted session is the person's: they started it and bring it back themselves (often it is
+            # already running again in a new terminal, and a second copy on one session would fight over it).
+            skip = task.get("parked") or task.get("adopted") or finished or not os.path.isdir(task["worktree"])
+            for x in [] if skip else list(task["agents"]):
                 if x.get("ended") and x.get("log"):
                     try:
                         start_agent(load(task["id"]), x["role"], None, resume=True)
@@ -1858,6 +1968,7 @@ def main():
 
     s = sub.add_parser("orchestrator", help="bring drovr up: an orchestrator for the steps your guidance allows, and the watcher that hands them to it")
     s.add_argument("--model"); s.add_argument("--ensure", action="store_true", help="start one only if none is running (same model as last time)")
+    s.add_argument("--fresh", action="store_true", help="start it in a new session instead of resuming its last one")
     s.set_defaults(fn=cmd_orchestrator)
     s = sub.add_parser("chat", help="what a task's agents and the messages to them said, without tool output")
     s.add_argument("task", nargs="?"); s.add_argument("--orchestrator", action="store_true", help="the orchestrator's own chat instead")
