@@ -447,6 +447,7 @@ export default class Tasks extends View {
     if (this.home) return div().size_full().bg(theme().background);
     if (this.bar) return this.renderBar();
     const c = theme();
+    const here = focused()?.tab; // the open task's row is lit while its tab is the shown one
     const orchs = terminals().filter((x) => x.name === "drovr-orchestrator").map((x) => {
       const addr = String(x.address ?? "");
       return { on: addr.includes("/") ? addr.split("/")[0] : null };
