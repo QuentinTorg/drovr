@@ -844,6 +844,7 @@ export default class Tasks extends View {
       this.held = [...this.held, { to: this.to, text: message }];
       this.input.set_value("");
       this.images = [];
+      this.toEnd(3); // it shows at the end of the chat
       cx.notify();
       return;
     }
@@ -951,7 +952,7 @@ export default class Tasks extends View {
       if (!t.done) items.push({ kind: "state", role: t.role, from: asked?.ts });
     }
     // Scroll to a marker after the last message: revealing a tall last message would stop at its top.
-    if (!this.atEnd && items.length) { this.scroll.scroll_to_item(items.length); this.atEnd = true; }
+    if (!this.atEnd && items.length) { this.scroll.scroll_to_item(items.length + this.held.length); this.atEnd = true; }
     const clock = (ts) => { // local time, as the terminal shows it
       const d = new Date(ts ?? "");
       if (isNaN(d)) return "";
@@ -1025,6 +1026,18 @@ export default class Tasks extends View {
         // Each message keyed by what it is, not where it sits: the chat is the last 30 turns, so a new turn shifts
         // every position, and position keys made every message lay out again, jumping the scroll up.
         .children(items.map((m) => bubble(m, keyOf(m))))
+        // Held messages where they will land, at the end: shaped like what was asked but hollow and muted, since they
+        // have not gone yet. Over each, who it waits for and "send now"; click the text to take it back and change it.
+        .children(this.held.map((h, n) => v_flex().id(`held-${n}`).mt(sz(14)).px(sz(8)).py(sz(6)).gap(sz(4)).rounded(4)
+          .border_1().border_color(c.input).text_color(c.dim)
+          .child(h_flex().gap(sz(6)).items_center().text_size(sz(11))
+            .child(div().flex_1().child(`⏸ waiting for ${role(h.to)} to finish`))
+            .child(small(`held-now-${n}`, "send now", (cx) => cx.spawn(async (cx) => this.releaseOne(h, cx))))
+            .child(small(`held-drop-${n}`, "×", () => { this.takeHeld(h); })))
+          .child(h_flex().items_start()
+            .child(div().flex_none().pr(sz(8)).child("›"))
+            .child(div().id(`held-edit-${n}`).flex_1().min_w(0).cursor_pointer().hover((x) => x.text_color(c.muted))
+              .tooltip("change it").on_click((_e, cx) => this.unhold(h, cx)).child(h.text)))))
         .child(div().id("view-end").h(1))
         )
       // The agent's own screen while it is stuck on a question or an approval, with keys to answer it.
@@ -1034,14 +1047,6 @@ export default class Tasks extends View {
           .children(["1", "2", "3", "y", "n", "enter", "esc", "up", "down"].map((k) => small(`key-${k}`, k, (cx) => this.keys(k, cx)))))))
       .when(!!this.said, (el) => el.child(div().px(12).py(4).text_size(sz(12)).text_color(c.blocked).child(this.said)))
       .when(!!this.paneSaid, (el) => el.child(div().px(12).py(4).text_size(sz(12)).text_color(c.blocked).child(this.paneSaid)))
-      // Each held message: click it to take it back into the box and change it; or send it now; or drop it.
-      .children(this.held.map((h, n) => h_flex().id(`held-${n}`).mx(sz(10)).mt(sz(4)).px(sz(8)).py(sz(3)).gap(sz(8)).items_center()
-        .rounded(4).border_1().border_color(c.input).text_size(sz(11.5)).text_color(c.muted)
-        .child(div().flex_none().text_color(c.dim).child(`⏸ ${role(h.to)}`))
-        .child(div().id(`held-edit-${n}`).flex_1().min_w(0).truncate().cursor_pointer().hover((x) => x.text_color(c.foreground))
-          .tooltip("change it").on_click((_e, cx) => this.unhold(h, cx)).child(h.text))
-        .child(small(`held-now-${n}`, "send now", (cx) => cx.spawn(async (cx) => this.releaseOne(h, cx))))
-        .child(small(`held-drop-${n}`, "×", () => { this.takeHeld(h); }))))
       // The box, as the agent's own prompt: a shaded bar that grows, and a status line under it with who it goes to
       // (click to change), what that agent is doing, and its model.
       .child(v_flex().px(sz(10)).pt(sz(8)).pb(sz(8)).gap(sz(4)).border_t_1().border_color(c.input)

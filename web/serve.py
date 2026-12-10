@@ -242,7 +242,7 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/api/tasks":
                 states = terminals()
                 with held_lock:
-                    hold = {k: len(v) for k, v in held.items()}
+                    hold = {k: list(v) for k, v in held.items() if v}  # the texts, shown in the chat until they go
                 return self.reply(200, {"tasks": tasks(), "orchestrator": {"state": states.get(ORCH), "live": ORCH in states}, "held": hold})
             if url.path == "/api/chat":
                 args = ["--orchestrator"] if q.get("task") == "orchestrator" else [q.get("task", "")]
@@ -330,12 +330,21 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/held":  # send now, or drop
                 to = self.target(body.get("task"), body.get("to"))
                 with held_lock:
-                    texts = held.pop(to, [])
+                    if isinstance(body.get("n"), int):  # one of them: send it now, drop it, or take it back to change
+                        # The phone names it by its place in a list up to a poll old, and says what it was: if that
+                        # place holds something else now (it was sent, others moved up), look for the text instead.
+                        mine, n = held.get(to, []), body["n"]
+                        if "text" in body and not (0 <= n < len(mine) and mine[n] == body["text"]):
+                            n = mine.index(body["text"]) if body["text"] in mine else -1
+                        texts = [mine.pop(n)] if 0 <= n < len(mine) else []
+                    else:
+                        texts = held.pop(to, [])
                 err = send(to, "\n\n".join(texts)) if texts and body.get("send") else None
                 if err:  # put them back, as release_held does, rather than lose them
                     with held_lock:
                         held[to] = texts + held.get(to, [])
-                return self.reply(200, {"ok": True}) if not err else self.reply(400, {"error": err})
+                # What was taken, so the phone puts back into the box only a message that had not gone yet.
+                return self.reply(200, {"ok": True, "taken": texts}) if not err else self.reply(400, {"error": err})
             if path == "/api/keys":
                 to = self.target(body.get("task"), body.get("to"))
                 # One key, or a run of keys typed while the last request was out, pressed in order.
