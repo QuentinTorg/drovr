@@ -80,6 +80,10 @@ held, held_lock = {}, threading.Lock()
 
 
 def send(to, text):
+    # Claude shows some questions without hc counting it as blocked; typed text and Enter would answer them.
+    code, screen, _ = run("hc", "read", to, timeout=15)
+    if code == 0 and "Enter to confirm" in screen[-800:]:
+        return "it is showing a question; answer it in its terminal first"
     code, _, err = run("hc", "send", to, "--", text, timeout=120)
     return None if code == 0 else (err or "hc send failed")
 

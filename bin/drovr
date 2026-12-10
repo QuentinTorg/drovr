@@ -265,7 +265,9 @@ def claude_trusts(path):
     top = sh("git", "rev-parse", "--path-format=absolute", "--git-common-dir", cwd=path, check=False).stdout.strip()
     repo = os.path.dirname(top) if top.endswith("/.git") else path
     projects = (read_json(HOME / ".claude.json") or {}).get("projects") or {}
-    return any((projects.get(os.path.realpath(x)) or projects.get(x) or {}).get("hasTrustDialogAccepted") for x in (str(path), repo))
+    # Claude also takes trust from a folder above ("a folder above it is already trusted"), so walk up from both.
+    seen = {str(q) for x in (str(path), repo) for q in [Path(x), *Path(x).parents] if str(q) != "/"}
+    return any((projects.get(os.path.realpath(x)) or projects.get(x) or {}).get("hasTrustDialogAccepted") for x in seen)
 
 
 def claude_log(session):
@@ -934,7 +936,8 @@ def wake_orchestrator(task_id):
             # Turn counts now, to tell later whether the orchestrator finished this step and whether an agent moved.
             turns = {a: t["turn"] for a, t in terminals().items()}
             try:  # without the counts the step could not be checked afterwards, so it waits for the next try
-                sent = bool(turns) and sh("hc", "send", rec["terminal"], "--", msg, check=False, timeout=120).returncode == 0
+                # A question on the orchestrator's screen would take this as its answer: wait for the next try.
+                sent = bool(turns) and not asking(rec["terminal"]) and sh("hc", "send", rec["terminal"], "--", msg, check=False, timeout=120).returncode == 0
             except subprocess.TimeoutExpired:
                 sent = True  # it may have arrived; sending again could give the same step twice
             if sent:
@@ -1079,6 +1082,14 @@ def last_reply(agent):
     return reply
 
 
+def asking(terminal):
+    """Whether the terminal shows a question hc doesn't count as blocked (Claude's own popups): typing would answer it."""
+    try:
+        return "Enter to confirm" in sh("hc", "read", terminal, check=False, timeout=15).stdout[-800:]
+    except subprocess.TimeoutExpired:
+        return False
+
+
 def cmd_send(a):
     """Write to one of a task's agents; with --forward, append another agent's last reply word for word.
 
@@ -1103,7 +1114,7 @@ def cmd_send(a):
     if not message:
         sys.exit("drovr: nothing to send")
     # Claude shows some questions (its own popups) without hc counting it as blocked; typing then answers them.
-    if to.get("kind") == "claude" and "Enter to confirm" in sh("hc", "read", to["terminal"], check=False).stdout[-800:]:
+    if to.get("kind") == "claude" and asking(to["terminal"]):
         sys.exit(f"drovr: {a.role} on '{a.task}' is showing a question; it needs an answer in its terminal first")
     r = sh("hc", "send", to["terminal"], "--", message, check=False, timeout=120)
     if r.returncode != 0:

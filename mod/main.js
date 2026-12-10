@@ -662,6 +662,9 @@ export default class Tasks extends View {
     try {
       const about = this.view.kind === "task" && to === "drovr-orchestrator";
       const text = about ? `About task ${this.view.id} (${this.view.name}): ${message}` : message;
+      // Claude shows some questions without hc counting it as blocked; typed text and Enter would answer them.
+      const screen = await exec("hc", ["read", to, "--lines", "40"], { on: this.view.on, timeout: 10000 });
+      if (screen.code === 0 && screen.stdout.slice(-800).includes("Enter to confirm")) throw new Error("it is showing a question; answer it in its terminal first");
       const r = await exec("hc", ["send", to, "--", text], { on: this.view.on, timeout: 30000 });
       if (r.code !== 0) throw new Error(r.stderr.trim() || "hc send failed");
       this.said = null;
