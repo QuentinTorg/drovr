@@ -23,7 +23,15 @@ DROVR = str(HERE.parent / "bin" / "drovr")
 STATE = Path(os.environ.get("DROVR_STATE", Path.home() / ".local/state/drovr"))
 SOCKET = STATE / "web.sock"  # `drovr web on` points Tailscale Serve here
 ORCH = "drovr-orchestrator"
-KEYS = {"1", "2", "3", "y", "n", "enter", "esc", "up", "down"}
+# Keys the page may press: named ones, any single printable character, and either with ctrl or alt.
+NAMED = {"esc", "tab", "shift+tab", "enter", "backspace", "delete", "space", "up", "down", "left", "right",
+         "home", "end", "pageup", "pagedown", *(f"f{i}" for i in range(1, 13))}
+
+
+def a_key(k):
+    k = str(k)
+    base = re.sub(r"^(ctrl|alt|shift)\+", "", k)
+    return base in NAMED or (len(base) == 1 and base.isprintable())
 VERBS = {"park", "resume", "continue", "close", "allow"}
 
 
@@ -231,7 +239,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, json.loads(out)) if code == 0 else self.reply(400, {"error": err})
             if url.path == "/api/screen":
                 to = self.target(q.get("task"), q.get("to"))
-                code, out, err = run("hc", "read", to, "--lines", "40", timeout=15)
+                lines = max(10, min(int(q.get("lines") or 40), 400))
+                code, out, err = run("hc", "read", to, "--lines", str(lines), timeout=15)
                 return self.reply(200, {"screen": out if code == 0 else ""})
             if url.path == "/api/pr":
                 # Only the named task's own pull requests: this page is not a way to read any URL.
@@ -302,9 +311,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, {"ok": True}) if not err else self.reply(400, {"error": err})
             if path == "/api/keys":
                 to = self.target(body.get("task"), body.get("to"))
-                if body.get("key") not in KEYS:
+                # One key, or a run of keys typed while the last request was out, pressed in order.
+                keys = body["keys"] if isinstance(body.get("keys"), list) else [body.get("key")]
+                if not 0 < len(keys) <= 64 or not all(a_key(k) for k in keys):
                     return self.reply(400, {"error": "not a key this page sends"})
-                code, _, err = run("hc", "keys", to, body["key"], timeout=15)
+                code, _, err = run("hc", "keys", to, *map(str, keys), timeout=15)
+                return self.reply(200, {"ok": True}) if code == 0 else self.reply(400, {"error": err})
+            if path == "/api/run":  # the terminal view: the whole line pasted at once, then Enter
+                to = self.target(body.get("task"), body.get("to"))
+                text = str(body.get("text") or "")
+                if not text.strip() or len(text) > 20000:
+                    return self.reply(400, {"error": "nothing to send, or too long"})
+                # --force: here the person is driving the terminal on purpose, even if a dialog is up.
+                code, _, err = run("hc", "send", "--force", to, "--", text, timeout=60)
                 return self.reply(200, {"ok": True}) if code == 0 else self.reply(400, {"error": err})
             if path == "/api/act":
                 verb, t = body.get("verb"), task(str(body.get("task")))
