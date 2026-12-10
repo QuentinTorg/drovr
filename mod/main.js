@@ -1,5 +1,6 @@
-// drovr's task list: tasks by repo, each with one short ask. What needs you is on top
-// and marked. Click a task to go to its tab and read its summary.
+// drovr's task list: tasks by repo, each with one short ask and its pull requests. What
+// needs you is on top and marked; parked tasks are folded at the bottom. Click a task to
+// go to its tab and read its summary; click a pull request number to open it.
 // The data is `drovr ls --json`, asked of this computer and every connected machine.
 
 import { View, div } from "gpui-kit";
@@ -8,7 +9,8 @@ import { exec, spaces, machines, focused, run, theme, window, checking } from "h
 
 const EVERY = 4000; // ms between looks; reading the records costs no model call
 const ORDER = { error: 0, you: 1, waiting: 2, "": 3 };
-const MARK = { error: "!", you: "●", waiting: "○", "": "·" };
+const MARK = { error: "!", you: "●", waiting: "○", parked: "z", "": "·" };
+const OPEN = (p) => p.state === "open" || p.state === "draft";
 
 export default class Tasks extends View {
   init(_props, cx) {
@@ -16,6 +18,8 @@ export default class Tasks extends View {
     this.byMachine = {}; // machine -> its tasks as last heard
     this.problem = null;
     this.open = null; // the task whose summary is shown
+    this.parked = false; // whether the parked tasks are unfolded
+    this.said = null; // what the last park or resume answered, if it failed
     if (checking()) return;
     this.ticks = 0;
     cx.timer.every(EVERY, (cx) => {
@@ -79,10 +83,43 @@ export default class Tasks extends View {
     } catch {}
   }
 
+  // Park or resume, on the machine the task lives on.
+  act(t, verb, cx) {
+    if (this.acting) return; // one at a time: a second click must not start a second agent
+    this.acting = true;
+    this.said = null;
+    cx.spawn(async (cx) => {
+      try {
+        const r = await exec("drovr", [verb, t.id], { on: t.on, timeout: 60000 });
+        if (r.code !== 0) this.said = r.stderr.trim() || `drovr ${verb} failed`;
+      } catch (e) {
+        this.said = String(e?.message ?? e);
+      }
+      this.acting = false;
+      this.refresh(cx);
+      cx.notify();
+    });
+  }
+
   render(cx) {
     const c = theme();
     const here = focused()?.tab;
-    const tasks = this.tasks.map((t) => ({ ...t, key: `${t.on ?? ""}:${t.id}` }));
+    const all = this.tasks.map((t) => ({ ...t, key: `${t.on ?? ""}:${t.id}` }));
+    const tasks = all.filter((t) => t.mark !== "parked");
+    const parked = all.filter((t) => t.mark === "parked");
+    const browser = window()?.platform === "macos" ? "open" : "xdg-open";
+
+    // A pull request is its number and a link. Green: can be merged now. Red: conflicts or failing checks.
+    // Plain: open but waiting (hover says for what). Struck through: merged or closed.
+    const pr = (t, p) => div().id(`pr-${t.key}-${p.number}`).flex_none().cursor_pointer().text_size(12)
+      .text_color(!OPEN(p) ? c.dim : !p.wait ? c.done : p.conflicts || p.checks === "fail" ? c.blocked : c.muted)
+      .when(!OPEN(p), (el) => el.line_through())
+      .hover((el) => el.underline())
+      .tooltip(`${p.state}${p.wait && p.wait !== p.state ? `, ${p.wait}` : OPEN(p) && !p.wait ? ", can be merged" : ""}`)
+      .on_click((_e, cx) => { cx.stop_propagation(); exec(browser, [p.url]).catch(() => {}); })
+      .child(`#${p.number}`);
+    const word = (id, text, fn) => div().id(id).flex_none().px(5).rounded(4).cursor_pointer().text_size(11).text_color(c.accent)
+      .hover((el) => el.bg(c.hover)).on_click((_e, cx) => { cx.stop_propagation(); fn(cx); }).child(text);
     const need = tasks.filter((t) => t.mark === "you" || t.mark === "error");
     // Repos with something that needs you come first.
     const needs = (repo) => need.some((t) => t.repo_name === repo);
@@ -93,6 +130,8 @@ export default class Tasks extends View {
       const shown = here === (t.on ? `${t.on}/` : "") + t.tab;
       const open = this.open === t.key;
       const s = t.status ?? {};
+      const prs = (t.prs ?? []).filter((p) => open || OPEN(p)); // merged and closed ones only when the task is open
+      const folded = (t.prs ?? []).length - prs.length;
       return v_flex()
         .id(`task-${t.key}`)
         .px(10).py(5).gap(1).rounded(6).cursor_pointer()
@@ -105,9 +144,16 @@ export default class Tasks extends View {
             .child(div().flex_1().min_w(0).truncate().text_color(mine ? c.foreground : c.muted).when(mine, (el) => el.font_semibold()).child(t.name)))
         .child(div().pl(16).text_size(12).text_color(mine ? c.muted : c.dim).when(!open, (el) => el.truncate())
           .child(t.error ? `status failed: ${t.error}` : s.ask ?? "no status yet"))
+        .when(prs.length + folded > 0, (el) => el.child(h_flex().pl(16).gap(6).flex_wrap().items_center()
+          .children(prs.map((p) => pr(t, p)))
+          .when(folded > 0, (x) => x.child(div().text_size(11).text_color(c.dim).child(`+${folded} done`)))))
         .when(open && !!s.summary, (el) => el.child(div().pl(16).pt(3).text_size(12).text_color(c.muted).child(s.summary)))
         .when(open, (el) => el.child(div().pl(16).pt(3).text_size(11).text_color(c.dim)
-          .child((t.agents ?? []).map((a) => `${a.role} ${a.terminal}${a.ended ? " (ended)" : ""}`).join(" · ") || "no agents")));
+          .child((t.agents ?? []).map((a) => `${a.role} ${a.terminal}${a.ended ? " (ended)" : ""}`).join(" · ") || "no agents")))
+        .when(open, (el) => el.child(h_flex().pl(11).pt(2).gap(4)
+          .child((t.agents ?? []).some((a) => !a.ended)
+            ? word(`park-${t.key}`, "park", (cx) => this.act(t, "park", cx))
+            : word(`resume-${t.key}`, "resume", (cx) => this.act(t, "resume", cx)))));
     };
 
     const group = (repo) => {
@@ -130,9 +176,16 @@ export default class Tasks extends View {
           .text_size(12).text_color(c.accent).hover((x) => x.bg(c.hover))
           .on_click((_e, cx) => { this.open = null; this.show({ ...next }); cx.notify(); })
           .child(`${need.length} need you →`))))
+      .when(!!this.said, (el) => el.child(div().px(10).py(4).text_size(12).text_color(c.blocked).child(this.said)))
       .when(!!this.problem, (el) => el.child(div().px(10).py(4).text_size(12).text_color(c.blocked).child(this.problem)))
-      .when(!this.problem && tasks.length === 0, (el) => el.child(div().px(10).py(4).text_size(12).text_color(c.dim)
+      .when(!this.problem && all.length === 0, (el) => el.child(div().px(10).py(4).text_size(12).text_color(c.dim)
         .child('No tasks yet. Start one: drovr new <name> "<prompt>" --repo <path>')))
-      .children(repos.map(group));
+      .children(repos.map(group))
+      .when(parked.length > 0, (el) => el
+        .child(h_flex().id("drovr-parked").px(10).pt(12).pb(2).gap(6).cursor_pointer().text_size(11).text_color(c.dim)
+          .hover((x) => x.text_color(c.muted))
+          .on_click((_e, cx) => { this.parked = !this.parked; cx.notify(); })
+          .child(`${this.parked ? "▾" : "▸"} Parked`).child(div().child(`${parked.length}`)))
+        .when(this.parked, (x) => x.children(parked.sort((a, b) => a.name.localeCompare(b.name)).map(row))));
   }
 }

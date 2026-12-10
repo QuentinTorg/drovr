@@ -5,4 +5,4 @@ Return:
 - next: who has to act now. "you" for the person (a question, an approval, a design decision, a merge). "orchestrator" for steps the person's guidance says can happen without them (for example sending work to review, or findings back to the author). "author" or "reviewer" only while that agent is working right now; if something has to be sent to an agent that has stopped, the one who sends it is next, not the agent. "nobody" if the task is finished. When unsure between you and orchestrator, say you.
 - summary: at most 4 short sentences. First why the work stopped and what the choice or action is, with just enough context to decide. Then where the work stands. Name PRs by number. Leave out commit hashes, file paths, version labels, test commands and anything they would not act on.
 
-Work that is done but not merged is not finished. Plain words. Do not run tools.
+Work that is done but not merged is not finished. The pull request states you are given are current and win over the chat: a merged one needs no merge. When all are merged or closed and the chat shows no further work under way, ask whether to close the task. Plain words. Do not run tools.
