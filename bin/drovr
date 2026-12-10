@@ -4,7 +4,7 @@
 One file per task in the state folder. Everything else (viewer, orchestrator)
 only reads those files. No dependencies beyond Python and the hc and codex CLIs (claude too, for Claude agents).
 """
-import argparse, contextlib, fcntl, glob, json, os, re, shlex, shutil, subprocess, sys, tempfile, time, uuid
+import argparse, contextlib, fcntl, functools, glob, json, os, re, shlex, shutil, subprocess, sys, tempfile, time, uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -1424,17 +1424,30 @@ def refresh_prs(task):
     # task's, since an agent also links others' work. A merged or closed one keeps its last state.
     by_branch = {p["url"] for p in found}
     others = {p["url"] for t in all_tasks() if t["id"] != task["id"] for p in t.get("prs") or []}
+    # Ones turned down before are not asked about again: an agent linking older work would cost a lookup per turn.
+    rejected, turned_down = set(task.get("rejected_links") or []), set()
+    me = gh_login()
     for url in (task.get("status") or {}).get("linked") or []:
-        if url in by_branch or url in others or (url in prs and prs[url]["state"] not in ("open", "draft")):
+        if url in by_branch or url in others or url in rejected or (url in prs and prs[url]["state"] not in ("open", "draft")):
             continue
-        r = sh("gh", "pr", "view", url, "--json", "number,url,state,isDraft,headRefName,baseRefName,isCrossRepository,"
-               "closedAt,createdAt,mergeable,statusCheckRollup", check=False, timeout=60)
+        try:
+            r = sh("gh", "pr", "view", url, "--json", "number,url,state,isDraft,headRefName,baseRefName,isCrossRepository,"
+                   "closedAt,createdAt,mergeable,statusCheckRollup,author", check=False, timeout=60)
+        except subprocess.TimeoutExpired:
+            continue  # GitHub slow: next time, and the other tasks still get their turn
         try:
             p = json.loads(r.stdout) if r.returncode == 0 else None
         except ValueError:
             p = None
-        if p and (p["createdAt"] >= task["created"] or url in prs):
+        if not p:
+            continue
+        # Opened since the task began, and by you: a colleague's PR an agent rebased onto is theirs, not this task's.
+        if url in prs or (p["createdAt"] >= task["created"] and (not me or (p.get("author") or {}).get("login") == me)):
             found.append(p)
+        else:
+            turned_down.add(url)
+    if turned_down:
+        update(task["id"], lambda t: t.update(rejected_links=sorted(set(t.get("rejected_links") or []) | turned_down)))
     for p in found:
         if p.get("isCrossRepository"):
             continue
@@ -1475,6 +1488,15 @@ def refresh_prs(task):
             # The held question is out of date all the same; the next status reading says what's next.
             t["status"] = {**prev, "flagged": False, "updated": now()}
     update(task["id"], change)
+
+
+@functools.cache
+def gh_login():
+    """The GitHub account gh acts as, or None if it can't say."""
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        r = sh("gh", "api", "user", "-q", ".login", check=False, timeout=30)
+        return r.stdout.strip() or None if r.returncode == 0 else None
+    return None
 
 
 def cmd_prs(a):
