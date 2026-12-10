@@ -668,7 +668,8 @@ def events(agent):
 
 
 def agents_turns(agents):
-    orch = (read_json(ORCH / "record.json") or {}).get("terminal")
+    rec = read_json(ORCH / "record.json") or {}
+    orch, past = rec.get("terminal"), rec.get("past") or []
     sends = orchestrator_sends()
     turns = []
     for agent in agents:
@@ -689,11 +690,15 @@ def agents_turns(agents):
                 if kind == "asked":
                     sender, first = (agent.get("first_from", "the person") if first else "the person"), False
                     m = HC_TAG.match(s)
+                    at = _epoch(last)
                     if m:
                         s = m.group(2).strip()
-                        src = re.search(r'from="([^" ]+)', m.group(1))  # from="<address> <name>"
-                        sender = "the orchestrator" if src and src.group(1) == orch else "the person"
-                    at = _epoch(last)
+                        src = re.search(r'from="([^" ]+)(?: ([^"]*))?"', m.group(1))  # from="<address> <name>"
+                        # The orchestrator by its name, or by its terminal then: a restart (a reboot) gives it a new
+                        # one, and its earlier messages must not turn into the person's.
+                        was = src and (src.group(2) == "drovr-orchestrator" or src.group(1) == orch or any(
+                            x["terminal"] == src.group(1) and x.get("since", 0) - 60 <= at <= x.get("until", 0) + 60 for x in past))
+                        sender = "the orchestrator" if was else "the person"
                     if any(0 <= at - when < 300 and {agent["terminal"], agent.get("name")} & to for when, to in sends):
                         sender = "the orchestrator"
                     cur.append(f"TO {ROLE} from {sender}: " + _clip(s, 2000))
@@ -855,8 +860,9 @@ def refresh(task_id, settle, tries=2, force=False):
     # While you are the one talking to the agents, the orchestrator stays out: it knows the task's brief, not where your
     # conversation with the agent has got to, so stepping in pushed the old plan. Once it sends something itself (you
     # asked it to), the usual steps are its again.
-    last = next((ln.split(" from the ", 1)[1].split(":", 1)[0] for t in reversed(turns) for ln in reversed(t["lines"])
-                 if ln.startswith("TO ") and " from the " in ln[:40]), None)
+    # The newest message by when it was sent, not by when its turn ended: a long turn would hide a later message.
+    asks = [m for t in turns for m in t["msgs"] if m["kind"] == "to" and m["to"] != "orchestrator" and m["from"] in ("person", "orchestrator")]
+    last = max(asks, key=lambda m: _epoch(m["ts"] or ""))["from"] if asks else None
     if status["next"] == "orchestrator" and last == "person":
         status["next"] = "you"
     if task.get("adopted") and status["next"] == "orchestrator":  # an adopted session is never stepped on: what it needs goes to the person
@@ -1116,12 +1122,21 @@ def start_orchestrator(a):
         launch_orchestrator(a)
 
 
+def write_orch_record(old, new):
+    """A new orchestrator record, keeping which terminals the orchestrator had before and when, so what it sent from
+    them is still known to be its own."""
+    past = (old.get("past") or [])[-20:]
+    if old.get("terminal") and old["terminal"] != new.get("terminal"):
+        past.append({"terminal": old["terminal"], "since": old.get("started", 0), "until": time.time()})
+    write_json(ORCH / "record.json", {**new, "past": past})
+
+
 def launch_orchestrator(a):
     old = read_json(ORCH / "record.json") or {}
     for t in (hc_json("ls") or {}).get("terminals", []):
         if t.get("name") == "drovr-orchestrator" and t.get("status"):  # one runs that its starter died before recording
-            write_json(ORCH / "record.json", {**{k: old[k] for k in ("model", "kind", "session") if k in old},
-                                              "terminal": t["address"], "started": time.time()})
+            write_orch_record(old, {**{k: old[k] for k in ("model", "kind", "session") if k in old},
+                                    "terminal": t["address"], "started": time.time()})
             return
     kind = settings()["orchestrator"]
     model = a.model or (old.get("model") if old.get("kind", "codex") == kind else None)  # a model name is one tool's
@@ -1156,7 +1171,7 @@ def launch_orchestrator(a):
     started = time.time()
     # Space and tab ids no repo or task can get.
     terminal = launch("drovr-orchestrator", ORCH, "drovr", "drovr", ["drovr.role=orchestrator"], cmd, replace=True, trust=kind == "codex")
-    write_json(ORCH / "record.json", {"terminal": terminal, "started": started, "model": model, "kind": kind, **({"session": sid} if sid else {})})
+    write_orch_record(old, {"terminal": terminal, "started": started, "model": model, "kind": kind, **({"session": sid} if sid else {})})
     print(f"orchestrator started ({terminal})")
 
 
