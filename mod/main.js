@@ -879,12 +879,14 @@ export default class Tasks extends View {
   }
 
   // Up on the top row goes to the start of the text, Down on the bottom row to its end, as in a shell. The box
-  // tells nobody which row its cursor is on: so the key goes on to the box's own move, and if the cursor didn't
-  // move, it was already on that edge.
+  // tells nobody which row its cursor is on: so the box makes its own move first, and if the cursor didn't move,
+  // it was already on that edge.
   edgeKey(dir, cx) {
-    cx.propagate(); // on to the box's own binding, which moves to the row above or below
     const before = this.input.selected_range();
-    if (before.start !== before.end) return; // a selection: leave the box's own handling alone
+    // The box's own move, asked for by name. Letting the key carry on instead (cx.propagate) also sent drovr's
+    // action up to Herdr, which ran it as an app command and showed "unknown command" each time.
+    globalThis.window.dispatch_action(dir === "up" ? "input::MoveUp" : "input::MoveDown");
+    if (before.start !== before.end) return; // a selection: the box's own move is all
     cx.timer.after(1, () => {
       const now = this.input.selected_range();
       if (now.start !== before.start || now.end !== before.end) return;
