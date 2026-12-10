@@ -1839,6 +1839,16 @@ def cmd_resume(a):
     if not a.task:
         sys.exit("drovr: name a task, or use --all")
     task = load(a.task)
+    if task.get("adopted"):
+        # The person's own session: parking only set it aside in the list, and it carried on. Starting it again
+        # would put a second copy on one session; bring it back into the list and read its status instead.
+        if a.prompt:
+            sys.exit(f"drovr: '{task['id']}' is your own session; write to it there")
+        update(a.task, lambda t: t.pop("parked", None))
+        print(f"{a.task}: back in the list (its session is yours)")
+        with contextlib.suppress(Exception):
+            refresh(a.task, True)
+        return
     if not os.path.isdir(task["worktree"]):
         sys.exit(f"drovr: cannot resume '{task['id']}': its worktree is gone")
     start_agent(task, a.role, a.prompt, a.model, resume=True)
