@@ -107,8 +107,22 @@ def hc_json(*args):
         return None
 
 
+def cut(s, n):
+    """s in at most n characters, cut at a word boundary, so a name is never left mid-word."""
+    n = max(n, 1)
+    if len(s) > n:
+        s = s[:n + 1].rsplit("-", 1)[0] if "-" in s[:n + 1] else s[:n]
+    return s.strip("-")
+
+
 def slug(text):
-    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:24] or "task"
+    return cut(re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-"), 32) or "task"
+
+
+def brief(text):
+    """The first sentence: what a glance shows. The whole text stays in the record for `drovr show`."""
+    m = re.match(r"(.+?[.?!])(\s|$)", text or "", re.S)
+    return m.group(1) if m else (text or "")
 
 
 def read_json(path):
@@ -234,7 +248,8 @@ def resolve_logs(task):
 
 def herdr_id(name):
     """The id of the Herdr app space or tab that drovr's terminals for `name` go in."""
-    return f"drovr-{slug(name)}"
+    # Cut as it always was, so spaces made before task ids grew longer keep their id.
+    return f"drovr-{re.sub(r'[^a-z0-9]+', '-', name.lower()).strip('-')[:24] or 'task'}"
 
 
 def watching():
@@ -278,7 +293,9 @@ def start_agent(task, role, prompt, model=None, resume=False):
     live = live_terminals() or set()
     if any(x["role"] == role and x["terminal"] in live and not x.get("ended") for x in task["agents"]):
         sys.exit(f"drovr: '{task['id']}' already has a running {role}; give the new agent another role name")
-    name = f"{task['id']}-{role}"[:32]
+    # hc allows 32 characters: shorten the task, never the role. Cut exactly, not at a word, so roles of up to 11
+    # characters keep the 20 that cmd_new makes unique among tasks.
+    name = f"{task['id'][:31 - len(role)].rstrip('-')}-{role}"
     old = next((x["log"] for x in task["agents"] if x["role"] == role and x.get("log")), None) if resume else None
     session = re.search(r"([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$", old or "")
     if resume and not session:
@@ -322,6 +339,12 @@ def cmd_new(a):
     task_id = slug(a.name)
     if (TASKS / f"{task_id}.json").exists():
         sys.exit(f"drovr: task '{task_id}' already exists")
+    # The task's tab and its terminal names keep only the start of its id (Herdr and hc limits): one whose first 20
+    # characters are another task's gets a number there, so the two never share a tab or a terminal name.
+    others = {t["id"][:20] for t in all_tasks()}
+    base, n = task_id, 2
+    while task_id[:20] in others:
+        task_id, n = f"{base[:17].rstrip('-')}-{n}", n + 1
     wt = WORKTREES / Path(top).name / task_id
     wt.parent.mkdir(parents=True, exist_ok=True)
     sh("git", "worktree", "add", "-q", "-b", a.branch or task_id, str(wt), cwd=top)
@@ -743,10 +766,10 @@ def retry_wakes():
             time.sleep(5)  # an agent just messaged may take a moment to show as working
             finished, moved = look(task, s)
             if finished and not moved:
-                was = {p["number"]: p["state"] for p in task.get("prs") or []}
+                was = {p["url"]: p["state"] for p in task.get("prs") or []}
                 refresh_prs(task)  # a merge reaches no agent; it shows in the pull requests instead
                 task = load(task["id"])
-                merged = [f"#{p['number']}" for p in task.get("prs") or [] if p["state"] == "merged" != was.get(p["number"])]
+                merged = [f"#{p['number']}" for p in task.get("prs") or [] if p["state"] == "merged" != was.get(p["url"])]
                 if (task.get("status") or {}).get("updated") != s["updated"]:
                     continue  # the lookup already said what is next (everything has landed)
                 # Not held like a flag: if the agent did get the step, its next turn end corrects this.
@@ -844,7 +867,7 @@ def cmd_ls(a):
             # ● needs you; ○ a step for the orchestrator that has not reached one; ! status could not be refreshed; z parked
             sign = {"error": "!", "you": "●", "waiting": "○", "parked": "z", "": " "}[mark(t)]
             note = " (worktree gone)" if t.get("worktree_gone") else ""
-            print(f"  {sign} {t['name']} — {s.get('ask', 'no status yet')}{note}" + (f"   {pr_text(t)}" if t.get("prs") else ""))
+            print(f"  {sign} {t['name']} — {brief(s.get('ask', 'no status yet'))}{note}" + (f"   {pr_text(t)}" if t.get("prs") else ""))
 
 
 def cmd_show(a):
@@ -867,14 +890,40 @@ RUNNING = {"QUEUED", "IN_PROGRESS", "PENDING", "EXPECTED", "WAITING", "REQUESTED
 
 
 def task_branches(task):
-    """Every branch the task's worktree has been on. Remembered in the record, so it outlives the worktree."""
+    """Every branch the task's worktree, or a submodule in it, has been on. Remembered in the record, so it outlives the worktree.
+
+    A branch in a submodule is written `<submodule path>:<branch>`: in a repo that builds as a whole, the
+    pull request often lives in the submodule. Detached commits are left out, so only submodules someone
+    branched in are looked up on GitHub.
+    """
     found, wt = set(task.get("branches") or []), task["worktree"]
     if os.path.isdir(wt):
-        log = sh("git", "reflog", "--format=%gs", "HEAD", cwd=wt, check=False).stdout
-        for pair in re.findall(r"^checkout: moving from (\S+) to (\S+)$", log, re.M):
-            found.update(pair)
-        found.add(sh("git", "rev-parse", "--abbrev-ref", "HEAD", cwd=wt, check=False).stdout.strip())
-    return sorted(found - {"", "HEAD"})
+        subs = sh("git", "submodule", "foreach", "--quiet", "--recursive", "echo $displaypath", cwd=wt, check=False).stdout.split()
+        for sub in [""] + subs:
+            here = os.path.join(wt, sub)
+            log = sh("git", "reflog", "--format=%gs", "HEAD", cwd=here, check=False).stdout
+            moves = re.findall(r"^checkout: moving from (\S+) to (\S+)$", log, re.M)
+            # In a submodule only branches moved to count: the branch it was cloned on is left as it detaches to its pin.
+            names = {n for pair in moves for n in (pair if not sub else pair[1:])}
+            names.add(sh("git", "rev-parse", "--abbrev-ref", "HEAD", cwd=here, check=False).stdout.strip())
+            found.update(f"{sub}:{n}" if sub else n for n in names - {"", "HEAD"} if not re.fullmatch(r"[0-9a-f]{7,40}", n))
+    return sorted(found)
+
+
+def branch_places(task, names):
+    """{folder to ask GitHub in: its branch names}, for the task's repo and each submodule with a branch of the task's."""
+    places = {}
+    for name in names:
+        sub, _, branch = name.rpartition(":")
+        if not sub:
+            places.setdefault(task["repo"], set()).add(branch)
+            continue
+        # The submodule in the worktree, else in the main checkout; only if it is a repo of its own there.
+        for d in (os.path.join(task["worktree"], sub), os.path.join(task["repo"], sub)):
+            if os.path.isdir(d) and os.path.realpath(sh("git", "rev-parse", "--show-toplevel", cwd=d, check=False).stdout.strip() or "/") == os.path.realpath(d):
+                places.setdefault(d, set()).add(branch)
+                break
+    return places
 
 
 def repo_prs(repo, cache={}):
@@ -895,39 +944,48 @@ def repo_prs(repo, cache={}):
     return cache[repo]
 
 
+def pr_repo(p):
+    return p["url"].rsplit("/pull/", 1)[0]
+
+
 def judge(prs, verdicts):
     """Give each pull request the reviewer's verdict and what it waits for, and put them in landing order."""
-    live = {p["head"]: p for p in prs if p["state"] in ("open", "draft")}
+    live = {(pr_repo(p), p["head"]): p for p in prs if p["state"] in ("open", "draft")}  # a task may have PRs in several repos
 
     def depth(p, seen=()):  # how many of the task's open pull requests it is stacked on
-        below = live.get(p["base"])
-        return 0 if below is None or below["number"] in seen else 1 + depth(below, (*seen, p["number"]))
+        below = live.get((pr_repo(p), p["base"]))
+        return 0 if below is None or below["url"] in seen else 1 + depth(below, (*seen, p["url"]))
     for p in prs:
-        below = live.get(p["base"])
+        below = live.get((pr_repo(p), p["base"]))
         p["review"] = verdicts.get(p["number"], "")  # what the task's reviewer agent last said, per the status job
         # What stands between it and a merge right now; empty when nothing does.
         p["wait"] = ("" if p["state"] not in ("open", "draft") else f"after #{below['number']}" if below
                      else "conflicts" if p["conflicts"] else "checks failing" if p["checks"] == "fail"
                      else "changes requested" if p["review"] == "changes" else "checks running" if p["checks"] == "running"
                      else "not reviewed" if not p["review"] else "draft" if p["state"] == "draft" else "")
-    return sorted(prs, key=lambda p: (p["state"] not in ("open", "draft"), depth(p) if p["head"] in live else 0, p["number"]))
+    return sorted(prs, key=lambda p: (p["state"] not in ("open", "draft"), depth(p) if (pr_repo(p), p["head"]) in live else 0, p["number"]))
 
 
 def refresh_prs(task):
     """Find the task's pull requests by its branches and note what each waits for. No model."""
-    listed = repo_prs(task["repo"]) if os.path.isdir(task["repo"]) else None
-    if listed is None:
+    if not os.path.isdir(task["repo"]):
         return
     names = task_branches(task)
+    places = branch_places(task, names)
+    listed = {d: repo_prs(d) for d in places}
+    if listed.get(task["repo"], []) is None:
+        return  # gh cannot say for the task's own repo: change nothing rather than drop what it would have found
+    # A submodule gh cannot read (not on GitHub, no access) must not stop the rest; its pull requests keep their last state.
+    listed = {d: v for d, v in listed.items() if v is not None}
     verdicts = {r["pr"]: r["verdict"] for r in (task.get("status") or {}).get("reviews") or []}
-    prs = {p["number"]: p for p in task.get("prs") or []}  # one too old for GitHub's list keeps its last state
-    for p in listed:
-        if p["headRefName"] not in names or p.get("isCrossRepository"):
+    prs = {p["url"]: p for p in task.get("prs") or []}  # one too old for GitHub's list keeps its last state
+    for p in (p for d, ps in listed.items() for p in ps if p["headRefName"] in places[d]):
+        if p.get("isCrossRepository"):
             continue
-        if p["state"] != "OPEN" and (p.get("closedAt") or "~") < task["created"] and p["number"] not in prs:
+        if p["state"] != "OPEN" and (p.get("closedAt") or "~") < task["created"] and p["url"] not in prs:
             continue  # done before the task began: an earlier use of the same branch name
         checks = {c.get("conclusion") or c.get("state") or c.get("status") for c in p.get("statusCheckRollup") or []}
-        prs[p["number"]] = {
+        prs[p["url"]] = {
             "number": p["number"], "url": p["url"], "head": p["headRefName"], "base": p["baseRefName"],
             "state": "draft" if p["state"] == "OPEN" and p.get("isDraft") else p["state"].lower(),
             "checks": "fail" if checks & BAD else "running" if checks & RUNNING else "pass" if checks else "",
