@@ -293,7 +293,9 @@ def start_agent(task, role, prompt, model=None, resume=False):
     live = live_terminals() or set()
     if any(x["role"] == role and x["terminal"] in live and not x.get("ended") for x in task["agents"]):
         sys.exit(f"drovr: '{task['id']}' already has a running {role}; give the new agent another role name")
-    name = f"{cut(task['id'], 31 - len(role))}-{role}"  # hc allows 32 characters: shorten the task, never the role
+    # hc allows 32 characters: shorten the task, never the role. Cut exactly, not at a word, so roles of up to 11
+    # characters keep the 20 that cmd_new makes unique among tasks.
+    name = f"{task['id'][:31 - len(role)].rstrip('-')}-{role}"
     old = next((x["log"] for x in task["agents"] if x["role"] == role and x.get("log")), None) if resume else None
     session = re.search(r"([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$", old or "")
     if resume and not session:
@@ -337,12 +339,12 @@ def cmd_new(a):
     task_id = slug(a.name)
     if (TASKS / f"{task_id}.json").exists():
         sys.exit(f"drovr: task '{task_id}' already exists")
-    # The task's tab and its terminal names keep only the start of its id (Herdr and hc limits): one that starts like
-    # another task's gets a number there, so the two never share a tab or a terminal name.
+    # The task's tab and its terminal names keep only the start of its id (Herdr and hc limits): one whose first 20
+    # characters are another task's gets a number there, so the two never share a tab or a terminal name.
     others = {t["id"][:20] for t in all_tasks()}
     base, n = task_id, 2
     while task_id[:20] in others:
-        task_id, n = f"{cut(base, 16)}-{n}", n + 1
+        task_id, n = f"{base[:17].rstrip('-')}-{n}", n + 1
     wt = WORKTREES / Path(top).name / task_id
     wt.parent.mkdir(parents=True, exist_ok=True)
     sh("git", "worktree", "add", "-q", "-b", a.branch or task_id, str(wt), cwd=top)
