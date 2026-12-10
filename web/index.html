@@ -301,7 +301,7 @@ function taskRow(t, showRepo) {
     </div>`;
   }
   return `<div class="${open ? "open" : ""}"><button class="task ${here ? "sel" : ""}" data-act="open" data-task="${esc(t.id)}">
-      <div class="row1"><span class="mark">${mark}</span><span class="name" style="${news ? "font-weight:600" : "color:var(--muted)"}">${esc(t.name)}</span>
+      <div class="row1"><span class="mark">${mark}</span><span class="name" style="${fresh(t) ? "font-weight:600" : "color:var(--muted)"}">${esc(t.name)}</span>
         ${showRepo ? `<span class="repo">${esc(t.repo_name)}</span>` : ""}</div>
       <div class="ask">${esc(ask)}</div>
     </button>
