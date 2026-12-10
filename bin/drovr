@@ -60,6 +60,7 @@ DEFAULTS = {
 }
 
 ENDED = " ended; decide what next"  # how the flag for agents that ended reads
+CHECKIN = " steps without you; continue?"  # and the check-in after that many steps
 
 
 def valid(key, value):
@@ -575,6 +576,8 @@ def refresh(task_id, settle, tries=2, force=False):
     status = None
     tries_log = 3 if settle else 1
     for attempt in range(tries_log):  # codex may write the turn to its log a moment after hc reports it
+        # Each agent's turn count before the chat is read: a turn that ends after this is not in the new status.
+        seen = {k: v["turn"] for k, v in terminals().items()}
         turns = chat_turns(task)
         states = agent_states(task)  # read after the chat, so a turn seen as finished is not paired with "working"
         status = next_status(task, turns, states, final=attempt == tries_log - 1, force=force)
@@ -582,10 +585,16 @@ def refresh(task_id, settle, tries=2, force=False):
             break
         time.sleep(3)
     if not status:
-        update(task_id, lambda t: t.pop("error", None) is not None)
+        def quiet(t):  # nothing new: every finished turn is covered, so the counts read now are covered too
+            moved = bool(t.get("status")) and bool(seen) and t["status"].get("seen") != seen
+            if moved:
+                t["status"]["seen"] = seen
+            return t.pop("error", None) is not None or moved
+        update(task_id, quiet)
         return
 
     heard = status.pop("heard")
+    status["seen"] = seen
     # An agent can only be "next" while it is working. If it is idle, someone has to prompt it,
     # and that is a step for the orchestrator (which hands it back if the guidance does not cover it).
     if status["next"] in ("author", "reviewer") and states and f"{status['next']}: working" not in states:
@@ -604,7 +613,7 @@ def refresh(task_id, settle, tries=2, force=False):
         # Counted here, not left to a model, so a review loop cannot run on unnoticed. A round is two steps:
         # work to the reviewer, findings back to the author.
         if unseen > int(os.environ.get("DROVR_MAX_UNSEEN") or 2 * settings()["cycles"]):
-            status.update(next="you", flagged=True, ask=f"Check in: {unseen - 1} steps without you")
+            status.update(next="you", flagged=True, ask=f"{unseen - 1}{CHECKIN} (drovr continue)")
             unseen = 0
         t["unseen"], t["status"] = unseen, status
         t["prs"] = judge(t.get("prs") or [], {r["pr"]: r["verdict"] for r in status.get("reviews") or []})
@@ -624,6 +633,21 @@ def cmd_status(a):
         msg = f"{type(e).__name__}: {e}"[:300]
         update(a.task, lambda t: False if t.get("parked") else t.update(error=msg))
         sys.exit(f"drovr: status for '{a.task}' failed: {msg}")
+
+
+def cmd_continue(a):
+    """The person says carry on: let go of the flag, start the count of steps without them again, and look now."""
+    if CHECKIN not in (load(a.task).get("status") or {}).get("ask", ""):
+        sys.exit(f"drovr: '{a.task}' is not waiting at a check-in; tell the orchestrator what you want instead")
+
+    def change(t):
+        if t.get("status"):
+            t["status"].update(flagged=False)
+        t["unseen"] = 0
+    update(a.task, change)
+    subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "status", a.task, "--force"],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    print(f"{a.task}: carrying on")
 
 
 def cmd_flag(a):
@@ -919,8 +943,24 @@ def cmd_ls(a):
         return ("error" if t.get("error") else "you" if s.get("next") == "you" else "parked" if t.get("parked")
                 else "waiting" if s.get("next") == "orchestrator" and (s.get("handed") is not True or s.get("handed_to") != orch) else "")
     live = watching()
+    states = terminals()
+
+    def doing(t):
+        """Who is at work on the task right now, as hc sees it: "reviewer working", "author blocked", or ""."""
+        now_ = [(ag["role"], states.get(ag["terminal"], {}).get("state")) for ag in t["agents"] if not ag.get("ended")]
+        if (t.get("status") or {}).get("handed_to") == orch and states.get(orch, {}).get("state") == "working" and (t.get("status") or {}).get("handed") is True:
+            now_.append(("orchestrator", "working"))
+        hit = next((x for x in now_ if x[1] == "blocked"), None) or next((x for x in now_ if x[1] == "working"), None)
+        if hit:
+            return f"{hit[0]} {hit[1]}"
+        # A turn ended since the status was written: say so until the new status lands, not the old ask.
+        seen = (t.get("status") or {}).get("seen") or {}
+        ended = next((ag["role"] for ag in t["agents"] if not ag.get("ended") and ag["terminal"] in seen
+                      and states.get(ag["terminal"], {}).get("turn", 0) > seen[ag["terminal"]]), None)
+        return f"{ended} finished" if ended else ""
     if a.json:  # what a viewer needs, so it does not have to repeat any of this
-        print(json.dumps([{**t, "mark": mark(t), "watched": live, "repo_name": Path(t["repo"]).name,
+        print(json.dumps([{**t, "agents": [{**ag, "state": states.get(ag["terminal"], {}).get("state")} for ag in t["agents"]],
+                           "mark": mark(t), "doing": doing(t), "watched": live, "repo_name": Path(t["repo"]).name,
                            "space": herdr_id(Path(t["repo"]).name), "tab": herdr_id(t["id"])} for t in tasks], indent=2))
         return
     if tasks and not live:
@@ -937,9 +977,11 @@ def cmd_ls(a):
         for t in sorted(ts, key=lambda t: mark(t) == "parked"):
             s = t.get("status") or {}
             # ● needs you; ○ a step for the orchestrator that has not reached one; ! status could not be refreshed; z parked
-            sign = {"error": "!", "you": "●", "waiting": "○", "parked": "z", "": " "}[mark(t)]
+            busy = doing(t)
+            sign = {"error": "!", "you": "●", "waiting": "○", "parked": "z", "": "~" if busy else " "}[mark(t)]
             note = " (worktree gone)" if t.get("worktree_gone") else ""
-            print(f"  {sign} {t['name']} — {brief(s.get('ask', 'no status yet'))}{note}" + (f"   {pr_text(t)}" if t.get("prs") else ""))
+            # While an agent works, what it does now says more than the ask it is answering.
+            print(f"  {sign} {t['name']} — {busy + (' — reading…' if busy.endswith(' finished') else '…') if busy and mark(t) in ('', 'waiting') else brief(s.get('ask', 'no status yet'))}{note}" + (f"   {pr_text(t)}" if t.get("prs") else ""))
 
 
 def cmd_show(a):
@@ -1360,6 +1402,8 @@ def main():
     s = sub.add_parser("status", help="refresh one task's status from its agents' chat"); s.add_argument("task")
     s.add_argument("--settle", action="store_true", help=argparse.SUPPRESS)
     s.add_argument("--force", action="store_true", help="look again even if nothing new was said"); s.set_defaults(fn=cmd_status)
+    s = sub.add_parser("continue", help="carry on after a check-in: clear the flag and count steps without you from zero")
+    s.add_argument("task"); s.set_defaults(fn=cmd_continue)
     s = sub.add_parser("flag", help="put a task in front of the person with what is needed")
     s.add_argument("task"); s.add_argument("ask"); s.set_defaults(fn=cmd_flag)
     s = sub.add_parser("catchup", help="longer reminder of a task, from its whole chat"); s.add_argument("task"); s.set_defaults(fn=cmd_catchup)
