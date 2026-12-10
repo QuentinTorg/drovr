@@ -129,17 +129,23 @@ async function api(path, body) {
 }
 
 // A little Markdown, after escaping everything: code blocks, inline code, bold, web links, and #N for the task's PRs.
+// One pass over the text, so nothing a replacement wrote (an href) is matched again: a second pass could open a new
+// <a> inside an earlier href and let a crafted link break out of the attribute.
+const INLINE = /`([^`\n]+)`|\*\*([^*\n]+)\*\*|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(^|[\s(])(https?:\/\/[^\s<)]*[^\s<).,;:!?'"])|(^|[\s(])#(\d+)\b/g;
 function md(text, prs = []) {
   const url = Object.fromEntries(prs.map((p) => [String(p.number), p.url]));
   const parts = String(text ?? "").split(/```[^\n]*\n?([\s\S]*?)```/);
   return parts.map((part, i) => {
     if (i % 2) return `<pre><code>${esc(part)}</code></pre>`;
     return esc(part).split(/\n{2,}/).map((p) => `<p>${p
-      .replace(/`([^`\n]+)`/g, "<code>$1</code>")
+      // Bold first, as plain tags that the pass below can't mistake for anything, so code and links work inside it.
       .replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>")
-      .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
-      .replace(/(^|[\s(])(https?:\/\/[^\s<)]*[^\s<).,;:!?'"])/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>')
-      .replace(/(^|[\s(])#(\d+)\b/g, (m, pre, n) => (url[n] ? `${pre}<a href="${esc(url[n])}" target="_blank" rel="noopener">#${n}</a>` : m))
+      .replace(INLINE, (m, code, bold, label, href, pre, bare, pre2, n) =>
+        code ? `<code>${code}</code>`
+        : bold ? `<b>${bold}</b>`
+        : label ? `<a href="${href}" target="_blank" rel="noopener">${label}</a>`
+        : bare ? `${pre}<a href="${bare}" target="_blank" rel="noopener">${bare}</a>`
+        : url[n] ? `${pre2}<a href="${esc(url[n])}" target="_blank" rel="noopener">#${n}</a>` : m)
       .replace(/\n/g, "<br>")}</p>`).join("");
   }).join("");
 }
@@ -247,12 +253,19 @@ function chatAgents(r) {
   return [...(t?.agents ?? []).filter((a) => !a.ended), { role: "orchestrator", terminal: "drovr-orchestrator", state: S.orch.state }];
 }
 
+// The tab a chat shows: the one in the address, else the author, else the first live agent. Everything that acts on
+// "this agent" (screen, keys, held messages) must use the same choice as the drawing.
+const shownRole = (r) => r.role ?? (chatAgents(r).find((a) => a.role === "author") ?? chatAgents(r)[0])?.role;
+// Whose chat to fetch: the orchestrator's on its tab, else the task's. Before the task list has come, the task's
+// agents aren't known and the default tab would look like the orchestrator's.
+const chatKey = (r) => (r.task === "orchestrator" || (shownRole(r) === "orchestrator" && S.tasks.some((t) => t.id === r.task)) ? "orchestrator" : r.task);
+
 function renderChat() {
   const r = route();
   if (!r) { $("#chat").innerHTML = ""; S.chatHtml = null; return; }
   const t = S.tasks.find((x) => x.id === r.task);
   const agents = chatAgents(r);
-  const role = r.role ?? (agents.find((a) => a.role === "author") ?? agents[0])?.role;
+  const role = shownRole(r);
   const adding = role === "+";
   const agent = agents.find((a) => a.role === role);
   // Each agent's tab shows its own turns; the orchestrator's tab shows the orchestrator's chat.
@@ -349,14 +362,14 @@ async function loadTasks() {
 async function loadChat() {
   const r = route();
   if (!r) return;
-  const key = r.role === "orchestrator" ? "orchestrator" : r.task; // the orchestrator's tab reads its own chat
+  const key = chatKey(r); // the orchestrator's tab reads its own chat
   try {
     const turns = await api(`/api/chat?task=${encodeURIComponent(key)}`);
     const now = route();
-    if (key !== (now?.role === "orchestrator" ? "orchestrator" : now?.task)) return;
+    if (!now || key !== chatKey(now)) return;
     if (S.chatKey !== key) S.jump = true;
     S.chat = turns; S.chatKey = key;
-    const agent = chatAgents(r).find((a) => a.role === (r.role ?? "author"));
+    const agent = chatAgents(r).find((a) => a.role === shownRole(r));
     S.screen = agent?.state === "blocked" ? (await api(`/api/screen?task=${encodeURIComponent(r.task)}&to=${encodeURIComponent(agent.terminal)}`)).screen : "";
   } catch (e) { S.err = e.message; }
 }
@@ -404,12 +417,12 @@ document.addEventListener("click", async (ev) => {
     case "allow": act({ verb: "allow", task: d.task, what: d.what, off: !!d.off }); break;
     case "park": case "resume": case "continue": act({ verb: d.act, task: d.task }); break;
     case "key": {
-      const agent = chatAgents(r).find((a) => a.role === (r.role ?? "author"));
+      const agent = chatAgents(r).find((a) => a.role === shownRole(r));
       try { await api("/api/keys", { task: r.task, to: agent.terminal, key: d.key }); } catch (e) { S.err = e.message; }
       await tick(); break;
     }
     case "held-send": case "held-drop": {
-      const agent = chatAgents(r).find((a) => a.role === (r.role ?? "author"));
+      const agent = chatAgents(r).find((a) => a.role === shownRole(r));
       try { await api("/api/held", { task: r.task === "orchestrator" ? null : r.task, to: agent.terminal, send: d.act === "held-send" }); } catch (e) { S.err = e.message; }
       await tick(); break;
     }
@@ -431,7 +444,7 @@ document.addEventListener("submit", async (ev) => {
   const r = route();
   if (ev.target.id === "sendform") {
     const text = $("#box").value.trim();
-    const agent = chatAgents(r).find((a) => a.role === (r.role ?? (chatAgents(r).find((x) => x.role === "author") ?? chatAgents(r)[0])?.role));
+    const agent = chatAgents(r).find((a) => a.role === shownRole(r));
     if (!text || !agent || S.sending) return;
     S.sending = true;
     try {

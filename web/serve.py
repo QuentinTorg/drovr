@@ -184,6 +184,9 @@ class Handler(BaseHTTPRequestHandler):
                 with held_lock:
                     texts = held.pop(to, [])
                 err = send(to, "\n\n".join(texts)) if texts and body.get("send") else None
+                if err:  # put them back, as release_held does, rather than lose them
+                    with held_lock:
+                        held[to] = texts + held.get(to, [])
                 return self.reply(200, {"ok": True}) if not err else self.reply(400, {"error": err})
             if path == "/api/keys":
                 to = self.target(body.get("task"), body.get("to"))
@@ -231,8 +234,13 @@ def main():
         sys.exit("drovr web: cannot tell whose Tailscale account this is; set DROVR_WEB_OWNER")
     SOCKET.parent.mkdir(parents=True, exist_ok=True)
     SOCKET.unlink(missing_ok=True)
-    os.umask(0o177)  # the socket is yours alone; Tailscale reaches it as root
-    srv = ThreadingUnixStreamServer(str(SOCKET), Handler)
+    # The socket is yours alone; Tailscale reaches it as root. Only for the bind: everything the page starts later
+    # (drovr, git, gh, hc) must not inherit a umask that makes its new folders unenterable.
+    old = os.umask(0o177)
+    try:
+        srv = ThreadingUnixStreamServer(str(SOCKET), Handler)
+    finally:
+        os.umask(old)
     srv.owner = who
     threading.Thread(target=release_held, daemon=True).start()
     print(f"drovr web on {SOCKET}, for {who} only", flush=True)
