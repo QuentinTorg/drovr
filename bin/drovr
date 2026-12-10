@@ -294,10 +294,15 @@ def trust_listed(repo):
                      ("enabledMcpjsonServers", []), ("disabledMcpjsonServers", [])):
             entry.setdefault(k, v)
         entry["hasTrustDialogAccepted"] = True
-        tmp = path.with_name(f".claude.json.drovr{os.getpid()}")
-        tmp.write_text(json.dumps(conf, indent=2))
-        os.chmod(tmp, 0o600)  # it holds the person's account details
-        tmp.replace(path)
+        # Created 600 from the start (it holds the person's account details), beside the real file if this one is a
+        # link (a dotfiles setup), so the link stays a link.
+        real = path.resolve()
+        tmp = real.with_name(f".claude.json.drovr{os.getpid()}")
+        with contextlib.suppress(FileNotFoundError):
+            tmp.unlink()
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+            f.write(json.dumps(conf, indent=2))
+        tmp.replace(real)
         time.sleep(0.3)
         if (((read_json(path) or {}).get("projects") or {}).get(repo) or {}).get("hasTrustDialogAccepted"):
             return True
