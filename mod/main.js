@@ -660,19 +660,23 @@ export default class Tasks extends View {
     const to = this.to === "drovr-orchestrator" ? this.orchTerminal() : this.to;
     if (!to) return;
     cx.spawn(async (cx) => {
+      let local = "";
       try {
-        const r = await exec("sh", ["-c", 'f=$(mktemp "${TMPDIR:-/tmp}/drovr-paste-XXXXXX.png") && '
+        // A fresh folder (mktemp -d works the same on macOS, where X's before a suffix aren't replaced) and a name
+        // of its own, since hc put keeps the name and two pastes must not land on one file over there.
+        const r = await exec("sh", ["-c", 'd=$(mktemp -d "${TMPDIR:-/tmp}/drovr-paste.XXXXXX") && f="$d/paste-$(date +%s)-$$.png" && '
           + '{ wl-paste --type image/png 2>/dev/null || xclip -selection clipboard -t image/png -o 2>/dev/null || pngpaste - 2>/dev/null; } > "$f" '
-          + '&& [ -s "$f" ] && echo "$f" || { rm -f "$f"; exit 1; }'], { timeout: 10000 });
-        const local = r.stdout.trim();
+          + '&& [ -s "$f" ] && echo "$f" || { rm -rf "$d"; exit 1; }'], { timeout: 10000 });
+        local = r.stdout.trim();
         if (r.code !== 0 || !local) throw new Error("no image on the clipboard");
         const put = await exec("hc", ["put", (this.view.on ? `${this.view.on}/` : "") + to, local], { timeout: 60000 });
-        exec("rm", ["-f", local]).catch(() => {});
         if (put.code !== 0) throw new Error(put.stderr.trim() || "could not send the image");
         this.images.push(JSON.parse(put.stdout).path);
         this.said = null;
       } catch (e) {
         this.said = String(e?.message ?? e);
+      } finally {
+        if (local) exec("rm", ["-rf", local.replace(/\/[^/]*$/, "")]).catch(() => {});
       }
       cx.notify();
     });
