@@ -810,6 +810,11 @@ def refresh_prs(task):
         states = terminals()
         busy = any(states.get(x["terminal"], {}).get("state") == "working" for x in task["agents"] if not x.get("ended"))
 
+    # Flags that stand for something other than the pull requests stay until the person speaks: an agent that
+    # ended, and the check-in that stops steps going on without them.
+    def guards(ask):
+        return ENDED in ask or "steps without you" in ask
+
     def change(t):
         prev = t.get("status") or {}
         landed = new and not live and not busy and any(p["state"] in ("open", "draft") for p in t.get("prs") or [])
@@ -817,6 +822,9 @@ def refresh_prs(task):
         if landed:  # looks finished: say so once; a question held for the person (often "merge it?") is out of date now
             t["status"] = {"summary": "", "upto": {}, **prev, "next": "you", "updated": now(), "handed": False,
                            "flagged": True, "ask": "Its pull requests are all merged or closed; close it?"}
+        elif busy and new and not live and prev.get("flagged") and not guards(prev.get("ask") or ""):
+            # The held question is out of date all the same; the next status reading says what's next.
+            t["status"] = {**prev, "flagged": False, "updated": now()}
     update(task["id"], change)
 
 
