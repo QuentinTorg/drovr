@@ -1,2 +1,4 @@
 __pycache__/
 *.tmp
+mod/gpui-kit.d.ts
+mod/jsconfig.json

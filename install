@@ -1,0 +1,39 @@
+#!/bin/sh
+# Puts drovr on your PATH and its task list into the Herdr app. Safe to run again.
+set -e
+here=$(cd "$(dirname "$0")" && pwd)
+app=${HERDR_APP_HOME:-$HOME/.config/herdr-app}
+
+mkdir -p "$HOME/.local/bin"
+ln -sfn "$here/bin/drovr" "$HOME/.local/bin/drovr"
+echo "drovr -> $HOME/.local/bin/drovr"
+
+if [ ! -f "$app/layouts/main.json" ]; then
+    echo "Herdr app not set up at $app (open it once, then run this again for the task list)."
+    exit 0
+fi
+mkdir -p "$app/mods/drovr"
+cp "$here/mod/main.js" "$here/mod/mod.json" "$app/mods/drovr/"
+# A layout of your own: the shipped one with the agents list swapped for drovr's tasks, spaces kept below.
+python3 - "$app/layouts" <<'PY'
+import json, sys
+from pathlib import Path
+layouts = Path(sys.argv[1])
+layout = json.loads((layouts / "main.json").read_text())
+
+def find(node, wanted):
+    if node.get("id") == wanted:
+        return node
+    for child in node.get("children", []):
+        hit = find(child, wanted)
+        if hit:
+            return hit
+
+lists = find(layout, "sidebar-lists")
+if lists is None:
+    sys.exit("drovr: this version's main layout has no 'sidebar-lists'; add a block with {\"mod\": \"drovr\"} to a layout yourself")
+spaces = [c for c in lists["children"] if c.get("id") == "spaces"]
+lists["children"] = [{"id": "drovr", "type": "block", "size": {"weight": 2}, "min": 90, "content": {"mod": "drovr"}}] + spaces
+(layouts / "drovr.json").write_text(json.dumps(layout, indent=2) + "\n")
+PY
+echo "task list -> layout 'drovr' (switch with ctrl-shift-l, or: herdr-app do layout.switch --name drovr)"
