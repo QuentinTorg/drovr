@@ -708,12 +708,14 @@ export default class Tasks extends View {
         const fresh = Date.now() - HEARD.at < 3 * EVERY ? HEARD.byMachine[on ?? ""] : null;
         // The agent's screen only says two things here: the question it is stuck on, and its model. So read it
         // while it asks something, and otherwise once a minute.
-        const readScreen = this.to && (this.state(this.to) === "blocked" || !this.screen || Date.now() - (this.screenAt ?? 0) > 60000);
+        // Also whenever the agent shown changed (picked, auto-switched, a held message sent): the screen is per agent.
+        const readScreen = this.to && (this.state(this.to) === "blocked" || !this.screen || this.screenFor !== this.to || Date.now() - (this.screenAt ?? 0) > 60000);
+        const readFor = this.to;
         const [chat, ls, screen] = await Promise.all([
           exec("drovr", ["chat", ...(orch ? ["--orchestrator"] : [id]), "--json", "--last", "30"], { on, timeout: 15000 }),
           orch || fresh ? null : exec("drovr", ["ls", "--json"], { on, timeout: 10000 }),
-          readScreen ? exec("hc", ["read", this.to, "--lines", "40"], { on, timeout: 10000 }) : null]);
-        if (screen?.code === 0) { this.screen = screen.stdout; this.screenAt = Date.now(); }
+          readScreen ? exec("hc", ["read", readFor, "--lines", "40"], { on, timeout: 10000 }) : null]);
+        if (screen?.code === 0) { this.screen = screen.stdout; this.screenAt = Date.now(); this.screenFor = readFor; }
         if (chat.code === 0) {
           const turns = JSON.parse(chat.stdout);
           if (JSON.stringify(turns) !== JSON.stringify(this.turns)) {
