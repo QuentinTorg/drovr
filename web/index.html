@@ -173,10 +173,12 @@ async function api(path, body) {
 // <a> inside an earlier href and let a crafted link break out of the attribute.
 const INLINE = /`([^`\n]+)`|\*\*([^*\n]+)\*\*|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(^|[\s(])(https?:\/\/[^\s<)]*[^\s<).,;:!?'"])|(^|[\s(])#(\d+)\b/g;
 // The task's own pull requests open in this page (the computer fetches them), not on GitHub.
-const prHref = (task, n) => `#pr/${encodeURIComponent(task)}/${n}`;
+// A pull request is named by repo and number: a task with submodule PRs can have two #30s.
+const prKey = (p) => `${p.url.split("/")[4]}:${p.number}`;
+const prHref = (task, p) => `#pr/${encodeURIComponent(task)}/${encodeURIComponent(prKey(p))}`;
 function md(text, prs = [], task = null) {
-  const url = Object.fromEntries(prs.map((p) => [String(p.number), p.url]));
-  const byUrl = Object.fromEntries(prs.map((p) => [p.url, p.number]));
+  const num = Object.fromEntries(prs.map((p) => [String(p.number), p]));
+  const byUrl = Object.fromEntries(prs.map((p) => [p.url, p]));
   const link = (href, label) => (task && byUrl[href] ? `<a href="${prHref(task, byUrl[href])}">${label}</a>` : `<a href="${href}" target="_blank" rel="noopener">${label}</a>`);
   const parts = String(text ?? "").split(/```[^\n]*\n?([\s\S]*?)```/);
   return parts.map((part, i) => {
@@ -191,7 +193,7 @@ function md(text, prs = [], task = null) {
         : bold ? `<b>${bold}</b>`
         : label ? link(href, label)
         : bare ? pre + link(bare, bare)
-        : url[n] ? pre2 + (task ? `<a href="${prHref(task, n)}">#${n}</a>` : `<a href="${esc(url[n])}" target="_blank" rel="noopener">#${n}</a>`) : m)
+        : num[n] ? pre2 + (task ? `<a href="${prHref(task, num[n])}">#${n}</a>` : `<a href="${esc(num[n].url)}" target="_blank" rel="noopener">#${n}</a>`) : m)
       .replace(/\n/g, "<br>")}</p>`).join("");
   }).join("");
 }
@@ -221,7 +223,7 @@ function backTo(hash) { if ((history.state?.from ?? null) === hash) history.back
 function prLink(p, task) {
   const cls = !OPEN(p) ? "gone" : !p.wait || p.wait === "draft" ? "ready" : p.conflicts || p.checks === "fail" || p.review === "changes" ? "bad" : "wait";
   const tip = [p.state, OPEN(p) && p.review === "passed" && "review passed", p.wait !== p.state && p.wait].filter(Boolean).join(", ");
-  return `<a class="${cls}" href="${prHref(task, p.number)}" title="${esc(tip)}">#${p.number}${OPEN(p) && p.review === "passed" ? "✓" : ""}</a>`;
+  return `<a class="${cls}" href="${prHref(task, p)}" title="${esc(tip)}">#${p.number}${OPEN(p) && p.review === "passed" ? "✓" : ""}</a>`;
 }
 
 function taskRow(t, showRepo) {
@@ -442,8 +444,8 @@ function checkResult(c) {
 function renderPR(r) {
   const t = S.tasks.find((x) => x.id === r.task);
   const d = S.prKey === `${r.task}/${r.pr}` ? S.prData : null;
-  const pr = d?.pr, known = d?.known ?? (t?.prs ?? []).find((p) => String(p.number) === r.pr);
-  const head = `<header><button class="pill back" data-act="tochat" data-task="${esc(r.task)}">‹ Chat</button><h1>${esc(t?.name ?? r.task)} · #${esc(r.pr)}</h1></header>`;
+  const pr = d?.pr, known = d?.known ?? (t?.prs ?? []).find((p) => prKey(p) === r.pr);
+  const head = `<header><button class="pill back" data-act="tochat" data-task="${esc(r.task)}">‹ Chat</button><h1>${esc(t?.name ?? r.task)} · #${esc(known?.number ?? r.pr)}</h1></header>`;
   if (!d) { $("#chat").innerHTML = head + `<div class="empty">Fetching it…</div>`; return; }
   // Drawn again only when it was fetched again, so folds you opened or shut stay as they are.
   const drawn = `${r.task}/${r.pr}@${S.prAt}`;

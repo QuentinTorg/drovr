@@ -174,7 +174,8 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/api/pr":
                 # Only the named task's own pull requests: this page is not a way to read any URL.
                 t = task(q.get("task", ""))
-                known = next((p for p in (t or {}).get("prs") or [] if str(p["number"]) == q.get("n")), None)
+                # Named by repo and number (repo:N), as a task can have the same number in two repos.
+                known = next((p for p in (t or {}).get("prs") or [] if f"{p['url'].split('/')[4]}:{p['number']}" == q.get("n")), None)
                 if not known:
                     return self.reply(404, {"error": "not one of this task's pull requests"})
                 try:
