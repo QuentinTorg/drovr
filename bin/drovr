@@ -937,7 +937,7 @@ def wake_orchestrator(task_id):
             turns = {a: t["turn"] for a, t in terminals().items()}
             try:  # without the counts the step could not be checked afterwards, so it waits for the next try
                 # A question on the orchestrator's screen would take this as its answer: wait for the next try.
-                sent = bool(turns) and not asking(rec["terminal"]) and sh("hc", "send", rec["terminal"], "--", msg, check=False, timeout=120).returncode == 0
+                sent = bool(turns) and not (rec.get("kind") == "claude" and asking(rec["terminal"])) and sh("hc", "send", rec["terminal"], "--", msg, check=False, timeout=120).returncode == 0
             except subprocess.TimeoutExpired:
                 sent = True  # it may have arrived; sending again could give the same step twice
             if sent:

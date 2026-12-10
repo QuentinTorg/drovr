@@ -79,10 +79,22 @@ def task(tid):
 held, held_lock = {}, threading.Lock()
 
 
+def codex(to):
+    """Whether the terminal runs a Codex agent, which never shows the Claude questions send() looks for (and might
+    show the words, say in a diff of this file). Unknown counts as not Codex, so the check stays."""
+    try:
+        if to == ORCH:
+            rec = json.loads((STATE / "orchestrator" / "record.json").read_text())
+            return rec.get("kind", "codex") == "codex"
+        return any(a.get("terminal") == to and not a.get("ended") and a.get("kind", "codex") == "codex" for t in tasks() for a in t.get("agents") or [])
+    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
+        return False
+
+
 def send(to, text):
     # Claude shows some questions without hc counting it as blocked; typed text and Enter would answer them.
     code, screen, _ = run("hc", "read", to, timeout=15)
-    if code == 0 and "Enter to confirm" in screen[-800:]:
+    if code == 0 and "Enter to confirm" in screen[-800:] and not codex(to):
         return "it is showing a question; answer it in its terminal first"
     code, _, err = run("hc", "send", to, "--", text, timeout=120)
     return None if code == 0 else (err or "hc send failed")
