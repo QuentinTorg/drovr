@@ -242,7 +242,7 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/api/tasks":
                 states = terminals()
                 with held_lock:
-                    hold = {k: len(v) for k, v in held.items()}
+                    hold = {k: list(v) for k, v in held.items() if v}  # the texts, shown in the chat until they go
                 return self.reply(200, {"tasks": tasks(), "orchestrator": {"state": states.get(ORCH), "live": ORCH in states}, "held": hold})
             if url.path == "/api/chat":
                 args = ["--orchestrator"] if q.get("task") == "orchestrator" else [q.get("task", "")]
@@ -330,7 +330,11 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/held":  # send now, or drop
                 to = self.target(body.get("task"), body.get("to"))
                 with held_lock:
-                    texts = held.pop(to, [])
+                    if isinstance(body.get("n"), int):  # one of them: send it now, drop it, or take it back to change
+                        mine = held.get(to, [])
+                        texts = [mine.pop(body["n"])] if 0 <= body["n"] < len(mine) else []
+                    else:
+                        texts = held.pop(to, [])
                 err = send(to, "\n\n".join(texts)) if texts and body.get("send") else None
                 if err:  # put them back, as release_held does, rather than lose them
                     with held_lock:

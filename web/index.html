@@ -44,6 +44,8 @@
   .task.sel { background:var(--sel); }
   .row1 { display:flex; gap:8px; align-items:baseline; }
   .mark { width:12px; flex:none; text-align:center; }
+  .bub.mine.held { background:transparent; border:1px dashed var(--line); color:var(--dim); }
+  .heldbar { display:flex; justify-content:flex-end; gap:4px; margin:-2px -4px 4px 0; }
   .spin { display:inline-block; width:8px; height:8px; border:1.5px solid currentColor; border-right-color:transparent; border-radius:50%; animation:spin .9s linear infinite; }
   @keyframes spin { to { transform:rotate(360deg); } }
   .name { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -450,7 +452,11 @@ function renderChat() {
     return `<div class="who ${you ? "mine" : ""}"><b>${esc(head)}</b> ${time(m.ts)}</div>
       <div class="bub ${m.kind === "reply" ? "reply" : ""} ${you ? "mine" : ""}">${m.about ? `<div class="about" style="padding:0 0 2px">▸ ${esc(m.about)}</div>` : ""}${md(m.text, t?.prs, t?.id)}</div>`;
   }).join("");
-  const held = agent ? S.held[agent.terminal] : 0;
+  // Held messages where they will land, at the end of the chat: hollow and muted, since they have not gone yet,
+  // with who they wait for and "send now" over each. Tap the text to take it back into the box and change it.
+  const held = (agent ? S.held[agent.terminal] ?? [] : []).map((text, n) => `<div class="who mine">⏸ waiting for ${esc(agent.role)} to finish</div>
+      <div class="bub mine held"><div class="heldbar"><button class="pill" data-act="held-send" data-n="${n}">send now</button><button class="pill" data-act="held-drop" data-n="${n}">×</button></div>
+      <div data-act="held-edit" data-n="${n}">${esc(text)}</div></div>`).join("");
   const scroller = $("#chat .scroll");
   const atEnd = !scroller || scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 60;
   const draft = $("#box")?.value ?? "";
@@ -478,13 +484,13 @@ function renderChat() {
     <div class="compose"><form id="sendform"><textarea id="box" class="${S.direct ? "direct" : ""}" rows="1" placeholder="${S.mod ? `${S.mod} + a key` : "Command"}" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" ${agent ? "" : "disabled"}></textarea>
       <div class="sendrow"><div class="mode"><button type="button" class="${S.direct ? "" : "on"}" data-act="direct" data-on="">line</button><button type="button" class="${S.direct ? "on" : ""}" data-act="direct" data-on="1">keys</button></div>
         ${S.direct ? "" : `<button class="send" type="submit" ${agent ? "" : "disabled"}>Send</button>`}</div></form></div>`
-    : `<div class="scroll"><div class="msgs">${bubbles}</div></div>
+    : `<div class="scroll"><div class="msgs">${bubbles}${held}</div></div>
     ${agent?.state === "blocked" ? `<div class="asking">
       <pre>${esc(S.screen.split("\n").filter((l) => l.trim()).slice(-14).join("\n"))}</pre>
       <div class="controls">${["1", "2", "3", "y", "n", "enter", "esc", "up", "down"].map((k) => `<button class="btn" data-act="key" data-key="${k}">${k}</button>`).join("")}</div></div>` : ""}
     ${S.err ? `<div class="err">${esc(S.err)}</div>` : ""}
     <div class="compose">
-      ${held ? `<div class="to">⏸ ${held} <button class="pill" data-act="held-send">send now</button><button class="pill" data-act="held-drop">drop</button></div>` : ""}
+
       <form id="sendform">
         ${S.attach.length ? `<div class="atts">${S.attach.map((a, i) => `<span class="att ${a.path ? "" : "up"}"><img alt="" src="${a.url}"><button type="button" data-act="unattach" data-i="${i}" aria-label="remove">×</button></span>`).join("")}</div>` : ""}
         <textarea id="box" rows="1" placeholder="Message" ${agent ? "" : "disabled"}></textarea>
@@ -819,9 +825,13 @@ document.addEventListener("click", async (ev) => {
       try { await api("/api/keys", { task: r.task, to: agent.terminal, key: d.key }); } catch (e) { S.err = e.message; }
       await tick(); break;
     }
-    case "held-send": case "held-drop": {
+    case "held-send": case "held-drop": case "held-edit": {
       const agent = chatAgents(r).find((a) => a.role === shownRole(r));
-      try { await api("/api/held", { task: r.task === "orchestrator" ? null : r.task, to: agent.terminal, send: d.act === "held-send" }); } catch (e) { S.err = e.message; }
+      const n = Number(d.n), text = (S.held[agent.terminal] ?? [])[n];
+      try { await api("/api/held", { task: r.task === "orchestrator" ? null : r.task, to: agent.terminal, n, send: d.act === "held-send" }); } catch (e) { S.err = e.message; }
+      if (d.act === "held-edit" && text != null) { // back into the box, after anything already there
+        const box = $("#box"); if (box) { box.value = box.value ? `${box.value}\n${text}` : text; grow(box); box.focus(); }
+      }
       await tick(); break;
     }
   }
