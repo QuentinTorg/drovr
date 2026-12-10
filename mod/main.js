@@ -1,12 +1,12 @@
 // drovr's task list: tasks by repo, each with one short ask and its pull requests. What
 // needs you is on top and marked; parked tasks are folded at the bottom. Click a task to
-// go to its tab and read its summary; click a pull request number to open it; "chat" opens a
-// small window with the task's latest messages and a box to write to its agents.
+// open it: its tab shows its chat, and the row unfolds its summary. Click it again (or Orchestrator) for the
+// orchestrator's chat. Each chat is a pane in its tab, with a Chat / Terminal switch and one box to write.
 // The data is `drovr ls --json`, asked of this computer and every connected machine.
 
 import { View, div } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input, TextView, ScrollHandle } from "gpui-base";
-import { exec, spaces, machines, focused, run, theme, window, checking, props, openOverlay, closeOverlay } from "herdr";
+import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, ScrollHandle } from "gpui-base";
+import { exec, spaces, machines, focused, run, theme, window, checking, props, panes, terminals, shared, setShared, settings } from "herdr";
 
 const EVERY = 4000; // ms between looks; reading the records costs no model call
 // The first sentence: what a glance shows. The whole ask is on hover and in `drovr show`.
@@ -20,51 +20,74 @@ const working = (t) => /( working| finished)$/.test(t.doing ?? ""); // finished:
 const blocked = (t) => (t.doing ?? "").endsWith(" blocked");
 const OPEN = (p) => p.state === "open" || p.state === "draft";
 const opener = () => (window()?.platform === "macos" ? "open" : "xdg-open");
-// Web links only: agent text could otherwise hide a local file or another scheme behind a link.
-// Bring an agent's terminal forward: its task's tab, then its pane; a peek if it has no pane there.
-const goTo = (on, space, tab, terminal) => {
-  const pre = on ? `${on}/` : "";
-  try {
-    run("space.select", { id: pre + space });
-    run("tab.select", { id: pre + tab });
-    run("pane.focus", { terminal: pre + terminal });
-  } catch {
-    try { run("terminal.peek", { terminal: pre + terminal }); } catch {}
+// A tab's chat pane, made the first time it is wanted: beside its first terminal, named so it can be told
+// from a pane someone opened this mod in. Returns the pane, or null when the tab has no terminal to sit by.
+const CHAT = "chat";
+function chatPane(tab, view) {
+  const find = () => panes().find((p) => p.tab === tab && p.mod === "drovr");
+  let me = find();
+  if (!me) {
+    const by = panes().find((p) => p.tab === tab && p.terminal);
+    if (!by) return null;
+    try { run("pane.split", { pane: by.pane, direction: "right", mod: "drovr", props: { view: { ...view, tab } } }); } catch { return null; }
+    me = find();
+    if (me) try { run("pane.rename", { pane: me.pane, name: CHAT }); } catch {}
   }
-};
+  return me ?? null;
+}
 
+// Show a tab and its chat filling it.
+function openChat(space, tab, view) {
+  try {
+    run("space.select", { id: space });
+    run("tab.select", { id: tab });
+  } catch { return false; }
+  const me = chatPane(tab, view);
+  if (!me) return false;
+  try {
+    if (!me.zoomed) run("pane.zoom", { pane: me.pane });
+    run("pane.focus", { pane: me.pane });
+  } catch {}
+  setShared(`drovr-focus:${tab}`, Date.now()); // the chat puts the cursor in its box, so you can type at once
+  return true;
+}
+
+// Web links only: agent text could otherwise hide a local file or another scheme behind a link.
 // Through Herdr when there's a context: it asks the desktop properly, so the browser comes to the front. A browser
 // started by xdg-open as a program of its own is kept behind the window you are in (GNOME's focus guard).
 const openUrl = (url, cx) => /^https?:\/\//i.test(url) && (cx?.open_url ? cx.open_url(url) : exec(opener(), [url]).catch(() => {}));
 
+// "#599" -> its link, for numbers only one of the task's pull requests has: a task with pull requests in several
+// repos can have two #30s, and a bare number can't say which.
+function prUrls(prs) {
+  const n = {};
+  for (const p of prs) n[p.number] = (n[p.number] ?? 0) + 1;
+  return Object.fromEntries(prs.filter((p) => n[p.number] === 1).map((p) => [String(p.number), p.url]));
+}
+
 // Plain text as Markdown with its links live: web addresses, and "#599" for the task's own pull requests.
 function linked(text, prs = []) {
-  const url = Object.fromEntries(prs.map((p) => [String(p.number), p.url]));
+  const url = prUrls(prs);
   return (text ?? "").split(/(https?:\/\/[^\s)<>]*[^\s)<>.,;:!?'"])/).map((part, i) => i % 2 ? `<${part}>`
     : part.replace(/[\\`*_[\]<>]/g, "\\$&").replace(/#(\d+)\b/g, (m, n) => (url[n] ? `[#${n}](${url[n]})` : m))).join("");
 }
 
-// The chat as drovr prints it, split into messages: who wrote to whom, when, and what.
-function parseChat(text) {
-  const out = [];
-  let ts = "";
-  for (const line of (text ?? "").split("\n")) {
-    let m;
-    if ((m = line.match(/^--- (.+) ---$/))) ts = m[1].slice(11);
-    else if ((m = line.match(/^TO ([\w-]+) from the ([\w-]+): ?(.*)$/))) out.push({ kind: "to", who: `${m[2] === "person" ? "you" : m[2]} → ${m[1].toLowerCase()}`, mine: m[2] === "person", body: m[3], ts });
-    else if ((m = line.match(/^([\w-]+) REPLY: ?(.*)$/))) out.push({ kind: "reply", who: m[1].toLowerCase(), body: m[2], ts });
-    else if ((m = line.match(/^([\w-]+) working note: ?(.*)$/))) out.push({ kind: "note", who: m[1].toLowerCase(), body: m[2], ts });
-    else if ((m = line.match(/^\(([\w-]+) has not finished this turn\)$/))) out.push({ kind: "state", body: `${m[1].toLowerCase()} is still working…` });
-    else if ((m = line.match(/^\(([\w-]+)'s turn was interrupted\)$/))) out.push({ kind: "state", body: `${m[1].toLowerCase()}'s turn was interrupted` });
-    else if (out.length && out[out.length - 1].kind !== "state") out[out.length - 1].body += "\n" + line;
-  }
-  return out;
-}
+// An agent's own Markdown, kept as it wrote it, with "#599" linked for the task's own pull requests.
+const mdLinked = (text, prs = []) => {
+  const url = prUrls(prs);
+  // Links, addresses and code the agent wrote stay as they are: a number inside a link's text made a link in a link.
+  return (text ?? "").split(/(\[[^\]\n]*\]\([^)\s]*\)|`[^`\n]*`|https?:\/\/\S+)/).map((part, i) => i % 2 ? part
+    : part.replace(/(^|[\s(])#(\d+)\b/g, (m, pre, n) => (url[n] ? `${pre}[#${n}](${url[n]})` : m))).join("");
+};
+
+// Codex shows its model in the status line at the bottom, e.g. "GPT-6.2-Sol medium · Context 3% used".
+const modelOf = (screen) => screen.split("\n").filter((l) => l.trim()).slice(-4).join(" ")
+  .match(/\b((?:gpt|claude|o\d)[\w.-]*(?:\s+(?:minimal|low|medium|high|xhigh|max))?)\s+·/i)?.[1];
 
 export default class Tasks extends View {
   init(_props, cx) {
-    this.chat = props()?.chat ?? null; // opened as the chat window for one task
-    if (this.chat) return this.initChat(cx);
+    this.view = props()?.view ?? null; // a chat pane in a task's (or the orchestrator's) tab
+    if (this.view) return this.initView(cx);
     this.tasks = [];
     this.byMachine = {}; // machine -> its tasks as last heard
     this.problem = null;
@@ -125,7 +148,13 @@ export default class Tasks extends View {
   }
 
   // drovr's terminals arrive in spaces and tabs nobody has named yet: name them after the repo and the task.
+  // A tab left with nothing but its chat pane (its agents ended) is closed: there is nothing in it to chat with.
   name(tasks) {
+    const byTab = {};
+    for (const p of panes()) (byTab[p.tab] ??= []).push(p);
+    for (const ps of Object.values(byTab)) {
+      if (ps.every((p) => p.mod === "drovr" && p.name === CHAT)) try { run("tab.close", { id: ps[0].tab }); } catch {}
+    }
     const all = spaces();
     for (const t of tasks) {
       const pre = t.on ? `${t.on}/` : "";
@@ -139,16 +168,28 @@ export default class Tasks extends View {
     }
   }
 
+  // Open a task: its row unfolds and its tab shows its chat. Open again: it folds, and the orchestrator's chat shows.
   show(t) {
     const pre = t.on ? `${t.on}/` : "";
     this.open = this.open === t.key ? null : t.key;
     this.confirming = this.forceFor = this.refusal = null; // a close question belongs to the moment it was asked
-    const space = spaces().find((s) => s.id === pre + t.space);
-    if (!space?.tabs.some((x) => x.id === pre + t.tab)) return; // its agents have ended: nothing to go to
-    try {
-      run("space.select", { id: space.id });
-      run("tab.select", { id: pre + t.tab });
-    } catch {}
+    if (!this.open) return this.showOrchestrator(t.on);
+    openChat(pre + t.space, pre + t.tab, { kind: "task", id: t.id, on: t.on ?? null, name: t.name });
+  }
+
+  // An agent's name in a task: its chat, with the box writing to that agent.
+  showAgent(t, a) {
+    setShared(`drovr-pick:${t.on ?? ""}:${t.id}`, { to: a.terminal, at: Date.now() });
+    const pre = t.on ? `${t.on}/` : "";
+    openChat(pre + t.space, pre + t.tab, { kind: "task", id: t.id, on: t.on ?? null, name: t.name });
+  }
+
+  showOrchestrator(on = null) {
+    const orch = terminals().find((x) => x.name === "drovr-orchestrator"
+      && (on ? String(x.address ?? "").startsWith(`${on}/`) : !String(x.address ?? "").includes("/")));
+    const pane = orch && panes().find((p) => p.terminal === orch.address);
+    const space = pane && spaces().find((s) => s.tabs.some((x) => x.id === pane.tab));
+    if (space) openChat(space.id, pane.tab, { kind: "orchestrator", id: "orchestrator", on: on ?? null, name: "Orchestrator" });
   }
 
   // Run a drovr command on a task (park, resume, allow), on the machine the task lives on.
@@ -195,9 +236,13 @@ export default class Tasks extends View {
   }
 
   render(cx) {
-    if (this.chat) return this.renderChat(cx);
+    if (this.view) return this.renderView(cx);
     const c = theme();
     const here = focused()?.tab;
+    const orchs = terminals().filter((x) => x.name === "drovr-orchestrator").map((x) => {
+      const addr = String(x.address ?? "");
+      return { on: addr.includes("/") ? addr.split("/")[0] : null, pane: panes().find((p) => p.terminal === addr) };
+    }).sort((a, b) => (a.on ?? "").localeCompare(b.on ?? ""));
     const all = this.tasks.map((t) => ({ ...t, key: `${t.on ?? ""}:${t.id}` }));
     const tasks = all.filter((t) => t.mark !== "parked");
     const parked = all.filter((t) => t.mark === "parked");
@@ -214,13 +259,20 @@ export default class Tasks extends View {
       .on_click((_e, cx) => { this.linked = Date.now(); cx.stop_propagation(); openUrl(p.url, cx); })
       .child(`#${p.number}${OPEN(p) && p.review === "passed" ? "✓" : ""}`);
     // The whole word is the target, not just its text: padding all round, and the press is kept from the row.
+    // A small, plain button for what is rarely done.
+    const quiet = (id, text, color, fn) => div().id(id).flex_none().px(7).py(1).rounded(4).bg(c.hover).cursor_pointer().text_size(11).text_color(color)
+      .hover((el) => el.bg(c.selected)).on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => { this.linked = Date.now(); cx.stop_propagation(); fn(cx); }).child(text);
     const word = (id, text, fn) => div().id(id).flex_none().px(6).py(2).rounded(4).cursor_pointer().text_size(11).text_color(c.accent)
       .hover((el) => el.bg(c.hover)).on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => { this.linked = Date.now(); cx.stop_propagation(); fn(cx); }).child(text);
     const need = tasks.filter((t) => t.mark === "you" || t.mark === "error");
     // Repos with something that needs you come first.
-    const needs = (repo) => need.some((t) => t.repo_name === repo);
-    const repos = [...new Set(tasks.map((t) => t.repo_name))].sort((a, b) => needs(b) - needs(a) || a.localeCompare(b));
+    // A repo on two machines is two groups, each named with its machine once more than one machine has tasks.
+    const where = (t) => `${t.repo_name}\n${t.on ?? ""}`;
+    const machinesShown = new Set(all.map((t) => t.on ?? "")).size > 1;
+    const needs = (repo) => need.some((t) => where(t) === repo);
+    const repos = [...new Set(tasks.map(where))].sort((a, b) => needs(b) - needs(a) || a.localeCompare(b));
 
     const row = (t) => {
       const mine = t.mark === "you" || t.mark === "error";
@@ -253,7 +305,7 @@ export default class Tasks extends View {
           .when(!t.error && !!s.ask && brief(s.ask) !== s.ask, (el) => el.tooltip(String(s.ask)))
           .child(t.error ? `status failed: ${t.error}`
             // While an agent works, what it does now says more than the ask it is answering.
-            : blocked(t) ? `${t.doing.split(" ")[0]} is asking something — open chat`
+            : blocked(t) ? `${t.doing.split(" ")[0]} is asking something — open it to answer`
             : working(t) && (t.mark === "" || t.mark === "waiting") ? `${t.doing}${t.doing.endsWith(" finished") ? " — reading…" : "…"}`
             : brief(s.ask) || "no status yet"))
         .when(prs.length + folded > 0, (el) => el.child(h_flex().pl(16).gap(6).flex_wrap().items_center()
@@ -267,10 +319,10 @@ export default class Tasks extends View {
           .when(!(t.agents ?? []).length, (x) => x.child("no agents"))
           .children((t.agents ?? []).map((a) => a.ended ? div().child(`${a.role} (ended)`)
             : div().id(`go-${t.key}-${a.role}`).cursor_pointer().text_color(c.muted).hover((x) => x.text_color(c.foreground).underline())
-              .tooltip(`go to the ${a.role}'s terminal`)
+              .tooltip(`write to the ${a.role}`)
               .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-              .on_click((_e, cx) => { this.linked = Date.now(); cx.stop_propagation(); goTo(t.on, t.space, t.tab, a.terminal); })
-              .child(`${a.role} ↗`)))))
+              .on_click((_e, cx) => { this.linked = Date.now(); cx.stop_propagation(); this.showAgent(t, a); })
+              .child(a.role)))))
         .when(open && this.confirming === t.key, (el) => el.child(v_flex().ml(16).mt(4).p(6).gap(4).rounded(6).bg(c.hover)
           .child(div().text_size(11).text_color(c.foreground)
             .child(this.forceFor === t.key ? `${this.refusal ?? "It has unsaved work"}. Discard it?`
@@ -279,35 +331,52 @@ export default class Tasks extends View {
             .child(word(`close-yes-${t.key}`, this.forceFor === t.key ? "discard and close" : "close", (cx) =>
               this.act(t, "close", cx, ...(this.forceFor === t.key ? ["--force"] : []))))
             .child(word(`close-no-${t.key}`, "cancel", (cx) => { this.confirming = this.forceFor = null; this.said = null; cx.notify(); })))))
-        .when(open, (el) => el.child(h_flex().pl(11).pt(2).gap(4).flex_wrap()
-          .when(!!s.flagged && / steps without you; continue\?/.test(s.ask ?? ""), (x) => x.child(word(`continue-${t.key}`, "continue", (cx) => this.act(t, "continue", cx))))
-          .child(word(`chat-${t.key}`, "chat", () => openOverlay({ mod: "drovr", kind: "window", key: `drovr-chat`, width: 460, height: 560,
-            props: { chat: { id: t.id, on: t.on ?? null, name: t.name, space: t.space, tab: t.tab } } })))
-          .child((t.agents ?? []).some((a) => !a.ended)
-            ? word(`park-${t.key}`, "park", (cx) => this.act(t, "park", cx))
-            : word(`resume-${t.key}`, "resume", (cx) => this.act(t, "resume", cx)))
-          // What may happen on this task without you; both off unless you tick them.
-          .children([["review", "auto review"], ["merge", "may merge"]].map(([k, label]) => {
+        // Three tiers, as on the phone page. Clicking the task already opens its chat, so the next step shows only
+        // when it is something else (carry on after a check-in, or bring ended agents back); then what the task may
+        // do on its own, as switches; then the rare and final, as small words at the end.
+        .when(open, (el) => {
+          const live = (t.agents ?? []).some((a) => !a.ended);
+          const checkin = !!s.flagged && / steps without you; continue\?/.test(s.ask ?? "");
+          const step = checkin ? ["continue", "Continue"] : !live ? ["resume", "Resume"] : null;
+          const toggle = (k, label) => {
             const on = (t.allow ?? []).includes(k);
-            return word(`allow-${k}-${t.key}`, `${on ? "☑" : "☐"} ${label}`, (cx) => {
-              if (this.acting) return;
-              // Shown at once; the next look confirms it, or puts it back if drovr refused.
-              const mine = this.tasks.find((x) => x.id === t.id && (x.on ?? null) === (t.on ?? null));
-              if (mine) mine.allow = on ? (mine.allow ?? []).filter((x) => x !== k) : [...(mine.allow ?? []), k];
-              cx.notify();
-              this.act(t, "allow", cx, k, ...(on ? ["--off"] : []));
-            });
-          }))
-          .child(word(`close-${t.key}`, "close…", (cx) => { this.confirming = t.key; this.forceFor = null; cx.notify(); }))));
+            return h_flex().id(`allow-${k}-${t.key}`).gap(4).items_center().cursor_pointer().text_size(11)
+              .text_color(on ? c.foreground : c.dim).hover((x) => x.text_color(c.foreground))
+              .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+              .on_click((_e, cx) => {
+                this.linked = Date.now(); cx.stop_propagation();
+                if (this.acting) return;
+                // Shown at once; the next look confirms it, or puts it back if drovr refused.
+                const mine = this.tasks.find((x) => x.id === t.id && (x.on ?? null) === (t.on ?? null));
+                if (mine) mine.allow = on ? (mine.allow ?? []).filter((x) => x !== k) : [...(mine.allow ?? []), k];
+                cx.notify();
+                this.act(t, "allow", cx, k, ...(on ? ["--off"] : []));
+              })
+              .child(h_flex().w(20).h(11).rounded(6).p(2).bg(on ? c.accent : c.input).when(on, (x) => x.justify_end())
+                .child(div().w(7).h(7).rounded(4).bg(on ? c.chrome : c.dim)))
+              .child(label);
+          };
+          return el
+            .when(!!step, (x) => x.child(h_flex().pl(16).pt(4)
+              .child(div().id(`${step[0]}-${t.key}`).px(10).py(3).rounded(5).bg(c.accent).text_color(c.chrome).text_size(11).cursor_pointer()
+                .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                .on_click((_e, cx) => { this.linked = Date.now(); cx.stop_propagation(); this.act(t, step[0], cx); })
+                .child(step[1]))))
+            .child(h_flex().pl(16).pr(4).pt(4).gap(10).items_center()
+              .child(toggle("review", "auto review")).child(toggle("merge", "may merge"))
+              .child(div().flex_1())
+              .when(live, (x) => x.child(quiet(`park-${t.key}`, "park", c.dim, (cx) => this.act(t, "park", cx))))
+              .child(quiet(`close-${t.key}`, "close…", c.blocked, (cx) => { this.confirming = t.key; this.forceFor = null; cx.notify(); })));
+        });
     };
 
     const group = (repo) => {
-      const ts = tasks.filter((t) => t.repo_name === repo)
+      const ts = tasks.filter((t) => where(t) === repo)
         .sort((a, b) => (ORDER[a.mark] ?? 3) - (ORDER[b.mark] ?? 3) || a.name.localeCompare(b.name));
       const n = ts.filter((t) => t.mark === "you" || t.mark === "error").length;
       return v_flex().gap(1)
         .child(h_flex().px(10).pt(8).pb(2).gap(6).text_size(11).text_color(c.dim)
-          .child(div().flex_1().min_w(0).truncate().child(repo))
+          .child(div().flex_1().min_w(0).truncate().child(repo.replace(/\n(.*)$/, (_m, on) => machinesShown ? ` · ${on || "this computer"}` : "")))
           .when(n > 0, (el) => el.child(div().flex_none().text_color(c.accent).child(`${n}`))))
         .children(ts.map(row));
     };
@@ -321,6 +390,12 @@ export default class Tasks extends View {
           .text_size(12).text_color(c.accent).hover((x) => x.bg(c.hover))
           .on_click((_e, cx) => { this.open = null; this.show({ ...next }); cx.notify(); })
           .child(`${need.length} need you →`))))
+      // One row per machine that runs an orchestrator, named with its machine when there are several.
+      .children(orchs.map((o) => h_flex().id(`drovr-orchestrator-${o.on ?? "here"}`).mx(4).px(6).py(4).gap(6).rounded(6).cursor_pointer().text_size(12)
+        .text_color(c.muted).when(o.pane?.tab === here, (el) => el.bg(c.selected)).hover((el) => el.bg(c.hover))
+        .on_click((_e, cx) => { this.open = null; this.showOrchestrator(o.on); cx.notify(); })
+        .child(div().flex_none().w(10).child("✦"))
+        .child(div().child(orchs.length > 1 ? `Orchestrator · ${o.on ?? "this computer"}` : "Orchestrator"))))
       .when(!!this.said, (el) => el.child(div().px(10).py(4).text_size(12).text_color(c.blocked).child(this.said)))
       .when(all.some((t) => t.watched === false), (el) => el.child(div().px(10).py(4).text_size(12).text_color(c.blocked)
         .child(`Nothing is watching${all.some((t) => t.on) ? ` on ${[...new Set(all.filter((t) => t.watched === false).map((t) => t.on ?? "this computer"))].join(", ")}` : ""}, so this list is not kept up to date.`))
@@ -363,76 +438,157 @@ export default class Tasks extends View {
       }));
   }
 
-  // ---------- the chat window: one task's latest messages, and a box to write to one of its agents ----------
+  // ---------- the chat pane: in a task's tab (or the orchestrator's), its chat as bubbles and one box to write ----------
+  // Chat fills the tab; Terminal shows the tab's panes with the picked agent's terminal focused, for keys.
 
-  initChat(cx) {
-    this.text = "";
+  initView(cx) {
+    this.turns = [];
     this.agents = [];
-    this.to = null; // the terminal the box writes to; the author's unless another is picked
-    this.hold = true; // a message to a working agent waits until it finishes
-    this.held = []; // messages waiting for that, each with the terminal it is for
+    this.to = this.view.kind === "orchestrator" ? "drovr-orchestrator" : null; // the terminal the box writes to
+    this.picked = null; // the last pick the task list made for this view, so a new one is taken once
     this.screen = ""; // the end of the picked agent's terminal: its model, and any question it is stuck on
-    this.showScreen = false;
     this.notes = false; // the agents' working notes, hidden unless asked for
     this.scroll = ScrollHandle.new();
-    this.input = InputState.new({ placeholder: "Message — Enter sends" });
-    this.input.on("submit", (_e, cx) => this.send(cx));
-    this.input.focus();
-    this.handle = cx.focus_handle();
-    cx.timer.every(EVERY, (cx) => this.loadChat(cx));
-    this.loadChat(cx);
+    // A box that grows with what you write and wraps it. Enter sends; Shift+Enter is a new line.
+    this.input = TextareaState.new({ placeholder: "Message", rows: 1 });
+    this.input.set_auto_grow(1, 8);
+    this.input.set_soft_wrap(true);
+    this.input.on("submit", (e, cx) => { if (!e?.shift) this.send(cx); });
+    if (checking()) return;
+    this.ticks = 0;
+    // Opened from the task list: take the keyboard and show the newest messages. Checked often, and cheaply: it
+    // reads one shared value. The scroll is asked again on the next two checks, since long messages finish their
+    // layout after the first one and would leave the chat short of its end.
+    cx.timer.every(250, (cx) => {
+      const at = shared(`drovr-focus:${this.view.tab}`);
+      if (at && at !== this.focusAt) { this.focusAt = at; this.input.focus(); this.toEnd(3); }
+      if (this.settle > 0) { this.settle--; this.atEnd = false; cx.notify(); }
+    });
+    // Often while its tab is shown; now and then otherwise, so held messages still go out.
+    cx.timer.every(EVERY, (cx) => { if (focused()?.tab === this.view.tab || ++this.ticks % 5 === 0) this.loadView(cx); });
+    this.loadView(cx);
   }
 
-  loadChat(cx) {
+  // Scroll to the newest message now and on the next few checks.
+  toEnd(times) { this.atEnd = false; this.settle = times; }
+
+  atBottom() {
+    const p = this.scroll;
+    return p.offset().y + p.viewport_size().height >= p.content_size().height - 40;
+  }
+
+  // Messages held until their agent finishes, each with the terminal it is for. Kept in Herdr's shared state, not
+  // on the view, so a reload of the panel (an update, say) doesn't lose them.
+  get held() { return shared(`drovr-held:${this.view.tab}`) ?? []; }
+  set held(list) { setShared(`drovr-held:${this.view.tab}`, list); }
+
+  // This view's own pane, found by its tab: there is one chat pane per tab.
+  mine() { return panes().find((p) => p.tab === this.view.tab && p.mod === "drovr"); }
+
+  showChat() {
+    const me = this.mine();
+    if (!me) return;
+    try {
+      if (!me.zoomed) run("pane.zoom", { pane: me.pane });
+      run("pane.focus", { pane: me.pane });
+    } catch {}
+    this.input.focus();
+  }
+
+  showTerminal() {
+    const me = this.mine();
+    if (!me || !this.to) return;
+    const pre = this.view.on ? `${this.view.on}/` : "";
+    const term = this.to === "drovr-orchestrator" ? this.orchTerminal() : this.to;
+    try {
+      if (me.zoomed) run("pane.zoom", { pane: me.pane });
+      if (term) run("pane.focus", { terminal: pre + term });
+    } catch {}
+  }
+
+  orchTerminal() {
+    const on = this.view.on ?? null;
+    const t = terminals().find((x) => x.name === "drovr-orchestrator" && (on ? String(x.address ?? "").startsWith(`${on}/`) : !String(x.address ?? "").includes("/")));
+    return t ? String(t.address).split("/").pop() : null;
+  }
+
+  loadView(cx) {
+    // A pick made in the task list (an agent's name) wins once.
+    const pick = shared(`drovr-pick:${this.view.on ?? ""}:${this.view.id}`);
+    if (pick && pick.at !== this.picked) { this.picked = pick.at; if (pick.to) { this.to = pick.to; this.screen = ""; } cx.notify(); }
     if (this.loading) return;
     this.loading = true;
-    const { id, on } = this.chat;
+    const { id, on, kind } = this.view;
     cx.spawn(async (cx) => {
       try {
-        const [chat, show, screen] = await Promise.all([
-          exec("drovr", ["chat", id, "--last", "3"], { on, timeout: 15000 }),
-          exec("drovr", ["ls", "--json"], { on, timeout: 10000 }),
-          this.to ? exec("hc", ["read", this.to], { on, timeout: 10000 }) : null]);
+        const orch = kind === "orchestrator";
+        const [chat, ls, screen] = await Promise.all([
+          exec("drovr", ["chat", ...(orch ? ["--orchestrator"] : [id]), "--json", "--last", "30"], { on, timeout: 15000 }),
+          orch ? null : exec("drovr", ["ls", "--json"], { on, timeout: 10000 }),
+          this.to ? exec("hc", ["read", this.to, "--lines", "40"], { on, timeout: 10000 }) : null]);
         if (screen?.code === 0) this.screen = screen.stdout;
-        if (chat.code === 0 && chat.stdout !== this.text) {
-          this.text = chat.stdout;
-          this.atEnd = false; // new messages: bring the newest into view on the next draw
+        if (chat.code === 0) {
+          const turns = JSON.parse(chat.stdout);
+          if (JSON.stringify(turns) !== JSON.stringify(this.turns)) {
+            // Follow new messages only if you were at the end (or this is the first look); reading back stays put.
+            if (!this.turns.length) this.toEnd(3);
+            else if (this.atBottom()) this.atEnd = false;
+            this.turns = turns;
+          }
         }
-        const t = show.code === 0 ? JSON.parse(show.stdout).find((x) => x.id === id) : null;
+        this.said = chat.code === 0 ? null : chat.stderr.trim();
+        const t = ls?.code === 0 ? JSON.parse(ls.stdout).find((x) => x.id === id) : null;
         if (t) {
+          this.task = t;
           // The orchestrator too, so you can tell it about this task (for example "carry on").
           this.agents = [...(t.agents ?? []).filter((a) => !a.ended), { role: "orchestrator", terminal: "drovr-orchestrator" }];
           if (!this.agents.some((a) => a.terminal === this.to)) this.to = (this.agents.find((a) => a.role === "author") ?? this.agents[0])?.terminal ?? null;
         }
-        this.said = chat.code === 0 ? null : chat.stderr.trim();
+        if (orch) this.agents = [{ role: "orchestrator", terminal: "drovr-orchestrator" }];
         // Held messages go to the agent they were written for, once it is idle; not into a question it is asking.
         for (const to of [...new Set(this.held.map((h) => h.to))]) {
-          const state = this.agents.find((a) => a.terminal === to)?.state;
+          const state = this.state(to);
           if (state === "idle" || state === "done") await this.release(to, cx);
         }
       } catch (e) {
         this.said = String(e?.message ?? e);
       }
       this.loading = false;
-      cx.notify();
+      // Redraw only when what the pane shows changed. Mods draw on the window's own thread, so a redraw of a long
+      // chat every few seconds delays typing in every terminal. The screen counts only for what is drawn from it:
+      // the question an agent is stuck on, or its model; a working agent's spinner changes it constantly.
+      const state = this.to ? this.state(this.to) : null;
+      const seen = JSON.stringify([this.turns, this.said, this.task, this.agents, this.to, state, this.held.length,
+        state === "blocked" ? this.screen : modelOf(this.screen)]);
+      if (seen !== this.seen) { this.seen = seen; cx.notify(); }
     });
   }
 
-  send(cx) {
+  // What the agent behind a terminal (or a name, like the orchestrator's) is doing, as Herdr sees it now.
+  state(to) {
+    const on = this.view.on ?? null;
+    const t = terminals().find((x) => {
+      const addr = String(x.address ?? "");
+      const here = on ? addr.startsWith(`${on}/`) : !addr.includes("/");
+      return here && (addr.split("/").pop() === to || x.name === to);
+    });
+    return t?.status ?? t?.state ?? null;
+  }
+
+  send(cx, now = false) {
     const message = this.input.value().trim();
     if (!message || !this.to || this.sending) return;
-    const target = this.agents.find((a) => a.terminal === this.to);
-    if (this.hold && target?.state === "working") { // keep it here, out of the agent's prompt, until it finishes
-      this.held.push({ to: this.to, text: message });
+    if (!now && this.state(this.to) === "working") { // kept here, out of the agent's prompt, until it finishes
+      this.held = [...this.held, { to: this.to, text: message }];
       this.input.set_value("");
       cx.notify();
       return;
     }
     this.sending = true;
     cx.spawn(async (cx) => {
-      if (await this.deliver(message, cx)) this.input.set_value(""); // else it stays in the box to try again
+      if (await this.deliver(message, cx)) { this.input.set_value(""); this.atEnd = false; } // else it stays in the box to try again
       this.sending = false;
-      this.loadChat(cx);
+      this.loadView(cx);
     });
   }
 
@@ -445,8 +601,9 @@ export default class Tasks extends View {
 
   async deliver(message, cx, to = this.to) {
     try {
-      const text = to === "drovr-orchestrator" ? `About task ${this.chat.id} (${this.chat.name}): ${message}` : message;
-      const r = await exec("hc", ["send", to, "--", text], { on: this.chat.on, timeout: 30000 });
+      const about = this.view.kind === "task" && to === "drovr-orchestrator";
+      const text = about ? `About task ${this.view.id} (${this.view.name}): ${message}` : message;
+      const r = await exec("hc", ["send", to, "--", text], { on: this.view.on, timeout: 30000 });
       if (r.code !== 0) throw new Error(r.stderr.trim() || "hc send failed");
       this.said = null;
       return true;
@@ -459,72 +616,88 @@ export default class Tasks extends View {
   }
 
   keys(key, cx) {
-    exec("hc", ["keys", this.to, key], { on: this.chat.on, timeout: 10000 }).then(() => this.loadChat(cx)).catch(() => {});
+    exec("hc", ["keys", this.to, key], { on: this.view.on, timeout: 10000 }).then(() => this.loadView(cx)).catch(() => {});
   }
 
-  renderChat(cx) {
+  renderView(cx) {
     const c = theme();
-    const close = () => closeOverlay(props().overlay);
+    // Mods size their own text; the chat follows Herdr's text size (14 by default) so it reads like the terminals.
+    const k = (Number(settings()?.font_size) || 14) / 14, sz = (n) => Math.round(n * k * 10) / 10;
+    const me = this.mine();
+    const chatting = !me || me.zoomed;
+    const role = (to) => this.agents.find((a) => a.terminal === to)?.role ?? "it";
     const target = this.agents.find((a) => a.terminal === this.to);
+    const state = this.to ? this.state(this.to) : null;
     const lines = this.screen.split("\n").filter((l) => l.trim());
-    // Codex shows its model in the status line at the bottom, e.g. "GPT-6.2-Sol medium · Context 3% used".
-    const model = lines.slice(-4).join(" ").match(/\b((?:gpt|claude|o\d)[\w.-]*(?:\s+(?:minimal|low|medium|high|xhigh|max))?)\s+·/i)?.[1];
-    const asking = target?.state === "blocked";
-    const shown = parseChat(this.text).filter((m) => this.notes || m.kind !== "note");
-    if (!this.atEnd && shown.length) { this.scroll.scroll_to_item(shown.length - 1); this.atEnd = true; }
-    const stop = (el) => el.on_mouse_down("left", (_e, cx) => cx.stop_propagation());
-    const small = (id, text, fn, on = false) => stop(div().id(id).flex_none().px(6).py(1).rounded(4).cursor_pointer().text_size(11)
+    const model = modelOf(this.screen);
+    const asking = state === "blocked";
+    // Each message a bubble: yours on the right, everything said to or by the agents on the left.
+    const items = [];
+    for (const t of this.turns) {
+      for (const m of t.msgs) if (this.notes || m.kind !== "note") items.push(m);
+      if (!t.done) items.push({ kind: "state", text: `${t.role} is working…` });
+    }
+    // Scroll to a marker after the last message: revealing a tall last message would stop at its top.
+    if (!this.atEnd && items.length) { this.scroll.scroll_to_item(items.length); this.atEnd = true; }
+    const time = (ts) => (ts ?? "").slice(11, 16);
+    const keys = {};
+    const keyOf = (m) => { const k = `${m.ts}|${m.kind}|${m.from ?? m.role ?? ""}`; keys[k] = (keys[k] ?? 0) + 1; return `${k}|${keys[k]}`; };
+    const bubble = (m, i) => {
+      if (m.kind === "state") return div().pt(10).text_size(sz(11)).text_color(c.dim).flex().justify_center().child(m.text);
+      if (m.kind === "note") return div().pt(6).pl(10).text_size(sz(11.5)).text_color(c.dim)
+        .child(TextView.markdown(`msg-${i}`, `${m.from}, working: ${m.text}`).selectable(true));
+      const you = m.kind === "to" && m.from === "person";
+      const head = m.kind === "to" ? `${you ? "you" : m.from} → ${m.to}` : m.from;
+      return v_flex().pt(10).gap(2).when(you, (el) => el.items_end())
+        .child(h_flex().gap(6).text_size(sz(11)).px(4)
+          .child(div().font_semibold().text_color(you ? c.accent : m.kind === "reply" ? c.foreground : c.muted).child(head))
+          .child(div().text_color(c.dim).child(time(m.ts))))
+        .child(div().max_w("85%").px(10).py(6).rounded(10)
+          .bg(you ? c.selected : m.kind === "reply" ? c.background : c.hover)
+          .when(m.kind === "reply", (el) => el.border_1().border_color(c.input))
+          .child(TextView.markdown(`msg-${i}`, mdLinked(m.text, this.task?.prs)).selectable(true).on_link_click((url, cx) => openUrl(url, cx))));
+    };
+    const small = (id, text, fn, on = false) => div().id(id).flex_none().px(6).py(1).rounded(4).cursor_pointer().text_size(sz(11))
       .text_color(on ? c.foreground : c.accent).when(on, (el) => el.bg(c.selected)).hover((el) => el.bg(c.hover))
-      .on_click((_e, cx) => { cx.stop_propagation(); fn(cx); })).child(text);
-    const pick = (a) => div().id(`to-${a.terminal}`).flex_none().px(6).rounded(4).cursor_pointer().text_size(11)
-      .text_color(a.terminal === this.to ? c.foreground : c.dim).when(a.terminal === this.to, (el) => el.bg(c.selected))
-      .hover((el) => el.bg(c.hover))
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_click((_e, cx) => { this.to = a.terminal; this.screen = ""; this.loadChat(cx); cx.notify(); }).child(a.role);
-    return v_flex().id("drovr-chat").track_focus(this.handle)
-      .on_key_down((e, cx) => { if (e.key === "escape") { close(); cx.stop_propagation(); } })
-      .size_full().bg(c.popover).text_color(c.foreground).text_size(13)
-      .child(h_flex().px(12).pt(10).pb(6).gap(6).items_center()
-        .child(div().flex_1().min_w(0).truncate().font_semibold().child(this.chat.name))
-        .child(div().id("chat-close").flex_none().px(6).rounded(4).cursor_pointer().text_color(c.dim)
-          .hover((el) => el.bg(c.hover)).on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-          .on_click(() => close()).child("✕")))
-      .child(div().id("chat-body").flex_1().min_h(0).px(12).overflow_y_scrollbar().text_size(12.5)
-        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => { fn(cx); cx.notify(); }).child(text);
+    const pick = (a) => small(`to-${a.terminal}`, a.role, (cx) => { this.to = a.terminal; this.screen = ""; this.loadView(cx); }, a.terminal === this.to);
+    return v_flex().id("drovr-view").size_full().bg(c.background).text_color(c.foreground).text_size(sz(13))
+      // The name, and the one switch: the chat, or the agent's terminal.
+      .child(h_flex().px(12).pt(8).pb(6).gap(6).items_center().border_b_1().border_color(c.input).bg(c.chrome)
+        .child(div().flex_1().min_w(0).truncate().font_semibold().child(this.view.kind === "orchestrator" ? "Orchestrator" : this.view.name))
+        .child(small("mode-chat", "Chat", () => this.showChat(), chatting))
+        .child(small("mode-terminal", "Terminal", () => this.showTerminal(), !chatting)))
+      .child(div().id("view-body").flex_1().min_h(0).px(14).pb(8).overflow_y_scrollbar().text_size(sz(12.5))
         .track_scroll(this.scroll)
-        .children(shown.map((m, i) => m.kind === "state"
-          ? div().pt(8).text_size(11).text_color(c.dim).child(m.body)
-          : v_flex().pt(10).gap(2)
-            .child(h_flex().gap(6).text_size(11)
-              .child(div().font_semibold().text_color(m.mine ? c.accent : m.kind === "reply" ? c.foreground : c.dim).child(m.kind === "note" ? `${m.who}, working` : m.who))
-              .child(div().text_color(c.dim).child(m.ts ?? "")))
-            .child(div().text_color(m.kind === "note" ? c.dim : c.foreground).when(m.kind === "note", (el) => el.text_size(11.5))
-              .child(TextView.markdown(`msg-${i}`, m.body.trim()).selectable(true).on_link_click((url, cx) => openUrl(url, cx))))))
-        .when(!shown.length, (el) => el.child(div().pt(10).text_color(c.dim).child("nothing yet"))))
-      // The agent's own screen: shown when it is stuck on a question or approval, or when asked for.
-      .when(asking || this.showScreen, (el) => el.child(v_flex().mx(10).mt(6).p(8).rounded(6).bg(c.background)
-        .when(asking, (x) => x.child(div().pb(4).text_size(11).text_color(c.accent).child(`${target.role} is asking — answer with the keys below`)))
-        .child(div().font_family("monospace").text_size(11).text_color(c.muted).children(lines.slice(-14).map((l) => div().child(l))))
+        // Each message keyed by what it is, not where it sits: the chat is the last 30 turns, so a new turn shifts
+        // every position, and position keys made every message lay out again, jumping the scroll up.
+        .children(items.map((m) => bubble(m, keyOf(m))))
+        .child(div().id("view-end").h(1))
+        )
+      // The agent's own screen while it is stuck on a question or an approval, with keys to answer it.
+      .when(asking, (el) => el.child(v_flex().mx(10).mt(6).p(8).rounded(6).bg(c.chrome).border_1().border_color(c.accent)
+        .child(div().font_family("monospace").text_size(sz(11)).text_color(c.muted).children(lines.slice(-14).map((l) => div().child(l))))
         .child(h_flex().pt(6).gap(4).flex_wrap()
           .children(["1", "2", "3", "y", "n", "enter", "esc", "up", "down"].map((k) => small(`key-${k}`, k, (cx) => this.keys(k, cx)))))))
-      .when(!!this.said, (el) => el.child(div().px(12).py(4).text_size(12).text_color(c.blocked).child(this.said)))
-      .when(this.held.length > 0, (el) => el.child(h_flex().px(12).py(2).gap(6).text_size(11).text_color(c.dim)
-        .child(div().flex_1().min_w(0).truncate().child(`held until ${[...new Set(this.held.map((h) => this.agents.find((a) => a.terminal === h.to)?.role ?? "it"))].join(", ")} finishes: ${this.held.map((h) => h.text).join(" / ")}`))
+      .when(!!this.said, (el) => el.child(div().px(12).py(4).text_size(sz(12)).text_color(c.blocked).child(this.said)))
+      .when(this.held.length > 0, (el) => el.child(h_flex().px(12).py(2).gap(6).text_size(sz(11)).text_color(c.dim)
+        .child(div().flex_1().min_w(0).truncate().child(`held until ${[...new Set(this.held.map((h) => role(h.to)))].join(", ")} finishes: ${this.held.map((h) => h.text).join(" / ")}`))
         .child(small("held-now", "send now", (cx) => { cx.spawn(async (cx) => { for (const to of [...new Set(this.held.map((h) => h.to))]) await this.release(to, cx); }); }))
-        .child(small("held-drop", "drop", (cx) => { this.held = []; cx.notify(); }))))
-      .child(v_flex().p(10).gap(6)
-        .child(h_flex().gap(4).items_center().text_size(11).text_color(c.dim).child(div().child("to"))
-          .children(this.agents.map(pick)).when(!this.agents.length, (el) => el.child(div().child("no running agent")))
+        .child(small("held-drop", "drop", () => { this.held = []; }))))
+      // The box: who it goes to, then the message.
+      .child(v_flex().px(10).pt(6).pb(10).gap(6).border_t_1().border_color(c.input).bg(c.chrome)
+        .child(h_flex().gap(4).items_center().text_size(sz(11)).text_color(c.dim)
+          .children(this.agents.map(pick))
+          // From a task, the orchestrator gets the message about that task: shown as "▸ task" beside it.
+          .when(this.to === "drovr-orchestrator" && this.view.kind === "task", (el) => el.child(div().text_color(c.muted).child(`▸ ${this.view.name}`)))
           .child(div().flex_1())
-          .when(!!target, (x) => x
-            .child(div().text_color(c.dim).child([target?.state, model].filter(Boolean).join(" · ")))
-            .child(small("chat-screen", "screen", (cx) => { this.showScreen = !this.showScreen; cx.notify(); }, this.showScreen))
-            // Out of the way first, so the terminal is not behind this window.
-            .child(small("chat-terminal", "terminal", () => { const { on, space, tab } = this.chat; const to = this.to; close(); goTo(on, space, tab, to); }))))
-        .child(h_flex().gap(4).items_center().text_size(11).text_color(c.dim)
-          .child(small("chat-hold", `${this.hold ? "☑" : "☐"} hold until it finishes`, (cx) => { this.hold = !this.hold; cx.notify(); }))
-          .child(small("chat-notes", `${this.notes ? "☑" : "☐"} working notes`, (cx) => { this.notes = !this.notes; this.atEnd = false; cx.notify(); })))
-        .child(div().on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-          .child(Input.new(this.input).h(34).px(10).rounded(8).border_1().border_color(c.input).bg(c.background).text_size(12.5).text_color(c.foreground))));
+          .child(div().text_color(c.dim).child([state, model].filter(Boolean).join(" · "))))
+        .child(Textarea.new(this.input).px(10).py(6).rounded(8).border_1().border_color(c.input).bg(c.background).text_size(sz(12.5)).text_color(c.foreground))
+        .child(h_flex().gap(4).items_center()
+          // Mid-turn, Enter waits for the turn to end; "now" interrupts it on purpose.
+          .when(state === "working", (el) => el
+            .child(small("view-wait", "send when done", (cx) => this.send(cx)))
+            .child(small("view-now", "now", (cx) => this.send(cx, true))))
+          .child(small("view-notes", "notes", () => { this.notes = !this.notes; this.atEnd = false; }, this.notes))));
   }
 }
