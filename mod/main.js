@@ -147,8 +147,10 @@ export default class Tasks extends View {
       .tooltip([p.state, OPEN(p) && p.review === "passed" && "review passed", p.wait !== p.state && p.wait].filter(Boolean).join(", "))
       .on_click((_e, cx) => { cx.stop_propagation(); exec(browser, [p.url]).catch(() => {}); })
       .child(`#${p.number}${OPEN(p) && p.review === "passed" ? "✓" : ""}`);
-    const word = (id, text, fn) => div().id(id).flex_none().px(5).rounded(4).cursor_pointer().text_size(11).text_color(c.accent)
-      .hover((el) => el.bg(c.hover)).on_click((_e, cx) => { cx.stop_propagation(); fn(cx); }).child(text);
+    // The whole word is the target, not just its text: padding all round, and the press is kept from the row.
+    const word = (id, text, fn) => div().id(id).flex_none().px(6).py(2).rounded(4).cursor_pointer().text_size(11).text_color(c.accent)
+      .hover((el) => el.bg(c.hover)).on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => { cx.stop_propagation(); fn(cx); }).child(text);
     const need = tasks.filter((t) => t.mark === "you" || t.mark === "error");
     // Repos with something that needs you come first.
     const needs = (repo) => need.some((t) => t.repo_name === repo);
@@ -187,7 +189,14 @@ export default class Tasks extends View {
           // What may happen on this task without you; both off unless you tick them.
           .children([["review", "auto review"], ["merge", "may merge"]].map(([k, label]) => {
             const on = (t.allow ?? []).includes(k);
-            return word(`allow-${k}-${t.key}`, `${on ? "☑" : "☐"} ${label}`, (cx) => this.act(t, "allow", cx, k, ...(on ? ["--off"] : [])));
+            return word(`allow-${k}-${t.key}`, `${on ? "☑" : "☐"} ${label}`, (cx) => {
+              if (this.acting) return;
+              // Shown at once; the next look confirms it, or puts it back if drovr refused.
+              const mine = this.tasks.find((x) => x.id === t.id && (x.on ?? null) === (t.on ?? null));
+              if (mine) mine.allow = on ? (mine.allow ?? []).filter((x) => x !== k) : [...(mine.allow ?? []), k];
+              cx.notify();
+              this.act(t, "allow", cx, k, ...(on ? ["--off"] : []));
+            });
           }))));
     };
 
