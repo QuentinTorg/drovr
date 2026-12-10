@@ -42,12 +42,21 @@ for kv in (
 
 STATUS_SCHEMA = {
     "type": "object", "additionalProperties": False,
-    "required": ["ask", "next", "summary"],
+    "required": ["ask", "next", "summary", "reviews"],
     "properties": {
         "ask": {"type": "string"},
         "next": {"type": "string", "enum": ["you", "orchestrator", "author", "reviewer", "nobody"]},
         "summary": {"type": "string"},
+        "reviews": {"type": "array", "items": {
+            "type": "object", "additionalProperties": False, "required": ["pr", "verdict"],
+            "properties": {"pr": {"type": "integer"}, "verdict": {"type": "string", "enum": ["passed", "changes"]}}}},
     },
+}
+
+# What the person can switch on for one task, as the guidance it turns into. Off is the default.
+ALLOW = {
+    "review": "The review loop runs without me: the orchestrator sends finished work to the reviewer and the reviewer's findings back to the author, until the reviewer has nothing left.",
+    "merge": "The orchestrator may merge this task's pull requests, each once its review has passed and its checks pass.",
 }
 
 
@@ -149,8 +158,9 @@ def guidance(task, everything=True):
     text = (mine if mine.exists() else PROMPTS / "guidance.md").read_text().strip()
     if not everything:
         text = re.split(r"(?m)^## How to do the work", text)[0].strip()
-    if task.get("guidance"):
-        text += "\n\nFor this task only (wins over the above):\n" + task["guidance"].strip()
+    only = [ALLOW[k] for k in ALLOW if k in (task.get("allow") or [])] + [task.get("guidance", "").strip()]
+    if any(only):
+        text += "\n\nFor this task only (wins over the above):\n" + "\n".join(filter(None, only))
     return text
 
 
@@ -274,7 +284,7 @@ def cmd_new(a):
     wt.parent.mkdir(parents=True, exist_ok=True)
     sh("git", "worktree", "add", "-q", "-b", a.branch or task_id, str(wt), cwd=top)
     task = {"id": task_id, "name": a.name, "repo": top, "worktree": str(wt), "created": now(),
-            "guidance": a.guidance or "", "agents": [], "prs": [], "status": None}
+            "guidance": a.guidance or "", "allow": sorted(set(a.allow or [])), "agents": [], "prs": [], "status": None}
     save(task)
     start_agent(task, "author", a.prompt, a.model)
     print(task_id)
@@ -423,7 +433,7 @@ def agent_states(task):
     return "; ".join(out)
 
 
-def next_status(task, turns, states="", final=True):
+def next_status(task, turns, states="", final=True, force=False):
     """Status after `turns`, given the task's previous status. None if nothing is new.
 
     New means a finished turn not yet covered (tracked per agent in `upto`), or a change in
@@ -440,13 +450,13 @@ def next_status(task, turns, states="", final=True):
     waited = bool(states) and prev.get("next") in ("author", "reviewer") and f"{prev['next']}: working" not in states
     # A change of state alone counts only once the log has had time to catch up (`final`),
     # so a turn hc reports as ended is not summarised before its last reply is written.
-    if not new and not (final and (stuck or waited) and turns):
+    if not new and not (final and (stuck or waited) and turns) and not (force and turns):
         return None
     shown = (new[-12:] if prev else done[-6:]) or done[-2:]
     parts = ["GUIDANCE FROM THE PERSON:\n" + guidance(task, everything=False)]
     if prev:
         parts.append("PREVIOUS STATUS (update it; drop what no longer holds): " + json.dumps(
-            {k: prev.get(k, "") for k in ("ask", "next", "summary")}))
+            {k: prev.get(k, [] if k == "reviews" else "") for k in ("ask", "next", "summary", "reviews")}))
     if states:
         parts.append("AGENTS RIGHT NOW: " + states)
     if task.get("prs"):  # from GitHub, so a merge the chat never mentions is still known
@@ -459,7 +469,7 @@ def next_status(task, turns, states="", final=True):
     return {**status, "updated": now(), "upto": upto, "states": states, "heard": heard}
 
 
-def refresh(task_id, settle, tries=2):
+def refresh(task_id, settle, tries=2, force=False):
     task = load(task_id)
     if task.get("parked"):
         return
@@ -476,7 +486,7 @@ def refresh(task_id, settle, tries=2):
     for attempt in range(tries_log):  # codex may write the turn to its log a moment after hc reports it
         turns = chat_turns(task)
         states = agent_states(task)  # read after the chat, so a turn seen as finished is not paired with "working"
-        status = next_status(task, turns, states, final=attempt == tries_log - 1)
+        status = next_status(task, turns, states, final=attempt == tries_log - 1, force=force)
         if status:
             break
         time.sleep(3)
@@ -504,6 +514,7 @@ def refresh(task_id, settle, tries=2):
             status.update(next="you", flagged=True, ask=f"Check in: {unseen - 1} steps without you")
             unseen = 0
         t["unseen"], t["status"] = unseen, status
+        t["prs"] = judge(t.get("prs") or [], {r["pr"]: r["verdict"] for r in status.get("reviews") or []})
         t.pop("error", None)
     if update(task_id, apply):
         print(f"{task_id}: {status['ask']}", flush=True)
@@ -536,6 +547,19 @@ def cmd_flag(a):
 def cmd_catchup(a):
     task = load(a.task)
     print(model_call("catchup.md", render(chat_turns(task)), CATCHUP_MODEL))
+
+
+def cmd_allow(a):
+    def change(t):
+        t["allow"] = sorted((set(t.get("allow") or []) | set(a.what)) - (set(a.what) if a.off else set()))
+    task = update(a.task, change) or load(a.task)
+    print(f"{a.task}: " + (", ".join(task["allow"]) + " allowed" if task["allow"] else "nothing runs without you"))
+    if not a.off and (task.get("status") or {}).get("next") == "you":
+        # The person has spoken, and what happens next may have changed: let go of any flag and look again now.
+        # Only for a task waiting on them, so a step already with the orchestrator is not sent twice.
+        update(a.task, lambda t: t["status"].update(flagged=False))
+        with contextlib.suppress(Exception):
+            refresh(a.task, False, force=True)
 
 
 def cmd_guide(a):
@@ -596,10 +620,9 @@ def wake_orchestrator(task_id):
         if not orchestrator_busy() and not load(task_id).get("parked"):
             agents = ", ".join(f"{x['role']} {x['terminal']}" for x in claimed["agents"] if not x.get("ended")) or "none"
             msg = f"drovr: {claimed['name']} [{task_id}]: {s['ask']}\n{s['summary']}\nAgents: {agents}"
-            if claimed.get("guidance"):
-                msg += f"\nFor this task only: {claimed['guidance']}"
-            # The guidance goes with every step, so it is always the current one and never a matter of memory.
-            msg += "\n\nThe person's guidance:\n" + guidance({})
+            # The guidance goes with every step, switches and task-only words included, so it is always the
+            # current one and never a matter of memory.
+            msg += "\n\nThe person's guidance:\n" + guidance(claimed)
             # Turn counts now, to tell later whether the orchestrator finished this step and whether an agent moved.
             turns = {a: t["turn"] for a, t in terminals().items()}
             try:  # without the counts the step could not be checked afterwards, so it waits for the next try
@@ -658,9 +681,16 @@ def retry_wakes():
             time.sleep(5)  # an agent just messaged may take a moment to show as working
             finished, moved = look(task, s)
             if finished and not moved:
+                was = {p["number"]: p["state"] for p in task.get("prs") or []}
+                refresh_prs(task)  # a merge reaches no agent; it shows in the pull requests instead
+                task = load(task["id"])
+                merged = [f"#{p['number']}" for p in task.get("prs") or [] if p["state"] == "merged" != was.get(p["number"])]
+                if (task.get("status") or {}).get("updated") != s["updated"]:
+                    continue  # the lookup already said what is next (everything has landed)
                 # Not held like a flag: if the agent did get the step, its next turn end corrects this.
                 change(task, s, next="you", handed=False, updated=now(),
-                       ask=_clip("Orchestrator's step reached no agent: " + s["ask"], 90))
+                       ask=_clip(f"Merged {' '.join(merged)}; decide what next" if merged
+                                 else "Orchestrator's step reached no agent: " + s["ask"], 90))
 
 
 def cmd_orchestrator(a):
@@ -676,7 +706,7 @@ def cmd_orchestrator(a):
     mine.chmod(0o755)
     # Its standing rules. Codex reads AGENTS.md from where it starts and puts it back after every compaction.
     (ORCH / "AGENTS.md").write_text((PROMPTS / "orchestrator.md").read_text().strip()
-                                  + f"\n- Always run drovr as `{shlex.quote(str(mine))}` and hc as plain `hc`. drovr and hc cannot work inside your sandbox; request to run them outside it.\n")
+                                  + f"\n- Always run drovr as `{shlex.quote(str(mine))}` and hc as plain `hc`. drovr, hc and gh cannot work inside your sandbox; request to run them outside it.\n")
     started = time.time()
     # Space and tab ids no repo or task can get.
     terminal = launch("drovr-orchestrator", ORCH, "drovr", "drovr", ["drovr.role=orchestrator"],
@@ -770,12 +800,31 @@ def repo_prs(repo, cache={}):
     return cache[repo]
 
 
+def judge(prs, verdicts):
+    """Give each pull request the reviewer's verdict and what it waits for, and put them in landing order."""
+    live = {p["head"]: p for p in prs if p["state"] in ("open", "draft")}
+
+    def depth(p, seen=()):  # how many of the task's open pull requests it is stacked on
+        below = live.get(p["base"])
+        return 0 if below is None or below["number"] in seen else 1 + depth(below, (*seen, p["number"]))
+    for p in prs:
+        below = live.get(p["base"])
+        p["review"] = verdicts.get(p["number"], "")  # what the task's reviewer agent last said, per the status job
+        # What stands between it and a merge right now; empty when nothing does.
+        p["wait"] = ("" if p["state"] not in ("open", "draft") else f"after #{below['number']}" if below
+                     else "conflicts" if p["conflicts"] else "checks failing" if p["checks"] == "fail"
+                     else "changes requested" if p["review"] == "changes" else "checks running" if p["checks"] == "running"
+                     else "not reviewed" if not p["review"] else "draft" if p["state"] == "draft" else "")
+    return sorted(prs, key=lambda p: (p["state"] not in ("open", "draft"), depth(p) if p["head"] in live else 0, p["number"]))
+
+
 def refresh_prs(task):
     """Find the task's pull requests by its branches and note what each waits for. No model."""
     listed = repo_prs(task["repo"]) if os.path.isdir(task["repo"]) else None
     if listed is None:
         return
     names = task_branches(task)
+    verdicts = {r["pr"]: r["verdict"] for r in (task.get("status") or {}).get("reviews") or []}
     prs = {p["number"]: p for p in task.get("prs") or []}  # one too old for GitHub's list keeps its last state
     for p in listed:
         if p["headRefName"] not in names or p.get("isCrossRepository"):
@@ -788,18 +837,8 @@ def refresh_prs(task):
             "state": "draft" if p["state"] == "OPEN" and p.get("isDraft") else p["state"].lower(),
             "checks": "fail" if checks & BAD else "running" if checks & RUNNING else "pass" if checks else "",
             "conflicts": p.get("mergeable") == "CONFLICTING"}
-    live = {p["head"]: p for p in prs.values() if p["state"] in ("open", "draft")}
-
-    def depth(p, seen=()):  # how many of the task's open pull requests it is stacked on
-        below = live.get(p["base"])
-        return 0 if below is None or below["number"] in seen else 1 + depth(below, (*seen, p["number"]))
-    for p in prs.values():
-        below = live.get(p["base"])
-        # Why it cannot be merged right now; empty when it can.
-        p["wait"] = ("" if p["state"] not in ("open", "draft") else f"after #{below['number']}" if below
-                     else "conflicts" if p["conflicts"] else "checks failing" if p["checks"] == "fail"
-                     else "checks running" if p["checks"] == "running" else "draft" if p["state"] == "draft" else "")
-    new = sorted(prs.values(), key=lambda p: (p["state"] not in ("open", "draft"), depth(p) if p["head"] in live else 0, p["number"]))
+    new = judge(list(prs.values()), verdicts)
+    live = [p for p in new if p["state"] in ("open", "draft")]
     if new == (task.get("prs") or []) and names == (task.get("branches") or []):
         return
 
@@ -818,7 +857,8 @@ def refresh_prs(task):
     def change(t):
         prev = t.get("status") or {}
         landed = new and not live and not busy and any(p["state"] in ("open", "draft") for p in t.get("prs") or [])
-        t["prs"], t["branches"] = new, names
+        # Judged again with the verdicts as they are now: a status job may have written one while gh was asked.
+        t["prs"], t["branches"] = judge(new, {r["pr"]: r["verdict"] for r in prev.get("reviews") or []}), names
         if landed:  # looks finished: say so once; a question held for the person (often "merge it?") is out of date now
             t["status"] = {"summary": "", "upto": {}, **prev, "next": "you", "updated": now(), "handed": False,
                            "flagged": True, "ask": "Its pull requests are all merged or closed; close it?"}
@@ -836,7 +876,9 @@ def cmd_prs(a):
 def pr_text(task):
     prs = task.get("prs") or []
     done = sum(1 for p in prs if p["state"] in ("merged", "closed"))
-    shown = [f"#{p['number']}" + ("✓" if not p["wait"] else f" ({p['wait']})") for p in prs if p["state"] in ("open", "draft")]
+    # ✓: the task's reviewer has passed it. In brackets: what still stands before a merge.
+    shown = [f"#{p['number']}" + ("✓" if p.get("review") == "passed" else "") + (f" ({p['wait']})" if p["wait"] else "")
+             for p in prs if p["state"] in ("open", "draft")]
     return "  ".join(shown + ([f"[{done} merged or closed]"] if done else []))
 
 
@@ -927,6 +969,7 @@ def cmd_watch(a):
                     if ev["type"] == "turn":
                         start(PRS)  # the agent may just have opened or pushed to one
                 elif ev["type"] == "turn" and ev.get("terminal") and ev["terminal"] == (read_json(ORCH / "record.json") or {}).get("terminal"):
+                    start(PRS)  # it may have merged
                     start(HOUSEKEEPING)  # the orchestrator finished a step: send the next, check the last was taken
         print("drovr: lost the hc event stream; reconnecting in 5s", file=sys.stderr, flush=True)
         time.sleep(5)
@@ -1010,12 +1053,15 @@ def main():
     s.add_argument("name"); s.add_argument("prompt", nargs="?")
     s.add_argument("--repo", default="."); s.add_argument("--branch"); s.add_argument("--model")
     s.add_argument("--guidance", "-g", help="anything special about this task, in plain words")
+    s.add_argument("--allow", action="append", choices=list(ALLOW), help="what may happen on this task without you (repeatable)")
     s.set_defaults(fn=cmd_new)
 
     s = sub.add_parser("add", help="add an agent (for example a reviewer) to a task")
     s.add_argument("task"); s.add_argument("role"); s.add_argument("prompt", nargs="?"); s.add_argument("--model")
     s.set_defaults(fn=cmd_add)
 
+    s = sub.add_parser("allow", help="switch on what may happen on a task without you: review (the review loop), merge")
+    s.add_argument("task"); s.add_argument("what", nargs="+", choices=list(ALLOW)); s.add_argument("--off", action="store_true"); s.set_defaults(fn=cmd_allow)
     s = sub.add_parser("guide", help="show the guidance in force for a task, or replace its task-only part")
     s.add_argument("task"); s.add_argument("text", nargs="?"); s.set_defaults(fn=cmd_guide)
 

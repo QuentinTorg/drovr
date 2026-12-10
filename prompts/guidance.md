@@ -1,6 +1,6 @@
 ## When to involve me
 
-- When the author finishes a piece of work, send it to the reviewer. Send the reviewer's findings back to the author. Repeat until the reviewer has nothing left.
+- When the author finishes a piece of work, that comes to me, unless the review loop is switched on for the task.
 - I merge. Nobody else does.
 - If an agent asks a question, wants approval, or faces a design choice, that comes to me.
 

@@ -83,14 +83,14 @@ export default class Tasks extends View {
     } catch {}
   }
 
-  // Park or resume, on the machine the task lives on.
-  act(t, verb, cx) {
+  // Run a drovr command on a task (park, resume, allow), on the machine the task lives on.
+  act(t, verb, cx, ...more) {
     if (this.acting) return; // one at a time: a second click must not start a second agent
     this.acting = true;
     this.said = null;
     cx.spawn(async (cx) => {
       try {
-        const r = await exec("drovr", [verb, t.id], { on: t.on, timeout: 60000 });
+        const r = await exec("drovr", [verb, t.id, ...more], { on: t.on, timeout: 60000 });
         if (r.code !== 0) this.said = r.stderr.trim() || `drovr ${verb} failed`;
       } catch (e) {
         this.said = String(e?.message ?? e);
@@ -109,15 +109,17 @@ export default class Tasks extends View {
     const parked = all.filter((t) => t.mark === "parked");
     const browser = window()?.platform === "macos" ? "open" : "xdg-open";
 
-    // A pull request is its number and a link. Green: can be merged now. Red: conflicts or failing checks.
+    // A pull request is its number and a link, with ✓ once the task's reviewer has passed it.
+    // Highlighted: nothing but you stands before a merge. Red: conflicts, failing checks or changes requested.
     // Plain: open but waiting (hover says for what). Struck through: merged or closed.
     const pr = (t, p) => div().id(`pr-${t.key}-${p.number}`).flex_none().cursor_pointer().text_size(12)
-      .text_color(!OPEN(p) ? c.dim : !p.wait ? c.done : p.conflicts || p.checks === "fail" ? c.blocked : c.muted)
+      .text_color(!OPEN(p) ? c.dim : !p.wait || p.wait === "draft" ? c.done
+        : p.conflicts || p.checks === "fail" || p.review === "changes" ? c.blocked : c.muted)
       .when(!OPEN(p), (el) => el.line_through())
       .hover((el) => el.underline())
-      .tooltip(`${p.state}${p.wait && p.wait !== p.state ? `, ${p.wait}` : OPEN(p) && !p.wait ? ", can be merged" : ""}`)
+      .tooltip([p.state, OPEN(p) && p.review === "passed" && "review passed", p.wait !== p.state && p.wait].filter(Boolean).join(", "))
       .on_click((_e, cx) => { cx.stop_propagation(); exec(browser, [p.url]).catch(() => {}); })
-      .child(`#${p.number}`);
+      .child(`#${p.number}${OPEN(p) && p.review === "passed" ? "✓" : ""}`);
     const word = (id, text, fn) => div().id(id).flex_none().px(5).rounded(4).cursor_pointer().text_size(11).text_color(c.accent)
       .hover((el) => el.bg(c.hover)).on_click((_e, cx) => { cx.stop_propagation(); fn(cx); }).child(text);
     const need = tasks.filter((t) => t.mark === "you" || t.mark === "error");
@@ -153,7 +155,12 @@ export default class Tasks extends View {
         .when(open, (el) => el.child(h_flex().pl(11).pt(2).gap(4)
           .child((t.agents ?? []).some((a) => !a.ended)
             ? word(`park-${t.key}`, "park", (cx) => this.act(t, "park", cx))
-            : word(`resume-${t.key}`, "resume", (cx) => this.act(t, "resume", cx)))));
+            : word(`resume-${t.key}`, "resume", (cx) => this.act(t, "resume", cx)))
+          // What may happen on this task without you; both off unless you tick them.
+          .children([["review", "auto review"], ["merge", "may merge"]].map(([k, label]) => {
+            const on = (t.allow ?? []).includes(k);
+            return word(`allow-${k}-${t.key}`, `${on ? "☑" : "☐"} ${label}`, (cx) => this.act(t, "allow", cx, k, ...(on ? ["--off"] : [])));
+          }))));
     };
 
     const group = (repo) => {
