@@ -56,6 +56,7 @@ DEFAULTS = {
     "merge": False,      # new tasks start with the orchestrator allowed to merge
     "method": "squash",  # how it merges: squash, merge or rebase
     "cycles": 4,         # review rounds in a row without the person before they are flagged anyway
+    "prefix": "",        # put before a new task's branch name, for example "qtorgerson/"
 }
 
 ENDED = " ended; decide what next"  # how the flag for agents that ended reads
@@ -63,7 +64,10 @@ ENDED = " ended; decide what next"  # how the flag for agents that ended reads
 
 def valid(key, value):
     return (value in ("squash", "merge", "rebase") if key == "method"
-            else type(value) is int and 1 <= value <= 20 if key == "cycles" else type(value) is bool)
+            else type(value) is int and 1 <= value <= 20 if key == "cycles"
+            else type(value) is str and (value == "" or value.endswith("/") and sh(
+                "git", "check-ref-format", "--branch", value + "x", check=False).returncode == 0) if key == "prefix"
+            else type(value) is bool)
 
 
 def settings():
@@ -78,7 +82,9 @@ def allowed():
     return {
         "review": "The review loop runs without me: the orchestrator sends finished work to the reviewer and the reviewer's findings "
                   "back to the author, until the reviewer has nothing left.",
-        "merge": f"The orchestrator may merge this task's pull requests, with `gh pr merge <its url> --{how}`. Merge only a pull request "
+        "merge": "The orchestrator may merge this task's pull requests, with `drovr merge <task> <its url>`"
+                 + ("" if how == "rebase" else ", which keeps nothing in the message but the pull request's title")
+                 + ". Merge only a pull request "
                  "whose base is the repo's default branch, and only once its review has passed and its checks, if the repo has any, pass. "
                  "Do not delete branches. In a stack, merge the bottom one; then have the author point the next pull request at the "
                  "default branch, rebase it so it no longer carries the merged commits, resolve any conflicts and push. It is then "
@@ -355,7 +361,7 @@ def cmd_new(a):
         task_id, n = f"{base[:17].rstrip('-')}-{n}", n + 1
     wt = WORKTREES / Path(top).name / task_id
     wt.parent.mkdir(parents=True, exist_ok=True)
-    sh("git", "worktree", "add", "-q", "-b", a.branch or task_id, str(wt), cwd=top)
+    sh("git", "worktree", "add", "-q", "-b", a.branch or settings()["prefix"] + task_id, str(wt), cwd=top)
     task = {"id": task_id, "name": a.name, "repo": top, "worktree": str(wt), "created": now(),
             "guidance": a.guidance or "", "allow": sorted(set(a.allow or []) | {k for k in ("review", "merge") if settings()[k]}), "agents": [], "prs": [], "status": None}
     save(task)
@@ -1261,6 +1267,30 @@ def cmd_resume(a):
         refresh(a.task, True)
 
 
+def cmd_merge(a):
+    """Merge one of the task's pull requests the configured way, when the task allows it. drovr runs gh itself, so
+    the title never passes through a shell and the person's rule for drovr covers it."""
+    task = load(a.task)
+    if "merge" not in (task.get("allow") or []):
+        sys.exit(f"drovr: merging is not allowed on '{task['id']}'; the person decides")
+    if a.pr not in {p["url"] for p in task.get("prs") or []} | {str(p["number"]) for p in task.get("prs") or []}:
+        sys.exit(f"drovr: {a.pr} is not one of '{task['id']}''s pull requests")
+    urls = [p["url"] for p in task["prs"] if a.pr in (p["url"], str(p["number"]))]
+    if len(urls) > 1:  # the same number in the repo and a submodule: a merge can't be undone, so never guess
+        sys.exit(f"drovr: '{task['id']}' has more than one #{a.pr}; give its URL: {', '.join(urls)}")
+    url = urls[0]
+    how = settings()["method"]
+    cmd = ["gh", "pr", "merge", url, f"--{how}"]
+    if how != "rebase":  # a rebase keeps each commit's own message
+        title = sh("gh", "pr", "view", url, "--json", "title", "-q", ".title").stdout.strip()
+        cmd += ["--subject", title, "--body", ""]
+    r = sh(*cmd, check=False, timeout=120)
+    if r.returncode:
+        sys.exit(f"drovr: gh could not merge {url}: {(r.stderr or r.stdout).strip()}")
+    print(f"merged {url}")
+    refresh_prs(load(task["id"]))
+
+
 def cmd_close(a):
     task = load(a.task)
     wt = task["worktree"]
@@ -1342,6 +1372,10 @@ def main():
     s = sub.add_parser("resume", help="pick a parked task (or one whose agent ended) back up in its earlier session")
     s.add_argument("task", nargs="?"); s.add_argument("prompt", nargs="?"); s.add_argument("--role", default="author"); s.add_argument("--model")
     s.add_argument("--all", action="store_true", help="every ended agent of every task that is not parked, for example after a reboot"); s.set_defaults(fn=cmd_resume)
+    s = sub.add_parser("merge", help="merge one of a task's pull requests the configured way, if the task allows it")
+    s.add_argument("task"); s.add_argument("pr", help="its URL, or its number when unambiguous")
+    s.set_defaults(fn=cmd_merge)
+
     s = sub.add_parser("close", help="end a task: agents, worktree, record"); s.add_argument("task"); s.add_argument("--force", action="store_true"); s.set_defaults(fn=cmd_close)
 
     # Free text after options ("new x --repo r \"do this\"") is left over by argparse; it belongs to the
