@@ -122,9 +122,10 @@ const orchOf = (on) => terminals().find((x) => x.name === "drovr-orchestrator"
 
 // The orchestrator in a dialog over everything, not a tab like a task's: a title bar naming it and its machine, with
 // the Chat | Terminal switch, above its chat or its terminal. A dialog dims the window behind it, so it plainly sits
-// in front, and a click outside it closes it. Switching closes this one (`replace`, its id) and opens the other.
-// Null, or what went wrong.
-function popOrchestrator(on, mode = "chat", replace = null) {
+// in front, and a click outside it closes it. Only one at a time: opening one (another machine's, or the other
+// mode of this one) closes the one open before. Its id is kept in shared state, since the task list and every chat
+// pane open these. Null, or what went wrong.
+function popOrchestrator(on, mode = "chat") {
   const t = orchOf(on);
   if (!t) return `no orchestrator is running${on ? ` on ${on}` : ""}`;
   const machine = on ?? LOCAL.name ?? "this computer";
@@ -132,8 +133,9 @@ function popOrchestrator(on, mode = "chat", replace = null) {
   const body = mode === "terminal" ? { type: "block", content: { terminal: String(t.address) } }
     : { type: "block", content: { mod: "drovr", props: { view: { kind: "orchestrator", id: "orchestrator", on, name: "Orchestrator", popout: true } } } };
   try {
-    if (replace) closeOverlay(replace);
-    openOverlay({ kind: "dialog", width: 0.6, height: 0.75, layout: { type: "column", children: [bar, body] } });
+    const before = shared("drovr-orch-dialog");
+    if (before) try { closeOverlay(before); } catch {} // already closed (a click outside it): nothing to do
+    setShared("drovr-orch-dialog", openOverlay({ kind: "dialog", width: 0.6, height: 0.75, layout: { type: "column", children: [bar, body] } }));
   } catch (e) { return `can't open the orchestrator's window: ${e?.message ?? e}`; }
   return null;
 }
@@ -430,7 +432,7 @@ export default class Tasks extends View {
     const control = (id) => div().id(id).flex_none().cursor_pointer().on_mouse_down("left", (_e, cx) => cx.stop_propagation());
     const seg = (m, label) => control(`orch-${m}`).px(8).h(20).flex().items_center().rounded(5)
       .text_color(m === mode ? c.foreground : c.dim).when(m === mode, (el) => el.bg(c.selected)).hover((el) => el.bg(c.hover))
-      .on_click(() => { if (m !== mode) popOrchestrator(on, m, props()?.overlay ?? null); }).child(label);
+      .on_click(() => { if (m !== mode) popOrchestrator(on, m); }).child(label);
     return h_flex().id("drovr-orch-bar").size_full().px(10).gap(8).items_center().bg(c.chrome)
       .border_b_1().border_color(c.border).text_size(12)
       .child(div().flex_none().text_color(c.accent).child("✦"))
