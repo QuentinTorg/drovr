@@ -27,6 +27,8 @@ How you work is plain text: copy `prompts/guidance.md` to `~/.config/drovr/guida
 
 By default every finished piece of work comes to you. Per task you can switch on the review loop (`drovr allow <task> review`) and merging (`drovr allow <task> merge`); `--off` switches back. The app panel has the same two checkboxes.
 
+`drovr set` shows your settings and `drovr set <key> <value>` changes one: `review` and `merge` (on/off: what new tasks start with), `method` (squash, merge or rebase; squash by default) and `cycles` (review rounds in a row without you before you are flagged anyway; 4 by default). They are kept in `~/.config/drovr/settings.json`, and the panel has a Settings section for them. You can also just tell the orchestrator, for example "park the parser task" or "allow merging on the docs task"; it changes these only when you ask it directly.
+
 Guidance is read by a model, so it steers but does not guarantee. Protect anything that must not happen (such as merging) where it is enforced, for example with branch protection.
 
 Status: early. Codex agents only.

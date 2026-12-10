@@ -17,9 +17,6 @@ PROMPTS = Path(__file__).resolve().parent.parent / "prompts"
 CONFIG = Path(os.environ.get("DROVR_CONFIG", HOME / ".config/drovr"))
 STATUS_MODEL = os.environ.get("DROVR_STATUS_MODEL", "gpt-6-luna")
 CATCHUP_MODEL = os.environ.get("DROVR_CATCHUP_MODEL", "gpt-6.2-sol")
-# Turn ends the orchestrator may handle in a row before the person is flagged anyway.
-# Counted here, not left to a model, so a review loop cannot run on unnoticed.
-MAX_UNSEEN = int(os.environ.get("DROVR_MAX_UNSEEN", "10"))
 
 # Settings that strip codex exec down to a plain model call (about 4,800 tokens
 # of fixed overhead instead of 12,800 on codex 0.174). Feature names can change
@@ -53,14 +50,41 @@ STATUS_SCHEMA = {
     },
 }
 
-# What the person can switch on for one task, as the guidance it turns into. Off is the default.
-ALLOW = {
-    "review": "The review loop runs without me: the orchestrator sends finished work to the reviewer and the reviewer's findings back to the author, until the reviewer has nothing left.",
-    "merge": "The orchestrator may merge this task's pull requests, each once its review has passed and its checks pass.",
+# The person's settings: ~/.config/drovr/settings.json over these. `drovr set` shows and changes them.
+DEFAULTS = {
+    "review": False,     # new tasks start with the review loop switched on
+    "merge": False,      # new tasks start with the orchestrator allowed to merge
+    "method": "squash",  # how it merges: squash, merge or rebase
+    "cycles": 4,         # review rounds in a row without the person before they are flagged anyway
 }
 
-
 ENDED = " ended; decide what next"  # how the flag for agents that ended reads
+
+
+def valid(key, value):
+    return (value in ("squash", "merge", "rebase") if key == "method"
+            else type(value) is int and 1 <= value <= 20 if key == "cycles" else type(value) is bool)
+
+
+def settings():
+    """The defaults, with whatever the person's file sets validly."""
+    mine = read_json(CONFIG / "settings.json")
+    return {**DEFAULTS, **{k: v for k, v in (mine.items() if isinstance(mine, dict) else ()) if k in DEFAULTS and valid(k, v)}}
+
+
+def allowed():
+    """What can be switched on for one task, as the guidance each turns into. Off unless switched on."""
+    how = settings()["method"]
+    return {
+        "review": "The review loop runs without me: the orchestrator sends finished work to the reviewer and the reviewer's findings "
+                  "back to the author, until the reviewer has nothing left.",
+        "merge": f"The orchestrator may merge this task's pull requests, with `gh pr merge <its url> --{how}`. Merge only a pull request "
+                 "whose base is the repo's default branch, and only once its review has passed and its checks, if the repo has any, pass. "
+                 "Do not delete branches. In a stack, merge the bottom one; then have the author point the next pull request at the "
+                 "default branch, rebase it so it no longer carries the merged commits, resolve any conflicts and push. It is then "
+                 "reviewed and merged in turn.",
+    }
+
 
 # ---------- small helpers ----------
 
@@ -158,7 +182,7 @@ def guidance(task, everything=True):
     text = (mine if mine.exists() else PROMPTS / "guidance.md").read_text().strip()
     if not everything:
         text = re.split(r"(?m)^## How to do the work", text)[0].strip()
-    only = [ALLOW[k] for k in ALLOW if k in (task.get("allow") or [])] + [task.get("guidance", "").strip()]
+    only = [text for k, text in allowed().items() if k in (task.get("allow") or [])] + [task.get("guidance", "").strip()]
     if any(only):
         text += "\n\nFor this task only (wins over the above):\n" + "\n".join(filter(None, only))
     return text
@@ -284,7 +308,7 @@ def cmd_new(a):
     wt.parent.mkdir(parents=True, exist_ok=True)
     sh("git", "worktree", "add", "-q", "-b", a.branch or task_id, str(wt), cwd=top)
     task = {"id": task_id, "name": a.name, "repo": top, "worktree": str(wt), "created": now(),
-            "guidance": a.guidance or "", "allow": sorted(set(a.allow or [])), "agents": [], "prs": [], "status": None}
+            "guidance": a.guidance or "", "allow": sorted(set(a.allow or []) | {k for k in ("review", "merge") if settings()[k]}), "agents": [], "prs": [], "status": None}
     save(task)
     start_agent(task, "author", a.prompt, a.model)
     print(task_id)
@@ -510,7 +534,9 @@ def refresh(task_id, settle, tries=2, force=False):
             status.update(next="you", ask=prev["ask"], flagged=True)
         # Steps taken since the person was last involved; an agent working in between does not reset it.
         unseen = 0 if status["next"] == "you" else (0 if heard else t.get("unseen", 0)) + (status["next"] == "orchestrator")
-        if unseen > MAX_UNSEEN:
+        # Counted here, not left to a model, so a review loop cannot run on unnoticed. A round is two steps:
+        # work to the reviewer, findings back to the author.
+        if unseen > int(os.environ.get("DROVR_MAX_UNSEEN") or 2 * settings()["cycles"]):
             status.update(next="you", flagged=True, ask=f"Check in: {unseen - 1} steps without you")
             unseen = 0
         t["unseen"], t["status"] = unseen, status
@@ -560,6 +586,21 @@ def cmd_allow(a):
         update(a.task, lambda t: t["status"].update(flagged=False))
         with contextlib.suppress(Exception):
             refresh(a.task, False, force=True)
+
+
+def cmd_set(a):
+    if a.key:
+        if a.key not in DEFAULTS or a.value is None:
+            sys.exit(f"drovr: set one of {', '.join(DEFAULTS)} to a value")
+        value = ({"on": True, "off": False}.get(a.value) if type(DEFAULTS[a.key]) is bool
+                 else int(a.value) if a.value.isascii() and a.value.isdigit() else a.value)
+        if not valid(a.key, value):
+            sys.exit(f"drovr: '{a.value}' is not a value for {a.key}")
+        with locked():
+            mine = read_json(CONFIG / "settings.json")
+            write_json(CONFIG / "settings.json", {**(mine if isinstance(mine, dict) else {}), a.key: value})
+    mine = settings()
+    print(json.dumps(mine) if a.json else "\n".join(f"{k}: {'on' if v is True else 'off' if v is False else v}" for k, v in mine.items()))
 
 
 def cmd_guide(a):
@@ -1053,7 +1094,7 @@ def main():
     s.add_argument("name"); s.add_argument("prompt", nargs="?")
     s.add_argument("--repo", default="."); s.add_argument("--branch"); s.add_argument("--model")
     s.add_argument("--guidance", "-g", help="anything special about this task, in plain words")
-    s.add_argument("--allow", action="append", choices=list(ALLOW), help="what may happen on this task without you (repeatable)")
+    s.add_argument("--allow", action="append", choices=["review", "merge"], help="what may happen on this task without you (repeatable)")
     s.set_defaults(fn=cmd_new)
 
     s = sub.add_parser("add", help="add an agent (for example a reviewer) to a task")
@@ -1061,7 +1102,9 @@ def main():
     s.set_defaults(fn=cmd_add)
 
     s = sub.add_parser("allow", help="switch on what may happen on a task without you: review (the review loop), merge")
-    s.add_argument("task"); s.add_argument("what", nargs="+", choices=list(ALLOW)); s.add_argument("--off", action="store_true"); s.set_defaults(fn=cmd_allow)
+    s.add_argument("task"); s.add_argument("what", nargs="+", choices=["review", "merge"]); s.add_argument("--off", action="store_true"); s.set_defaults(fn=cmd_allow)
+    s = sub.add_parser("set", help="your settings: review and merge (on/off, for new tasks), method (squash/merge/rebase), cycles (review rounds without you)")
+    s.add_argument("key", nargs="?"); s.add_argument("value", nargs="?"); s.add_argument("--json", action="store_true"); s.set_defaults(fn=cmd_set)
     s = sub.add_parser("guide", help="show the guidance in force for a task, or replace its task-only part")
     s.add_argument("task"); s.add_argument("text", nargs="?"); s.set_defaults(fn=cmd_guide)
 

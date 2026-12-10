@@ -19,6 +19,7 @@ export default class Tasks extends View {
     this.problem = null;
     this.open = null; // the task whose summary is shown
     this.parked = false; // whether the parked tasks are unfolded
+    this.settings = null; // machine -> its drovr settings, read while the settings are unfolded
     this.said = null; // what the last park or resume answered, if it failed
     if (checking()) return;
     this.ticks = 0;
@@ -47,6 +48,11 @@ export default class Tasks extends View {
           if (this.byMachine[key]) heard[key] = this.byMachine[key];
           if (on === null) problem = String(e?.message ?? e);
         }
+        if (!this.settings) return;
+        try { // only while the settings are unfolded
+          const r = await exec("drovr", ["set", "--json"], { on, timeout: 10000 });
+          if (r.code === 0 && this.settings) this.settings[key] = JSON.parse(r.stdout);
+        } catch {}
       }));
       this.byMachine = heard;
       this.tasks = Object.values(heard).flat();
@@ -97,6 +103,21 @@ export default class Tasks extends View {
       }
       this.acting = false;
       this.refresh(cx);
+      cx.notify();
+    });
+  }
+
+  // Change one setting on one machine.
+  set(on, key, value, cx) {
+    this.said = null;
+    cx.spawn(async (cx) => {
+      try {
+        const r = await exec("drovr", ["set", key, String(value), "--json"], { on: on || null, timeout: 10000 });
+        if (r.code !== 0) this.said = r.stderr.trim() || `drovr set ${key} failed`;
+        else if (this.settings) this.settings[on] = JSON.parse(r.stdout);
+      } catch (e) {
+        this.said = String(e?.message ?? e);
+      }
       cx.notify();
     });
   }
@@ -193,6 +214,24 @@ export default class Tasks extends View {
           .hover((x) => x.text_color(c.muted))
           .on_click((_e, cx) => { this.parked = !this.parked; cx.notify(); })
           .child(`${this.parked ? "▾" : "▸"} Parked`).child(div().child(`${parked.length}`)))
-        .when(this.parked, (x) => x.children(parked.sort((a, b) => a.name.localeCompare(b.name)).map(row))));
+        .when(this.parked, (x) => x.children(parked.sort((a, b) => a.name.localeCompare(b.name)).map(row))))
+      .child(h_flex().id("drovr-settings").px(10).pt(12).pb(2).cursor_pointer().text_size(11).text_color(c.dim)
+        .hover((x) => x.text_color(c.muted))
+        .on_click((_e, cx) => { this.settings = this.settings ? null : {}; this.refresh(cx); cx.notify(); })
+        .child(`${this.settings ? "▾" : "▸"} Settings`))
+      .children(Object.entries(this.settings ?? {}).map(([on, v]) => {
+        const methods = ["squash", "merge", "rebase"];
+        const line = (label, ...controls) => h_flex().pl(11).gap(4).items_center().text_size(11).text_color(c.muted)
+          .child(div().pl(5).child(label)).children(controls);
+        const tick = (k, label) => word(`set-${k}-${on}`, `${v[k] ? "☑" : "☐"} ${label}`, (cx) => this.set(on, k, v[k] ? "off" : "on", cx));
+        return v_flex().pb(8).gap(1)
+          .when(Object.keys(this.settings).length > 1, (el) => el.child(div().pl(16).pt(4).text_size(11).text_color(c.dim).child(on || "this computer")))
+          .child(line("new tasks:", tick("review", "auto review"), tick("merge", "may merge")))
+          .child(line("merge by", word(`set-method-${on}`, v.method, (cx) => this.set(on, "method", methods[(methods.indexOf(v.method) + 1) % 3], cx))))
+          .child(line("review rounds without me:",
+            word(`set-less-${on}`, "−", (cx) => v.cycles > 1 && this.set(on, "cycles", v.cycles - 1, cx)),
+            div().child(`${v.cycles}`),
+            word(`set-more-${on}`, "+", (cx) => v.cycles < 20 && this.set(on, "cycles", v.cycles + 1, cx))));
+      }));
   }
 }
