@@ -213,7 +213,8 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return True
 
-    PAGE_CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'"
+    # blob: for the previews of images picked or pasted before they are sent.
+    PAGE_CSP = "default-src 'self'; img-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'"
     # A file from a worktree, opened on its own (tap an image): an SVG is a document that can carry script, and on
     # this origin it could do anything the page can. Sandboxed, it is only a picture.
     RAW_CSP = "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'"
