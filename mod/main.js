@@ -157,6 +157,9 @@ const modelOf = (screen) => screen.split("\n").filter((l) => l.trim()).slice(-4)
 // terminals does.
 const HEARD = { at: 0, byMachine: {} };
 
+// Whether this app has drovr's Up and Down bindings for the chat box yet: the keymap is the app's, so once is enough.
+let edgeKeysBound = false;
+
 export default class Tasks extends View {
   init(_props, cx) {
     this.view = props()?.view ?? null; // a chat pane in a task's (or the orchestrator's) tab
@@ -630,6 +633,13 @@ export default class Tasks extends View {
     this.input.on("focus", () => { this.typing = true; });
     this.input.on("blur", () => { this.typing = false; });
     if (checking()) return;
+    // Up and Down in the box go first to drovr's own actions (see edgeKey). A key that matches the box's own
+    // binding never reaches a key listener around it, but a binding made later at the same depth comes first.
+    if (!edgeKeysBound) {
+      edgeKeysBound = true;
+      cx.bind_keys([{ keystroke: "up", action: "drovr-chat-up", context: "DrovrChat > Input" },
+        { keystroke: "down", action: "drovr-chat-down", context: "DrovrChat > Input" }]);
+    }
     this.ticks = 0;
     // Opened from the task list: take the keyboard and show the newest messages. Checked often, and cheaply: it
     // reads one shared value. The scroll is asked again on the next two checks, since long messages finish their
@@ -868,6 +878,24 @@ export default class Tasks extends View {
     return true;
   }
 
+  // Up on the top row goes to the start of the text, Down on the bottom row to its end, as in a shell. The box
+  // tells nobody which row its cursor is on: so the key goes on to the box's own move, and if the cursor didn't
+  // move, it was already on that edge.
+  edgeKey(dir, cx) {
+    cx.propagate(); // on to the box's own binding, which moves to the row above or below
+    const before = this.input.selected_range();
+    if (before.start !== before.end) return; // a selection: leave the box's own handling alone
+    cx.timer.after(1, () => {
+      const now = this.input.selected_range();
+      if (now.start !== before.start || now.end !== before.end) return;
+      const text = this.input.value();
+      // Never past a line break: if the box's own move didn't run, Up on a lower line must not jump to the start.
+      if (dir === "up" ? text.slice(0, now.start).includes("\n") : text.slice(now.start).includes("\n")) return;
+      const at = dir === "up" ? 0 : text.length; // UTF-16 offsets, as JS strings count
+      this.input.set_selected_range({ start: at, end: at });
+    });
+  }
+
   // A held message back into the box (after anything already there), to be changed and sent again.
   unhold(h, cx) {
     if (!this.takeHeld(h)) return;
@@ -1057,7 +1085,10 @@ export default class Tasks extends View {
               .on_click((_e, cx) => { this.images.splice(n, 1); cx.notify(); }).child("×"))))))
         .child(h_flex().w_full().px(sz(8)).py(sz(6)).items_start().rounded(4).bg(c.hover)
           .child(div().flex_none().pr(sz(8)).pt(sz(2)).text_color(c.dim).child("›"))
-          .child(div().flex_1().min_w(0).child(Textarea.new(this.input).w_full().bg(c.hover).text_size(sz(13)).text_color(c.foreground))))
+          .child(div().flex_1().min_w(0).key_context("DrovrChat")
+            .on_action("drovr-chat-up", (_e, cx) => this.edgeKey("up", cx))
+            .on_action("drovr-chat-down", (_e, cx) => this.edgeKey("down", cx))
+            .child(Textarea.new(this.input).w_full().bg(c.hover).text_size(sz(13)).text_color(c.foreground))))
         .child(h_flex().px(sz(2)).gap(sz(8)).items_center().text_size(sz(11.5)).text_color(c.dim)
           .children(this.agents.map((a) => div().id(`to-${a.terminal}`).cursor_pointer()
             .text_color(a.terminal === this.to ? c.accent : c.dim).hover((x) => x.text_color(c.foreground))
