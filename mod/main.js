@@ -17,9 +17,24 @@ const ORDER = { error: 0, you: 1, waiting: 2, "": 3 };
 const MARK = { error: "!", you: "●", waiting: "○", parked: "z", "": "·" };
 const SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
 const working = (t) => /( working| finished)$/.test(t.doing ?? ""); // finished: a turn ended and the status is being read
+// Only a working agent spins; one that has just finished waits a few seconds for its summary, and spinning on through
+// that looked as if it was still at work.
+const spinning = (t) => (t.doing ?? "").endsWith(" working");
 const blocked = (t) => (t.doing ?? "").endsWith(" blocked");
 // Where a task stands, for sorting by status: it needs you, it is under way, or nothing is left but closing it.
-const stage = (t) => (t.mark === "you" || t.mark === "error" || blocked(t) ? "you" : t.status?.next === "nobody" && !working(t) ? "done" : "busy");
+// A working agent's task is under way even if its last summary asked you something: that summary is a turn behind.
+// "merge": all that's left is your merge, which is quicker than the questions and tests that need you.
+const stage = (t) => (t.mark === "error" || blocked(t) ? "you" : working(t) ? "busy"
+  : t.mark === "you" ? (t.status?.ready ? "merge" : "you") : t.status?.next === "nobody" ? "done" : "busy");
+
+// Seen: when you last looked at a task's chat, kept across reloads. A task with news since is drawn bold.
+const latest = (t) => Math.max(0, ...Object.values(t.status?.upto ?? {}).map((x) => Date.parse(x) || 0));
+const seenKey = (on, id) => `${on ?? ""}:${id}`;
+function markSeen(on, id) {
+  const all = shared("drovr-seen") ?? {};
+  all[seenKey(on, id)] = Date.now();
+  setShared("drovr-seen", all);
+}
 const OPEN = (p) => p.state === "open" || p.state === "draft";
 const opener = () => (window()?.platform === "macos" ? "open" : "xdg-open");
 // A tab's chat pane, made the first time it is wanted: beside its first terminal, named so it can be told
@@ -151,7 +166,7 @@ export default class Tasks extends View {
     this.frame = 0;
     // Only redraws while something works, and slowly: mods draw on the window's own thread, so every redraw of
     // the list delays typing in every terminal.
-    cx.timer.every(500, (cx) => { if (this.tasks.some(working)) { this.frame++; cx.notify(); } });
+    cx.timer.every(500, (cx) => { if (this.tasks.some(spinning)) { this.frame++; cx.notify(); } });
     this.ticks = 0;
     cx.timer.every(EVERY, (cx) => {
       // Less often while the window is in the background, but still fresh when you come back.
@@ -196,7 +211,11 @@ export default class Tasks extends View {
       this.problem = answered === 0 && failed.length ? failed[0] : null;
       this.busy = false;
       // Redraw only when something changed (see the spinner above for why that matters).
-      const seen = JSON.stringify([this.tasks, this.problem, this.settings, this.web]);
+      // A task first heard of now starts as seen: only what comes in after this makes it bold.
+      const looked = shared("drovr-seen") ?? {};
+      const fresh = this.tasks.filter((t) => !(seenKey(t.on, t.id) in looked));
+      if (fresh.length) { for (const t of fresh) looked[seenKey(t.on, t.id)] = Date.now(); setShared("drovr-seen", looked); }
+      const seen = JSON.stringify([this.tasks, this.problem, this.settings, this.web, looked]);
       if (seen !== this.seen) { this.seen = seen; cx.notify(); }
       this.name(this.tasks);
     });
@@ -236,6 +255,7 @@ export default class Tasks extends View {
   }
 
   openTask(t) {
+    markSeen(t.on, t.id);
     const at = place(t);
     const ok = at ? openChat(at.space, at.tab, { kind: "task", id: t.id, on: t.on ?? null, name: t.name }) : null;
     this.said = ok === true ? null : `${t.name}: ${ok ?? `its terminal (${t.on ? `${t.on}/` : ""}${(t.agents ?? []).map((a) => a.terminal).join(", ")}) isn't open in this window`}`;
@@ -353,7 +373,10 @@ export default class Tasks extends View {
     const word = (id, text, fn) => div().id(id).flex_none().px(6).py(2).rounded(4).cursor_pointer().text_size(11).text_color(c.accent)
       .hover((el) => el.bg(c.hover)).on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => { this.linked = Date.now(); cx.stop_propagation(); fn(cx); }).child(text);
-    const need = tasks.filter((t) => t.mark === "you" || t.mark === "error");
+    const need = tasks.filter((t) => stage(t) === "you");
+    const seen = shared("drovr-seen") ?? {};
+    // News since you last looked (tasks start as seen when drovr first hears of them, so nothing starts bold).
+    const unseen = (t) => latest(t) > (seen[t.key] ?? Infinity);
     // Repos with something that needs you come first.
     // A repo on two machines is two groups, each named with its machine once more than one machine has tasks.
     const where = (t) => `${t.repo_name}\n${t.on ?? ""}`;
@@ -364,7 +387,9 @@ export default class Tasks extends View {
     // Tasks on another machine carry its name in a small tag; this computer's go untagged.
     const onMachine = (on) => div().flex_none().px(5).rounded(4).bg(c.hover).text_size(10).text_color(c.muted).child(on);
     const row = (t) => {
-      const mine = t.mark === "you" || t.mark === "error";
+      const st = stage(t);
+      const mine = st === "you" || st === "merge";
+      const fresh = unseen(t);
       const shown = here === place(t)?.tab;
       const open = this.open === t.key;
       const s = t.status ?? {};
@@ -384,12 +409,12 @@ export default class Tasks extends View {
         }))
         .child(
           h_flex().gap(6).items_center()
-            .child(div().flex_none().w(10).text_color(t.mark === "error" ? c.blocked : mine || blocked(t) ? c.accent : stage(t) === "done" ? c.done : c.dim)
-              // A working agent spins even when its last summary asked you something: the summary is a turn behind.
+            // Filled while it has news you haven't opened, hollow once you have; green when only a merge is left.
+            .child(div().flex_none().w(10).text_color(t.mark === "error" ? c.blocked : st === "merge" || st === "done" ? c.done : mine || blocked(t) ? c.accent : c.dim)
               .child(t.mark === "error" || t.mark === "parked" ? MARK[t.mark]
-                : blocked(t) ? "?" : working(t) ? SPIN[this.frame % SPIN.length]
-                : t.status?.next === "nobody" ? "✓" : MARK[t.mark] ?? "·"))
-            .child(div().flex_1().min_w(0).truncate().text_color(mine ? c.foreground : c.muted).when(mine, (el) => el.font_semibold()).child(t.name))
+                : blocked(t) ? "?" : spinning(t) ? SPIN[this.frame % SPIN.length] : working(t) ? "…"
+                : st === "done" ? "✓" : mine ? (fresh ? "●" : "○") : MARK[t.mark] ?? "·"))
+            .child(div().flex_1().min_w(0).truncate().text_color(fresh ? c.foreground : c.muted).when(fresh, (el) => el.font_semibold()).child(t.name))
             // In the status view the repo (and machine, when there are several) is on the row, since groups no longer say it.
             .when(this.sort !== "repo", (el) => el.child(div().flex_none().max_w("35%").truncate().text_size(11).text_color(c.dim).child(t.repo_name)))
             .when(!!t.on && machinesShown, (el) => el.child(onMachine(t.on))))
@@ -483,7 +508,7 @@ export default class Tasks extends View {
     };
 
     // By status: one group per stage, each with its colour; the repo is on each row instead.
-    const STAGES = [["you", "Needs you", c.accent], ["busy", "In progress", c.muted], ["done", "Done", c.done]];
+    const STAGES = [["you", "Needs you", c.accent], ["merge", "Ready to merge", c.done], ["busy", "In progress", c.muted], ["done", "Done", c.done]];
     const stageGroup = ([key, label, color]) => {
       const ts = tasks.filter((t) => stage(t) === key).sort((a, b) => (ORDER[a.mark] ?? 3) - (ORDER[b.mark] ?? 3) || a.name.localeCompare(b.name));
       return !ts.length ? null : v_flex().gap(1)
@@ -729,6 +754,8 @@ export default class Tasks extends View {
         const t = (fresh ?? (ls?.code === 0 ? JSON.parse(ls.stdout) : [])).find((x) => x.id === id) ?? null;
         if (t) {
           this.task = t;
+          // News that arrives while you're looking at the chat is seen.
+          if (this.inSight() && latest(t) > ((shared("drovr-seen") ?? {})[seenKey(on, id)] ?? 0)) markSeen(on, id);
           // The orchestrator too, so you can tell it about this task (for example "carry on").
           this.agents = [...(t.agents ?? []).filter((a) => !a.ended), { role: "orchestrator", terminal: "drovr-orchestrator" }];
           if (!this.agents.some((a) => a.terminal === this.to)) this.to = (this.agents.find((a) => a.role === "author") ?? this.agents[0])?.terminal ?? null;
