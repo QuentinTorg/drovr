@@ -6,7 +6,7 @@
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, ScrollHandle } from "gpui-base";
-import { exec, spaces, machines, focused, run, theme, window, checking, props, panes, terminals, shared, setShared, settings } from "herdr";
+import { exec, spaces, machines, focused, run, theme, window, checking, props, panes, terminals, shared, setShared, settings, layout } from "herdr";
 
 const EVERY = 4000; // ms between looks; reading the records costs no model call
 // The first sentence: what a glance shows. The whole ask is on hover and in `drovr show`.
@@ -62,6 +62,7 @@ function chatPane(tab, view) {
 // show only this pane of its tab, un-zooming whichever other pane filled it.
 // Null, or which step went wrong and why.
 function fill(tab, pane) {
+  setShared(`drovr-toggled:${tab}`, Date.now());
   const step = (what, name, args) => { try { run(name, args); return null; } catch (e) { return `${what}: ${e?.message ?? e}`; } };
   for (const p of panes()) if (p.tab === tab && p.zoomed && p.pane !== pane) {
     const bad = step("un-zoom the other pane", "pane.zoom", { pane: p.pane });
@@ -72,6 +73,12 @@ function fill(tab, pane) {
     if (bad) return bad;
   }
   return step("focus", "pane.focus", { pane });
+}
+
+// Whether the shown layout draws drovr's pane header (./header), which carries the Chat | Terminal switch.
+function headerSwitch() {
+  const walk = (n) => !n || n.hidden ? false : n.content?.pane?.header?.content?.mod === "drovr-pane" || (n.children ?? []).some(walk);
+  try { return walk(layout()); } catch { return false; }
 }
 
 // Show a tab and its chat filling it. True, or what went wrong.
@@ -655,6 +662,17 @@ export default class Tasks extends View {
     // Often while it is in sight; now and then otherwise, so held messages still go out.
     // While its terminal fills the tab instead, the chat is out of sight: only the slow look, for held messages.
     cx.timer.every(EVERY, (cx) => { if (this.inSight() || ++this.ticks % 5 === 0) this.loadView(cx); });
+    // Chat and terminal are one view switched between, but Herdr's zoom can come undone (a reconnect to the agent's
+    // machine, a restart), leaving them side by side. Put the chat back over the tab then, unless someone just switched.
+    // Only in the tab you're looking at, and only zoom: focusing a pane switches the window to its tab, and a chat in
+    // another tab doing that pulled you away from where you clicked.
+    cx.timer.every(1000, () => {
+      const me = this.mine();
+      if (!me || focused()?.tab !== me.tab) return;
+      if (panes().some((p) => p.tab === me.tab && p.zoomed) || !panes().some((p) => p.tab === me.tab && p.terminal)) return;
+      if (Date.now() - (shared(`drovr-toggled:${me.tab}`) ?? 0) < 3000) return;
+      try { run("pane.zoom", { pane: me.pane }); } catch {}
+    });
     this.loadView(cx);
   }
 
@@ -987,12 +1005,13 @@ export default class Tasks extends View {
         this.input.set_selected_range({ start: text.length, end: text.length });
         cx.stop_propagation();
       })
-            .font_family(String(settings()?.font_family || "JetBrains Mono")) // Herdr's terminal font, so the chat matches it
-      // The name, and the one switch: the chat, or the agent's terminal.
-      .child(h_flex().px(12).pt(8).pb(6).gap(6).items_center().border_b_1().border_color(c.input).bg(c.chrome)
+      .font_family(String(settings()?.font_family || "JetBrains Mono")) // Herdr's terminal font, so the chat matches it
+      // The name, and the one switch: the chat, or the agent's terminal. Drawn by the pane header instead in the
+      // drovr layout, where it sits on the terminal too.
+      .when(!headerSwitch(), (el) => el.child(h_flex().px(12).pt(8).pb(6).gap(6).items_center().border_b_1().border_color(c.input).bg(c.chrome)
         .child(div().flex_1().min_w(0).truncate().font_semibold().child(this.view.kind === "orchestrator" ? "Orchestrator" : this.view.name))
         .child(small("mode-chat", "Chat", () => this.showChat(), chatting))
-        .child(small("mode-terminal", "Terminal", () => this.showTerminal(), !chatting)))
+        .child(small("mode-terminal", "Terminal", () => this.showTerminal(), !chatting))))
       .child(div().id("view-body").flex_1().min_h(0).px(sz(12)).pb(sz(10)).overflow_y_scrollbar().text_size(sz(13))
         .track_scroll(this.scroll)
         // Each message keyed by what it is, not where it sits: the chat is the last 30 turns, so a new turn shifts
