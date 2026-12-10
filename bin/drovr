@@ -337,6 +337,12 @@ def cmd_new(a):
     task_id = slug(a.name)
     if (TASKS / f"{task_id}.json").exists():
         sys.exit(f"drovr: task '{task_id}' already exists")
+    # The task's tab and its terminal names keep only the start of its id (Herdr and hc limits): one that starts like
+    # another task's gets a number there, so the two never share a tab or a terminal name.
+    others = {t["id"][:20] for t in all_tasks()}
+    base, n = task_id, 2
+    while task_id[:20] in others:
+        task_id, n = f"{cut(base, 16)}-{n}", n + 1
     wt = WORKTREES / Path(top).name / task_id
     wt.parent.mkdir(parents=True, exist_ok=True)
     sh("git", "worktree", "add", "-q", "-b", a.branch or task_id, str(wt), cwd=top)
