@@ -935,7 +935,9 @@ export default class Tasks extends View {
     const workers = this.agents.filter((a) => a.terminal !== "drovr-orchestrator");
     const picked = workers.find((a) => a.terminal === this.to);
     if (picked) this.shownRole = picked.role;
-    const shown = workers.length > 1 ? (workers.find((a) => a.role === this.shownRole) ?? workers.find((a) => a.role === "author") ?? workers[0]).role : null;
+    // Counted from the turns too, not only the live agents: an ended reviewer's turns would otherwise mix in unnamed.
+    const roles = [...new Set([...workers.map((a) => a.role), ...this.turns.map((t) => t.role)])].filter((r) => r !== "orchestrator");
+    const shown = roles.length > 1 ? [this.shownRole, "author", workers[0]?.role, roles[0]].find((r) => r && roles.includes(r)) : null;
     if (shown !== this.lastShown) { if (this.lastShown !== undefined) this.toEnd(3); this.lastShown = shown; }
     const items = [];
     for (const t of this.turns) {
