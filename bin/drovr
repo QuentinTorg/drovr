@@ -1275,7 +1275,10 @@ def cmd_merge(a):
         sys.exit(f"drovr: merging is not allowed on '{task['id']}'; the person decides")
     if a.pr not in {p["url"] for p in task.get("prs") or []} | {str(p["number"]) for p in task.get("prs") or []}:
         sys.exit(f"drovr: {a.pr} is not one of '{task['id']}''s pull requests")
-    url = next((p["url"] for p in task["prs"] if a.pr in (p["url"], str(p["number"]))), a.pr)
+    urls = [p["url"] for p in task["prs"] if a.pr in (p["url"], str(p["number"]))]
+    if len(urls) > 1:  # the same number in the repo and a submodule: a merge can't be undone, so never guess
+        sys.exit(f"drovr: '{task['id']}' has more than one #{a.pr}; give its URL: {', '.join(urls)}")
+    url = urls[0]
     how = settings()["method"]
     cmd = ["gh", "pr", "merge", url, f"--{how}"]
     if how != "rebase":  # a rebase keeps each commit's own message
