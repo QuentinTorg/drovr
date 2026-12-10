@@ -850,13 +850,13 @@ def refresh(task_id, settle, tries=2, force=False):
         if prev.get("flagged") and not heard:  # a flag holds until the person has said something
             if ENDED in prev["ask"]:
                 status["before"] = dict(status)  # the newest reading, put back when the agents are resumed
-            status.update(next="you", ask=prev["ask"], flagged=True)
+            status.update(next="you", ask=prev["ask"], flagged=True, ready=False)  # the flag is the ask, not a merge
         # Steps taken since the person was last involved; an agent working in between does not reset it.
         unseen = 0 if status["next"] == "you" else (0 if heard else t.get("unseen", 0)) + (status["next"] == "orchestrator")
         # Counted here, not left to a model, so a review loop cannot run on unnoticed. A round is two steps:
         # work to the reviewer, findings back to the author.
         if unseen > int(os.environ.get("DROVR_MAX_UNSEEN") or 2 * settings()["cycles"]):
-            status.update(next="you", flagged=True, ask=f"{unseen - 1}{CHECKIN}")
+            status.update(next="you", flagged=True, ready=False, ask=f"{unseen - 1}{CHECKIN}")
             unseen = 0
         t["unseen"], t["status"] = unseen, status
         t["prs"] = judge(t.get("prs") or [], {r["pr"]: r["verdict"] for r in status.get("reviews") or []})
@@ -897,7 +897,7 @@ def cmd_flag(a):
     """Put a task in front of the person, with what is needed from them."""
     def change(t):
         prev = t.get("status") or {}
-        t["status"] = {"summary": "", "upto": {}, **prev, "ask": a.ask, "next": "you", "updated": now(), "handed": False, "flagged": True}
+        t["status"] = {"summary": "", "upto": {}, **prev, "ask": a.ask, "next": "you", "updated": now(), "handed": False, "flagged": True, "ready": False}
         t["unseen"] = 0
     if not update(a.task, change):
         sys.exit(f"drovr: no task '{a.task}'")
@@ -1438,7 +1438,7 @@ def refresh_prs(task):
         t["prs"], t["branches"] = judge(new, {r["pr"]: r["verdict"] for r in prev.get("reviews") or []}), names
         if landed:  # looks finished: say so once; a question held for the person (often "merge it?") is out of date now
             t["status"] = {"summary": "", "upto": {}, **prev, "next": "you", "updated": now(), "handed": False,
-                           "flagged": True, "ask": "Its pull requests are all merged or closed; close it?"}
+                           "flagged": True, "ready": False, "ask": "Its pull requests are all merged or closed; close it?"}
         elif busy and new and not live and prev.get("flagged") and not guards(prev.get("ask") or ""):
             # The held question is out of date all the same; the next status reading says what's next.
             t["status"] = {**prev, "flagged": False, "updated": now()}
@@ -1491,7 +1491,7 @@ def sweep(quiet=False):
                 # put back if the agents are resumed.
                 before = prev.get("before") if ENDED in prev.get("ask", "") else {k: v for k, v in prev.items() if k != "before"}
                 t["status"] = {"summary": "", "upto": {}, **prev, "next": "you", "updated": now(), "handed": False,
-                               "flagged": True, "before": before, "ask": f"The {' and '.join(lost)}{ENDED}"}
+                               "flagged": True, "ready": False, "before": before, "ask": f"The {' and '.join(lost)}{ENDED}"}
         update(task["id"], change)
         if not quiet:
             print(f"{task['id']}: " + ", ".join(filter(None, [f"{' and '.join(lost)} ended" if lost else "", "worktree gone" if gone else ""])))
