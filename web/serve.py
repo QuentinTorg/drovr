@@ -84,6 +84,28 @@ def send(to, text):
     return None if code == 0 else (err or "hc send failed")
 
 
+# A pull request as the page draws it, fetched by this computer (which can reach GitHub) and kept a minute.
+pr_cache, pr_lock = {}, threading.Lock()
+PR_FIELDS = "title,body,state,isDraft,author,baseRefName,headRefName,reviewDecision,latestReviews,statusCheckRollup,mergeable,additions,deletions,files,url,number"
+
+
+def pull_request(url):
+    with pr_lock:
+        hit = pr_cache.get(url)
+    if hit and time.time() - hit[0] < 60:
+        return hit[1]
+    code, out, err = run("gh", "pr", "view", url, "--json", PR_FIELDS, timeout=60)
+    if code:
+        raise RuntimeError(err.splitlines()[0] if err else "gh pr view failed")
+    pr = json.loads(out)
+    code, diff, err = run("gh", "pr", "diff", url, "--color", "never", timeout=90)
+    limit = 600_000  # enough for a reviewable change; the rest is cut, and said so
+    pr["diff"], pr["diff_cut"] = (diff[:limit], len(diff) > limit) if code == 0 else ("", False)
+    with pr_lock:
+        pr_cache[url] = (time.time(), pr)
+    return pr
+
+
 def release_held():
     while True:
         time.sleep(3)
@@ -149,6 +171,17 @@ class Handler(BaseHTTPRequestHandler):
                 to = self.target(q.get("task"), q.get("to"))
                 code, out, err = run("hc", "read", to, "--lines", "40", timeout=15)
                 return self.reply(200, {"screen": out if code == 0 else ""})
+            if url.path == "/api/pr":
+                # Only the named task's own pull requests: this page is not a way to read any URL.
+                t = task(q.get("task", ""))
+                # Named by repo and number (repo:N), as a task can have the same number in two repos.
+                known = next((p for p in (t or {}).get("prs") or [] if f"{p['url'].split('/')[4]}:{p['number']}" == q.get("n")), None)
+                if not known:
+                    return self.reply(404, {"error": "not one of this task's pull requests"})
+                try:
+                    return self.reply(200, {"pr": pull_request(known["url"]), "known": known})
+                except (RuntimeError, ValueError) as e:  # GitHub out of reach: what drovr last saw still helps
+                    return self.reply(200, {"pr": None, "known": known, "error": str(e)})
             if url.path == "/api/settings":
                 code, out, err = run(DROVR, "set", "--json", timeout=15)
                 return self.reply(200, json.loads(out)) if code == 0 else self.reply(400, {"error": err})
