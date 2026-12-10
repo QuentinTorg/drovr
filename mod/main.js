@@ -354,17 +354,25 @@ export default class Tasks extends View {
     const tasks = all.filter((t) => t.mark !== "parked");
     const parked = all.filter((t) => t.mark === "parked");
 
-    // A pull request is its number and a link, with ✓ once the task's reviewer has passed it.
-    // Highlighted: nothing but you stands before a merge. Red: conflicts, failing checks or changes requested.
-    // Plain: open but waiting (hover says for what). Struck through: merged or closed.
+    // A pull request in one of three colours. Green: nothing but your merge stands before it. Red: something to fix
+    // (conflicts, failing checks, changes asked for), approved or not. Dim: waiting on something else (checks
+    // running, a review, the one below it). ✓: the task's reviewer passed it. Struck through: merged or closed.
+    // Folded, a task shows just a dot per open one; open, their numbers (and repos, when in several).
+    const prColor = (p) => (!OPEN(p) ? c.dim : p.conflicts || p.checks === "fail" || p.review === "changes" ? c.blocked
+      : !p.wait || p.wait === "draft" ? c.done : c.dim);
+    const repoOf = (p) => p.url.split("/pull/")[0].split("/").pop();
+    const dots = (ps) => h_flex().gap(3).items_center().children(ps.slice(0, 12).map((p) => div().w(6).h(6).rounded(3).bg(prColor(p))))
+      .when(ps.length > 12, (x) => x.child(div().text_size(10).text_color(c.dim).child(`+${ps.length - 12}`)));
+    // Whether the numbers fit on one line of the row: about 7 px a character at this size, 10 between, 16 indent.
+    const label = (t, p) => `${new Set((t.prs ?? []).map(repoOf)).size > 1 ? repoOf(p) : ""}#${p.number}${OPEN(p) && p.review === "passed" ? "✓" : ""}`;
+    const oneLine = (t, ps) => ps.reduce((w, p) => w + label(t, p).length * 7 + 10, 0) <= (this.width ?? 280) - 16 - 20;
     const pr = (t, p) => div().id(`pr-${t.key}-${p.url}`).flex_none().cursor_pointer().text_size(12)
-      .text_color(!OPEN(p) ? c.dim : !p.wait || p.wait === "draft" ? c.done
-        : p.conflicts || p.checks === "fail" || p.review === "changes" ? c.blocked : c.muted)
+      .text_color(prColor(p))
       .when(!OPEN(p), (el) => el.line_through())
       .hover((el) => el.underline())
       .tooltip([p.state, OPEN(p) && p.review === "passed" && "review passed", p.wait !== p.state && p.wait].filter(Boolean).join(", "))
       .on_click((_e, cx) => { this.linked = Date.now(); cx.stop_propagation(); openUrl(p.url, cx); })
-      .child(`#${p.number}${OPEN(p) && p.review === "passed" ? "✓" : ""}`);
+      .child(label(t, p));
     // The whole word is the target, not just its text: padding all round, and the press is kept from the row.
     // A small, plain button for what is rarely done.
     const quiet = (id, text, color, fn) => div().id(id).flex_none().px(7).py(1).rounded(4).bg(c.hover).cursor_pointer().text_size(11).text_color(color)
@@ -394,7 +402,6 @@ export default class Tasks extends View {
       const open = this.open === t.key;
       const s = t.status ?? {};
       const prs = (t.prs ?? []).filter((p) => open || OPEN(p)); // merged and closed ones only when the task is open
-      const folded = (t.prs ?? []).length - prs.length;
       return v_flex()
         .id(`task-${t.key}`)
         .px(10).py(5).gap(1).rounded(6).cursor_pointer()
@@ -425,9 +432,9 @@ export default class Tasks extends View {
             : blocked(t) ? `${t.doing.split(" ")[0]} is asking something — open it to answer`
             : working(t) && (t.mark === "" || t.mark === "waiting") ? `${t.doing}${t.doing.endsWith(" finished") ? " — reading…" : "…"}`
             : brief(s.ask) || "no status yet"))
-        .when(prs.length + folded > 0, (el) => el.child(h_flex().pl(16).gap(6).flex_wrap().items_center()
-          .children(prs.map((p) => pr(t, p)))
-          .when(folded > 0, (x) => x.child(div().text_size(11).text_color(c.dim).child(`+${folded} done`)))))
+        .when(!open && prs.length > 0 && !oneLine(t, prs), (el) => el.child(h_flex().pl(16).pt(2).child(dots(prs))))
+        .when(prs.length > 0 && (open || oneLine(t, prs)), (el) => el.child(h_flex().pl(16).gap_x(10).gap_y(2).flex_wrap().items_center()
+          .children(prs.map((p) => pr(t, p)))))
         .when(open && !!s.summary, (el) => el.child(div().pl(16).pt(3).text_size(12).text_color(c.muted)
           .child(TextView.markdown(`summary-${t.key}`, linked(s.summary, t.prs))
             .on_link_click((url, cx) => { this.linked = Date.now(); cx.stop_propagation(); openUrl(url, cx); }))))
@@ -522,7 +529,8 @@ export default class Tasks extends View {
 
     // The one after the open task, so clicking again walks through all that need you.
     const next = need[(need.findIndex((t) => t.key === this.open) + 1) % (need.length || 1)];
-    return v_flex().id("drovr-root").size_full().bg(c.chrome).text_size(13).overflow_y_scrollbar()
+    return v_flex().id("drovr-root").size_full()
+      .on_size_change(({ width }, cx) => { if (Math.abs(width - (this.width ?? 0)) > 4) { this.width = width; cx.notify(); } }).bg(c.chrome).text_size(13).overflow_y_scrollbar()
       .child(h_flex().px(10).pt(10).pb(4).gap(6).items_center()
         .child(div().flex_1().font_semibold().text_color(c.foreground).child("Tasks"))
         .when(!!next, (el) => el.child(div().id("drovr-next").flex_none().px(6).rounded(6).cursor_pointer()
