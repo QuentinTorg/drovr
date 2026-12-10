@@ -97,9 +97,13 @@
   .compose form { display:flex; flex-direction:column; gap:6px; }
   /* flex:none: in this column, flex:1 would size the box itself and undo the height it grows to as you type. */
   .compose form textarea { width:100%; box-sizing:border-box; flex:none; }
-  .sendrow { display:flex; gap:8px; align-items:center; justify-content:flex-end; }
+  .sendrow { position:relative; display:flex; gap:8px; align-items:center; justify-content:flex-end; }
   .seg { display:inline-flex; align-items:center; gap:4px; padding:6px 12px; border:1px solid var(--line); border-radius:999px; color:var(--muted); font-size:14px; }
   .seg:has(input:checked) { border-color:var(--accent); color:var(--fg); } .seg input { display:none; }
+  .attachers { display:flex; margin-right:auto; } .attach { padding:7px 9px; border-radius:8px; color:var(--muted); display:flex; } .attach:active { background:var(--hover); }
+  .atts { display:flex; gap:12px; overflow-x:auto; padding:7px 7px 2px 0; }
+  .att { position:relative; flex:none; } .att img { height:64px; max-width:120px; object-fit:cover; border-radius:8px; border:1px solid var(--line); display:block; }
+  .att.up img { opacity:.4; } .att button { position:absolute; top:-6px; right:-6px; width:22px; height:22px; border-radius:50%; background:var(--panel); border:1px solid var(--line); color:var(--fg); font-size:13px; line-height:1; }
   .about { flex:1; min-width:0; font-size:12px; color:var(--accent); padding:0 4px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .asking { border:1px solid var(--accent); }
   /* 16px: Safari zooms the page in on any smaller text box when it gets focus, pushing it off the right edge. */
@@ -164,7 +168,7 @@
 "use strict";
 // One page, two screens: the task list, and one task's chats (a tab per agent, the orchestrator, and + for another).
 // Where you are lives in the address (#t/<task>/<role>, #orchestrator) so back and reload keep it.
-const S = { tasks: [], orch: {}, held: {}, open: null, sort: localStorage.sort || "status", confirm: null, err: null,
+const S = { attach: [], tasks: [], orch: {}, held: {}, open: null, sort: localStorage.sort || "status", confirm: null, err: null,
             chat: [], chatKey: null, screen: "", notes: false, busy: false };
 const $ = (sel) => document.querySelector(sel);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -194,6 +198,7 @@ const IMG = /\.(png|jpe?g|gif|webp|svg)$/i;
 const fileHref = (task, path) => `#file/${encodeURIComponent(task)}/${encodeURIComponent(path)}`;
 const rawSrc = (task, path) => `/api/raw?task=${encodeURIComponent(task)}&path=${encodeURIComponent(path)}`;
 const thumb = (task, path) => `<a href="${fileHref(task, path)}" class="thumbwrap"><img class="thumb" loading="lazy" alt="" src="${rawSrc(task, path)}" onerror="this.parentNode.remove()"></a>`;
+const UPLOAD = /\/drovr\/uploads\/[^/]+$/; // an image you attached: it shows in any chat, the orchestrator's too
 const CODEPATH = /^(~?\/)?[\w.@+-]+(\/[\w.@+-]+)+(\.\w{1,8})?$/;
 function pathLink(task, raw, label) {
   const path = raw.replace(/:\d+(:\d+)?$/, ""); // a :line suffix opens the file
@@ -217,7 +222,7 @@ function md(text, prs = [], task = null) {
         : label ? link(href, label)
         : bare ? pre + link(bare, bare)
         : n ? (num[n] ? pre2 + (task ? `<a href="${prHref(task, num[n])}">#${n}</a>` : `<a href="${esc(num[n].url)}" target="_blank" rel="noopener">#${n}</a>`) : m)
-        : task ? pre3 + pathLink(task, path, path) : m)
+        : task || UPLOAD.test(path) ? pre3 + pathLink(task ?? "-", path, path) : m)
       .replace(/\n/g, "<br>")}</p>`).join("");
   }).join("");
 }
@@ -468,8 +473,10 @@ function renderChat() {
     <div class="compose">
       ${held ? `<div class="to">⏸ ${held} <button class="pill" data-act="held-send">send now</button><button class="pill" data-act="held-drop">drop</button></div>` : ""}
       <form id="sendform">
+        ${S.attach.length ? `<div class="atts">${S.attach.map((a, i) => `<span class="att ${a.path ? "" : "up"}"><img alt="" src="${a.url}"><button type="button" data-act="unattach" data-i="${i}" aria-label="remove">×</button></span>`).join("")}</div>` : ""}
         <textarea id="box" rows="1" placeholder="Message" ${agent ? "" : "disabled"}></textarea>
         <div class="sendrow">
+        <span class="attachers"><button type="button" class="attach" data-act="att-pick" aria-label="add a photo or file" ${agent ? "" : "disabled"}><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.8"/><path d="M21 16l-5.5-5.5L5 20"/></svg></button><button type="button" class="attach" data-act="att-paste" aria-label="paste an image" ${agent ? "" : "disabled"}><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V3h6v1M9 4a1 1 0 0 0 0 2h6a1 1 0 0 0 0-2"/></svg></button></span>
         ${/* From a task, the orchestrator gets the message about that task. */ role === "orchestrator" && r.task !== "orchestrator" ? `<span class="about">▸ ${esc(t?.name ?? r.task)}</span>` : ""}
         ${agent?.state === "working"
           // Mid-turn the message waits for the turn to end; interrupting is the deliberate, smaller choice.
@@ -748,6 +755,9 @@ document.addEventListener("click", async (ev) => {
     case "notes": S.notes = !S.notes; renderChat(); break;
     case "term": S.term = !S.term; S.mod = null; S.screen = ""; S.jump = true; renderChat(); loadScreen(); break;
     case "mod": S.mod = S.mod === d.key ? null : d.key; renderChat(); break;
+    case "att-pick": $("#pick").click(); break; // the phone's own menu: photo library, camera, files
+    case "att-paste": pasteFrom(navigator.clipboard?.read?.()); break; // read() must start inside the tap: Safari only reads the clipboard on a gesture
+    case "unattach": URL.revokeObjectURL(S.attach[d.i]?.url); S.attach.splice(Number(d.i), 1); renderChat(); break;
     case "direct": S.direct = !!d.on; S.mod = null; S.err = null; renderChat(); $("#box")?.focus(); break;
     case "tkey": { // with ctrl or alt held, the named key goes with it
       const k = S.mod && !d.key.includes("+") ? `${S.mod}+${d.key}` : d.key;
@@ -844,15 +854,19 @@ document.addEventListener("submit", async (ev) => {
     return;
   }
   if (ev.target.id === "sendform") {
-    const text = $("#box").value.trim();
+    const typed = $("#box").value.trim(), atts = [...S.attach];
     const agent = chatAgents(r).find((a) => a.role === shownRole(r));
-    if (!text || !agent || S.sending) return;
+    if ((!typed && !atts.length) || !agent || S.sending) return;
     S.sending = true;
     try {
+      // Attached images go as their paths on the computer, one per line, which agents open as images.
+      const paths = await Promise.all(atts.map((a) => a.done));
+      const text = [typed, ...paths].filter(Boolean).join("\n");
       await api("/api/send", { task: r.task === "orchestrator" ? null : r.task, to: agent.terminal, text, hold: ev.submitter?.value !== "now" });
       // The chat may have been redrawn while this was sent, so clear the box on screen now, not the one we started with.
       const box = $("#box");
       if (box) { box.value = ""; grow(box); box.blur(); }
+      S.attach = S.attach.filter((a) => !atts.includes(a)); atts.forEach((a) => URL.revokeObjectURL(a.url));
       S.err = null; S.jump = true;
     } catch (e) { S.err = e.message; }
     finally { S.sending = false; }
@@ -867,7 +881,51 @@ document.addEventListener("submit", async (ev) => {
   }
 });
 
-function routed() { S.chat = []; S.screen = ""; S.err = null; S.chatHtml = null; if (!route()) S.term = false; render(); tick(); if (S.term) loadScreen(); }
+// ---------- attached images ----------
+// Upload as soon as one is picked or pasted, so Send only waits for what is still going.
+const KINDS = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+async function asUploadable(file) {
+  if (KINDS.includes(file.type) && file.size <= 15e6) return file;
+  // Anything else the browser can draw (HEIC, a huge photo) goes as a JPEG, at most 2400 px on its long side.
+  const img = await createImageBitmap(file), k = Math.min(1, 2400 / Math.max(img.width, img.height));
+  const c = document.createElement("canvas"); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+  c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+  return new Promise((ok) => c.toBlob(ok, "image/jpeg", 0.9));
+}
+function attach(file) {
+  const a = { url: URL.createObjectURL(file), path: null };
+  a.done = (async () => {
+    const blob = await asUploadable(file);
+    const r = await fetch("/api/upload", { method: "POST", headers: { "Content-Type": blob.type, "X-Drovr": "1" }, body: blob });
+    const j = await r.json().catch(() => ({ error: `HTTP ${r.status}` }));
+    if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+    a.path = j.path; renderChat();
+    return j.path;
+  })();
+  a.done.catch((e) => { S.attach = S.attach.filter((x) => x !== a); S.err = e.message; renderChat(); });
+  S.attach.push(a); renderChat();
+}
+async function pasteFrom(reading) {
+  try {
+    if (!reading) throw new Error("this browser can't read images from the clipboard here");
+    let n = 0;
+    for (const item of await reading) {
+      const type = item.types.find((t) => t.startsWith("image/"));
+      if (type) { attach(new File([await item.getType(type)], "pasted", { type })); n++; }
+    }
+    if (!n) throw new Error("no image on the clipboard");
+  } catch (e) { S.err = e.name === "NotAllowedError" ? "clipboard not allowed" : e.message; renderChat(); }
+}
+// The picker lives outside the chat, so a redraw while it is open cannot lose what you pick.
+document.body.insertAdjacentHTML("beforeend", '<input type="file" id="pick" accept="image/*" multiple hidden>');
+$("#pick").addEventListener("change", (ev) => { [...ev.target.files].forEach(attach); ev.target.value = ""; });
+document.addEventListener("paste", (ev) => {
+  if (ev.target.id !== "box" || S.term) return;
+  const files = [...(ev.clipboardData?.files ?? [])].filter((f) => f.type.startsWith("image/"));
+  if (files.length) { ev.preventDefault(); files.forEach(attach); }
+});
+
+function routed() { S.attach.forEach((a) => URL.revokeObjectURL(a.url)); S.attach = []; S.chat = []; S.screen = ""; S.err = null; S.chatHtml = null; if (!route()) S.term = false; render(); tick(); if (S.term) loadScreen(); }
 window.addEventListener("popstate", routed);
 // In-page links (pull requests, files) go through nav too, so they record what is behind them.
 document.addEventListener("click", (ev) => {
