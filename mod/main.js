@@ -475,6 +475,11 @@ export default class Tasks extends View {
           .when(Object.keys(this.settings).length > 1, (el) => el.child(div().pl(16).pt(4).text_size(11).text_color(c.dim).child(on || "this computer")))
           .child(line("new tasks:", tick("review", "auto review"), tick("merge", "may merge")))
           .child(line("merge by", word(`set-method-${on}`, v.method, (cx) => this.set(on, "method", methods[(methods.indexOf(v.method) + 1) % 3], cx))))
+          // What runs each job: tap a word to flip codex/claude. A new agent's default only; one agent can still
+          // be the other. A machine with an older drovr has no such settings, so no line.
+          .when(!!v.agent, (el) => el.child(line("runs:", ...["agent", "orchestrator", "summary"].filter((k) => v[k]).map((k) =>
+            word(`set-${k}-${on}`, `${{ agent: "new agents", orchestrator: "orchestrator", summary: "summaries" }[k]} ${v[k]}`,
+              (cx) => this.set(on, k, v[k] === "codex" ? "claude" : "codex", cx))))))
           .child(line("review rounds without me:",
             word(`set-less-${on}`, "−", (cx) => v.cycles > 1 && this.set(on, "cycles", v.cycles - 1, cx)),
             div().child(`${v.cycles}`),
@@ -657,6 +662,12 @@ export default class Tasks extends View {
     try {
       const about = this.view.kind === "task" && to === "drovr-orchestrator";
       const text = about ? `About task ${this.view.id} (${this.view.name}): ${message}` : message;
+      // Claude shows some questions without hc counting it as blocked; typed text and Enter would answer them.
+      const screen = await exec("hc", ["read", to, "--lines", "40"], { on: this.view.on, timeout: 10000 });
+      // Only Claude has these; a Codex agent showing the words (in a diff, say) is not asking. The orchestrator's
+      // kind isn't known here, so it is checked either way.
+      const codex = this.agents.find((a) => a.terminal === to)?.kind === "codex";
+      if (screen.code === 0 && !codex && screen.stdout.slice(-800).includes("Enter to confirm")) throw new Error("it is showing a question; answer it in its terminal first");
       const r = await exec("hc", ["send", to, "--", text], { on: this.view.on, timeout: 30000 });
       if (r.code !== 0) throw new Error(r.stderr.trim() || "hc send failed");
       this.said = null;

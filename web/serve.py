@@ -79,7 +79,23 @@ def task(tid):
 held, held_lock = {}, threading.Lock()
 
 
+def codex(to):
+    """Whether the terminal runs a Codex agent, which never shows the Claude questions send() looks for (and might
+    show the words, say in a diff of this file). Unknown counts as not Codex, so the check stays."""
+    try:
+        if to == ORCH:
+            rec = json.loads((STATE / "orchestrator" / "record.json").read_text())
+            return rec.get("kind", "codex") == "codex"
+        return any(a.get("terminal") == to and not a.get("ended") and a.get("kind", "codex") == "codex" for t in tasks() for a in t.get("agents") or [])
+    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
+        return False
+
+
 def send(to, text):
+    # Claude shows some questions without hc counting it as blocked; typed text and Enter would answer them.
+    code, screen, _ = run("hc", "read", to, timeout=15)
+    if code == 0 and "Enter to confirm" in screen[-800:] and not codex(to):
+        return "it is showing a question; answer it in its terminal first"
     code, _, err = run("hc", "send", to, "--", text, timeout=120)
     return None if code == 0 else (err or "hc send failed")
 
@@ -341,7 +357,10 @@ class Handler(BaseHTTPRequestHandler):
                 if not t or not re.fullmatch(r"[a-z][a-z0-9-]{0,19}", role):
                     return self.reply(400, {"error": "a task and a short role name (letters, digits, -)"})
                 prompt = str(body.get("prompt") or "").strip()
-                code, out, err = run(DROVR, "add", t["id"], role, *([prompt] if prompt else []), timeout=180)
+                agent = body.get("agent")
+                if agent not in (None, "", "codex", "claude"):
+                    return self.reply(400, {"error": "agent is codex or claude"})
+                code, out, err = run(DROVR, "add", t["id"], role, *([prompt] if prompt else []), *(["--agent", agent] if agent else []), timeout=180)
                 return self.reply(200, {"ok": True}) if code == 0 else self.reply(400, {"error": err})
             self.reply(404, {"error": "no such action"})
         except (ValueError, RuntimeError, TypeError) as e:
