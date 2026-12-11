@@ -915,7 +915,6 @@ export default class Tasks extends View {
     if (pick && pick.at !== this.picked) { this.picked = pick.at; if (pick.to) { this.to = pick.to; this.screen = ""; } cx.notify(); }
     if (this.loading) { this.again = true; return; } // once this one is done: it may have started before a send or a switch
     this.loading = true;
-    const started = Date.now();
     const { id, on, kind } = this.view;
     const orch = kind === "orchestrator";
     // Writing to the orchestrator from a task shows the orchestrator's own chat, as the web page does: what you
@@ -937,15 +936,16 @@ export default class Tasks extends View {
         if (screen?.code === 0) { this.screen = screen.stdout; this.screenAt = Date.now(); this.screenFor = readFor; }
         // Not if you switched while it loaded: it is the other chat.
         if (chat.code === 0 && orchChat === (orch || this.to === "drovr-orchestrator")) {
-          // A message that has gone shows until a look begun after it reads it back from the agent's log (or a while).
+          const turns = JSON.parse(chat.stdout);
           // A message that has gone shows until the agent's log has it: a working agent takes it in at its next step,
-          // which can be minutes. Compared on the words alone; ten minutes at most, in case its log words it otherwise.
+          // which can be minutes. Matched against what was asked since it was sent (so a short "yes" doesn't match an
+          // older one), on the typed words (an image shows in a log as a placeholder, not its path); ten minutes at most.
           const flat = (x) => String(x ?? "").replace(/\s+/g, " ").trim();
-          const logged = turns.flatMap((t) => t.msgs).filter((m) => m.kind === "to").map((m) => flat(m.text));
-          const left = this.sent.filter((x) => !((x.to === "drovr-orchestrator") === orchChat && logged.some((l) => l.includes(flat(x.text).slice(0, 120))))
+          const asked = turns.flatMap((t) => t.msgs).filter((m) => m.kind === "to");
+          const left = this.sent.filter((x) => !((x.to === "drovr-orchestrator") === orchChat
+            && asked.some((m) => new Date(m.ts ?? 0).getTime() >= x.at - 10000 && flat(m.text).includes(flat(x.typed).slice(0, 120))))
             && Date.now() - x.at < 600000);
           if (left.length !== this.sent.length) { this.sent = left; cx.notify(); }
-          const turns = JSON.parse(chat.stdout);
           if (this.turnsOrch !== orchChat) { this.turns = []; this.turnsOrch = orchChat; } // the other chat, from its end
           if (JSON.stringify(turns) !== JSON.stringify(this.turns)) {
             // Follow new messages only if you were at the end (or this is the first look); reading back stays put.
@@ -1036,7 +1036,12 @@ export default class Tasks extends View {
         const m = this.outbox[0];
         const ok = await this.deliver(m.text, cx, m.to);
         this.outbox = this.outbox.slice(1);
-        if (ok) { this.sent = [...this.sent, { to: m.to, text: m.text, at: Date.now() }]; this.atEnd = false; }
+        cx.notify();
+        if (ok) { this.sent = [...this.sent, { to: m.to, text: m.text, typed: m.typed, at: Date.now() }]; this.atEnd = false; continue; }
+        // It failed: it and everything queued behind it for that agent stay together and in order.
+        const rest = this.outbox.filter((x) => x.to === m.to);
+        this.outbox = this.outbox.filter((x) => x.to !== m.to);
+        if (rest.length) this.held = [...this.held, ...[m, ...rest].map((x) => ({ to: x.to, text: x.text }))];
         else if (m.to === this.to && !this.input.value().trim() && !this.images.length) {
           this.input.set_value(m.typed); this.images = m.images; // back in the box, to change and send again
         } else {
@@ -1084,6 +1089,12 @@ export default class Tasks extends View {
   }
 
   async deliver(message, cx, to = this.to) {
+    // One delivery at a time from this pane (Enter, held ones released, "send now"): two pastes into one agent's
+    // box at once could run together.
+    const before = this.lane ?? Promise.resolve();
+    let done;
+    this.lane = new Promise((r) => { done = r; });
+    await before;
     try {
       const about = this.view.kind === "task" && to === "drovr-orchestrator";
       const text = about ? `About task ${this.view.id} (${this.view.name}): ${message}` : message;
@@ -1094,6 +1105,7 @@ export default class Tasks extends View {
       this.said = String(e?.message ?? e);
       return false;
     } finally {
+      done();
       cx.notify();
     }
   }
