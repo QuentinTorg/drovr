@@ -116,6 +116,12 @@ PR_FIELDS = "title,body,state,isDraft,author,baseRefName,headRefName,reviewDecis
 default_branches = {}
 
 
+def repo_of(url):
+    """A pull request's repo as host/owner/name: gh takes a bare owner/name as github.com's, and an enterprise
+    server's repo is not found there."""
+    return "/".join(url.split("/")[2:5])
+
+
 def default_branch(repo):
     """The repo's default branch: a pull request into anything else is stacked, and merging it there would bury it."""
     if repo not in default_branches:
@@ -138,7 +144,7 @@ def pull_request(url):
     code, diff, err = run("gh", "pr", "diff", url, "--color", "never", timeout=90)
     limit = 600_000  # enough for a reviewable change; the rest is cut, and said so
     pr["diff"], pr["diff_cut"] = (diff[:limit], len(diff) > limit) if code == 0 else ("", False)
-    pr["defaultBranch"] = default_branch("/".join(url.split("/")[3:5]))
+    pr["defaultBranch"] = default_branch(repo_of(url))
     with pr_lock:
         pr_cache[url] = (time.time(), pr)
     return pr
@@ -385,7 +391,9 @@ class Handler(BaseHTTPRequestHandler):
                     code, base, err = run("gh", "pr", "view", url, "--json", "baseRefName", "-q", ".baseRefName", timeout=60)
                     if code:
                         return self.reply(400, {"error": err or "could not read its base"})
-                    main = default_branch("/".join(url.split("/")[3:5]))
+                    main = default_branch(repo_of(url))
+                    if not main:
+                        return self.reply(400, {"error": "could not read the repo's default branch"})
                     if base.strip() != main:
                         below = next((p for p in t.get("prs") or [] if p.get("head") == base.strip()), None)
                         return self.reply(400, {"error": f"merge #{below['number']} first" if below else f"it is based on {base.strip()}, not {main}"})
