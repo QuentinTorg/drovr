@@ -750,6 +750,7 @@ export default class Tasks extends View {
 
   initView(cx) {
     this.turns = [];
+    this.outbox = []; this.sent = []; // messages on their way, and gone but not yet in the agent's log (see send)
     this.agents = [];
     this.to = this.view.kind === "orchestrator" ? "drovr-orchestrator" : null; // the terminal the box writes to
     this.picked = null; // the last pick the task list made for this view, so a new one is taken once
@@ -937,7 +938,13 @@ export default class Tasks extends View {
         // Not if you switched while it loaded: it is the other chat.
         if (chat.code === 0 && orchChat === (orch || this.to === "drovr-orchestrator")) {
           // A message that has gone shows until a look begun after it reads it back from the agent's log (or a while).
-          if (this.sent && (started > this.sent.at || Date.now() - this.sent.at > 30000)) { this.sent = null; cx.notify(); }
+          // A message that has gone shows until the agent's log has it: a working agent takes it in at its next step,
+          // which can be minutes. Compared on the words alone; ten minutes at most, in case its log words it otherwise.
+          const flat = (x) => String(x ?? "").replace(/\s+/g, " ").trim();
+          const logged = turns.flatMap((t) => t.msgs).filter((m) => m.kind === "to").map((m) => flat(m.text));
+          const left = this.sent.filter((x) => !((x.to === "drovr-orchestrator") === orchChat && logged.some((l) => l.includes(flat(x.text).slice(0, 120))))
+            && Date.now() - x.at < 600000);
+          if (left.length !== this.sent.length) { this.sent = left; cx.notify(); }
           const turns = JSON.parse(chat.stdout);
           if (this.turnsOrch !== orchChat) { this.turns = []; this.turnsOrch = orchChat; } // the other chat, from its end
           if (JSON.stringify(turns) !== JSON.stringify(this.turns)) {
@@ -977,7 +984,7 @@ export default class Tasks extends View {
       const state = this.to ? this.state(this.to) : null;
       // While an agent works, its "Working for 3m…" line moves on once a minute (not every few seconds: see above).
       const ticking = (this.agents ?? []).some((a) => this.state(a.terminal) === "working") ? Math.floor(Date.now() / 60000) : 0;
-      const seen = JSON.stringify([this.turns, this.said, this.task, this.agents, this.to, state, this.held.length, !!this.sent,
+      const seen = JSON.stringify([this.turns, this.said, this.task, this.agents, this.to, state, this.held.length, this.sent.length, this.outbox.length,
         state === "blocked" ? this.screen : modelOf(this.screen), ticking]);
       if (seen !== this.seen) { this.seen = seen; cx.notify(); }
     });
@@ -1002,7 +1009,7 @@ export default class Tasks extends View {
     // Pasted images go as their paths on the agent's machine, one per line, which agents open as images.
     const images = [...this.images];
     const message = [this.input.value().trim(), ...images].filter(Boolean).join("\n");
-    if (!message || !this.to || this.sending) return;
+    if (!message || !this.to) return;
     if (!now && this.state(this.to) === "working") { // kept here, out of the agent's prompt, until it finishes
       this.held = [...this.held, { to: this.to, text: message }];
       this.input.set_value("");
@@ -1014,21 +1021,32 @@ export default class Tasks extends View {
     // The box clears at once and the message shows as going, at the end of the chat: delivering it is a look at the
     // agent's screen and a paste, on its machine, which can take a moment (more while the agent's own box holds a
     // draft, which hc waits out), and a full box that didn't change read as Enter not taken.
-    const typed = this.input.value().trim(), to = this.to;
-    this.sending = { to, text: message };
+    // Messages go out one at a time, in order: Enter again while one is still going adds the next behind it.
+    this.outbox = [...this.outbox, { to: this.to, text: message, typed: this.input.value().trim(), images }];
     this.input.set_value(""); this.images = []; this.toEnd(3);
     cx.notify();
+    this.flush(cx);
+  }
+
+  flush(cx) {
+    if (this.flushing) return;
+    this.flushing = true;
     cx.spawn(async (cx) => {
-      const sent = await this.deliver(message, cx, to);
-      this.sending = null;
-      if (sent) { this.sent = { to, text: message, at: Date.now() }; this.atEnd = false; }
-      else { // back in the box to try again, after anything typed meanwhile, and to whom it was for
-        const now = this.input.value().trim();
-        this.input.set_value(now && typed ? `${now}\n${typed}` : now || typed);
-        this.images = [...this.images, ...images.filter((p) => !this.images.includes(p))];
-        this.to = to;
+      while (this.outbox.length) {
+        const m = this.outbox[0];
+        const ok = await this.deliver(m.text, cx, m.to);
+        this.outbox = this.outbox.slice(1);
+        if (ok) { this.sent = [...this.sent, { to: m.to, text: m.text, at: Date.now() }]; this.atEnd = false; }
+        else if (m.to === this.to && !this.input.value().trim() && !this.images.length) {
+          this.input.set_value(m.typed); this.images = m.images; // back in the box, to change and send again
+        } else {
+          // You have moved on (another agent, or a new message): it waits with the held ones, where "send now",
+          // × and a click to change it all work, rather than in a box now meant for something else.
+          this.held = [...this.held, { to: m.to, text: m.text }];
+        }
+        cx.notify();
       }
-      cx.notify();
+      this.flushing = false;
       this.loadView(cx);
     });
   }
@@ -1123,8 +1141,8 @@ export default class Tasks extends View {
     }
     // Scroll to a marker after the last message: revealing a tall last message would stop at its top.
     // The message on its way, or gone but not yet read back (see send), in the chat it was for.
-    const going = [this.sending, this.sent].find((g) => g && g.to === this.to) ?? null;
-    if (!this.atEnd && items.length) { this.scroll.scroll_to_item(items.length + this.held.length + (going ? 1 : 0)); this.atEnd = true; }
+    const going = [...this.sent.map((g) => ({ ...g, gone: true })), ...this.outbox].filter((g) => g.to === this.to);
+    if (!this.atEnd && items.length) { this.scroll.scroll_to_item(items.length + this.held.length + going.length); this.atEnd = true; }
     const clock = (ts) => { // local time, as the terminal shows it
       const d = new Date(ts ?? "");
       if (isNaN(d)) return "";
@@ -1216,13 +1234,13 @@ export default class Tasks extends View {
             .child(div().id(`held-edit-${n}`).flex_1().min_w(0).cursor_pointer().hover((x) => x.text_color(c.muted))
               .tooltip("change it").on_click((_e, cx) => this.unhold(h, cx)).child(h.text)))))
         // The message on its way (see send): shaped like what was asked, muted until it has gone.
-        .when(!!going, (el) => el.child(h_flex().id("sending").mt(sz(14)).px(sz(8)).py(sz(8)).items_start().rounded(4)
-          .bg(c.hover).text_color(going === this.sending ? c.dim : c.foreground)
+        .children(going.map((g, n) => h_flex().id(`going-${n}`).mt(sz(14)).px(sz(8)).py(sz(8)).items_start().rounded(4)
+          .bg(c.hover).text_color(g.gone ? c.foreground : c.dim)
           .child(div().flex_none().pr(sz(8)).text_color(c.dim).child("›"))
           .child(v_flex().flex_1().min_w(0).gap(sz(2))
-            .when(going === this.sending, (x) => x.child(div().text_size(sz(11)).child("sending…")))
-            .when(going?.to === "drovr-orchestrator" && this.view.kind === "task", (x) => x.child(div().text_size(sz(11)).text_color(c.accent).child(`▸ ${this.view.name}`)))
-            .child(going?.text ?? ""))))
+            .when(!g.gone, (x) => x.child(div().text_size(sz(11)).child("sending…")))
+            .when(g.to === "drovr-orchestrator" && this.view.kind === "task", (x) => x.child(div().text_size(sz(11)).text_color(c.accent).child(`▸ ${this.view.name}`)))
+            .child(g.text))))
         .child(div().id("view-end").h(1))
         )
       // The agent's own screen while it is stuck on a question or an approval, with keys to answer it.
