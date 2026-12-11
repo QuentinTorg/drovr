@@ -832,7 +832,7 @@ document.addEventListener("click", async (ev) => {
       try {
         await api(d.act === "ready" ? "/api/ready" : "/api/merge", { task: r.task, n: r.pr, admin: S.merge.admin });
         S.merge = null; S.prAt = 0; // fetch it again: it is merged, or ready now
-      } catch (e) { S.merge.busy = false; S.merge.msg = e.message; }
+      } catch (e) { S.merge.busy = S.merge.confirm = false; S.merge.msg = e.message; } // back to the button, and the bypass box beside it
       await tick(); renderMerge(r); break;
     }
     case "sort": S.sort = localStorage.sort = d.sort; render(); break;
