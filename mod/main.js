@@ -2,11 +2,12 @@
 // needs you is on top and marked; parked tasks are folded at the bottom. Click a task to
 // open it: its tab shows its chat, and the row unfolds its summary. Click it again to fold it: a blank page shows,
 // so no task looks picked. Each chat is a pane in its tab, with a Chat / Terminal switch and one box to write.
+// The orchestrator shows only when you click it, in a window of its own over everything, named with its machine.
 // The data is `drovr ls --json`, asked of this computer and every connected machine.
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, ScrollHandle } from "gpui-base";
-import { exec, spaces, machines, focused, run, theme, window, checking, props, panes, terminals, shared, setShared, settings, layout } from "herdr";
+import { exec, spaces, machines, focused, run, theme, window, checking, props, panes, terminals, shared, setShared, settings, layout, openOverlay, closeOverlay } from "herdr";
 
 const EVERY = 4000; // ms between looks; reading the records costs no model call
 // The first sentence: what a glance shows. The whole ask is on hover and in `drovr show`.
@@ -112,6 +113,47 @@ function showHome() {
   if (space) try { run("tab.new", { name: HOME, space: space.id, mod: "drovr", props: { home: true } }); } catch {}
 }
 
+// This computer's name, for the orchestrator's window: asked once, by the task list.
+const LOCAL = { name: null };
+
+// A machine's orchestrator terminal (null: this computer's), as Herdr lists it.
+const orchOf = (on) => terminals().find((x) => x.name === "drovr-orchestrator"
+  && (on ? String(x.address ?? "").startsWith(`${on}/`) : !String(x.address ?? "").includes("/")));
+
+// The orchestrator in a dialog over everything, not a tab like a task's: a title bar naming it and its machine, with
+// the Chat | Terminal switch, above its chat or its terminal. A dialog dims the window behind it, so it plainly sits
+// in front, and a click outside it closes it. Only one at a time: opening one (another machine's, or the other
+// mode of this one) closes the one open before. Its id is kept in shared state, since the task list and every chat
+// pane open these. Null, or what went wrong.
+function popOrchestrator(on, mode = "chat") {
+  const t = orchOf(on);
+  if (!t) return `no orchestrator is running${on ? ` on ${on}` : ""}`;
+  const machine = on ?? LOCAL.name ?? "this computer";
+  const bar = { type: "block", size: { px: 34 }, content: { mod: "drovr", props: { orchBar: { on, mode, machine } } } };
+  const body = mode === "terminal" ? { type: "block", content: { terminal: String(t.address) } }
+    : { type: "block", content: { mod: "drovr", props: { view: { kind: "orchestrator", id: "orchestrator", on, name: "Orchestrator", popout: true } } } };
+  try {
+    const before = shared("drovr-orch-dialog");
+    if (before) try { closeOverlay(before); } catch {} // already closed (a click outside it): nothing to do
+    setShared("drovr-orch-dialog", openOverlay({ kind: "dialog", width: 0.6, height: 0.75, layout: { type: "column", children: [bar, body] } }));
+  } catch (e) { return `can't open the orchestrator's window: ${e?.message ?? e}`; }
+  return null;
+}
+
+// Messages held for an orchestrator whose window may be closed: kept by machine, sent by the task list once it's idle.
+const orchHeld = (on) => `drovr-held:orch:${on ?? ""}`;
+
+// Type a message into an agent's terminal and press Enter. Throws what went wrong.
+async function deliverText(on, to, text, codex = false) {
+  // Claude shows some questions without hc counting it as blocked; typed text and Enter would answer them.
+  const screen = await exec("hc", ["read", to, "--lines", "40"], { on, timeout: 10000 });
+  // Only Claude has these; a Codex agent showing the words (in a diff, say) is not asking. The orchestrator's
+  // kind isn't known here, so it is checked either way.
+  if (screen.code === 0 && !codex && screen.stdout.slice(-800).includes("Enter to confirm")) throw new Error("it is showing a question; answer it in its terminal first");
+  const r = await exec("hc", ["send", to, "--", text], { on, timeout: 30000 });
+  if (r.code !== 0) throw new Error(r.stderr.trim() || "hc send failed");
+}
+
 // Show a tab with one agent's terminal filling it.
 function openTerminal(space, tab, address) {
   const pane = panes().find((p) => p.tab === tab && p.terminal === address);
@@ -180,6 +222,8 @@ export default class Tasks extends View {
     if (this.view) return this.initView(cx);
     this.home = !!props()?.home; // the blank page shown while no task is open
     if (this.home) return;
+    this.bar = props()?.orchBar ?? null; // the title bar of the orchestrator's window
+    if (this.bar) return;
     this.tasks = [];
     this.byMachine = {}; // machine -> its tasks as last heard
     this.problem = null;
@@ -189,6 +233,7 @@ export default class Tasks extends View {
     this.settings = null; // machine -> its drovr settings, read while the settings are unfolded
     this.said = null; // what the last park or resume answered, if it failed
     if (checking()) return;
+    if (!LOCAL.name) exec("hostname", []).then((r) => { if (r.code === 0) LOCAL.name = r.stdout.trim().split(".")[0] || null; }).catch(() => {});
     this.frame = 0;
     // Only redraws while something works, and slowly: mods draw on the window's own thread, so every redraw of
     // the list delays typing in every terminal.
@@ -244,7 +289,24 @@ export default class Tasks extends View {
       const seen = JSON.stringify([this.tasks, this.problem, this.settings, this.web, looked]);
       if (seen !== this.seen) { this.seen = seen; cx.notify(); }
       this.name(this.tasks);
+      await this.releaseOrchHeld(cx);
     });
+  }
+
+  // What waits for an orchestrator to finish goes out once it's idle, here rather than in its window, which may be shut.
+  async releaseOrchHeld(cx) {
+    for (const t of terminals().filter((x) => x.name === "drovr-orchestrator")) {
+      const addr = String(t.address ?? ""), on = addr.includes("/") ? addr.split("/")[0] : null;
+      const list = shared(orchHeld(on)) ?? [];
+      const state = t.status ?? t.state;
+      if (!list.length || (state !== "idle" && state !== "done")) continue;
+      setShared(orchHeld(on), []);
+      // Said at once, and gone once a later one goes through: it stood until something else replaced it.
+      try {
+        await deliverText(on, "drovr-orchestrator", list.map((h) => h.text).join("\n\n"));
+        if (this.said?.startsWith("orchestrator: ")) { this.said = null; cx.notify(); }
+      } catch (e) { setShared(orchHeld(on), [...list, ...(shared(orchHeld(on)) ?? [])]); this.said = `orchestrator: ${e?.message ?? e}`; cx.notify(); }
+    }
   }
 
   // drovr's terminals arrive in spaces and tabs nobody has named yet: name them after the repo and the task.
@@ -301,14 +363,6 @@ export default class Tasks extends View {
   showAgentTerminal(t, a) {
     const at = place(t), pre = t.on ? `${t.on}/` : "";
     this.said = at && openTerminal(at.space, at.tab, pre + a.terminal) ? null : `${t.name}: its terminal isn't open in this window`;
-  }
-
-  showOrchestrator(on = null) {
-    const orch = terminals().find((x) => x.name === "drovr-orchestrator"
-      && (on ? String(x.address ?? "").startsWith(`${on}/`) : !String(x.address ?? "").includes("/")));
-    const pane = orch && panes().find((p) => p.terminal === orch.address);
-    const space = pane && spaces().find((s) => s.tabs.some((x) => x.id === pane.tab));
-    if (space) openChat(space.id, pane.tab, { kind: "orchestrator", id: "orchestrator", on: on ?? null, name: "Orchestrator" });
   }
 
   // Run a drovr command on a task (park, resume, allow), on the machine the task lives on.
@@ -375,14 +429,33 @@ export default class Tasks extends View {
     });
   }
 
+  // The orchestrator dialog's title bar: what it is and whose, the Chat | Terminal switch, and ×.
+  renderBar() {
+    const c = theme(), { on, mode, machine } = this.bar;
+    const control = (id) => div().id(id).flex_none().cursor_pointer().on_mouse_down("left", (_e, cx) => cx.stop_propagation());
+    const seg = (m, label) => control(`orch-${m}`).px(8).h(20).flex().items_center().rounded(5)
+      .text_color(m === mode ? c.foreground : c.dim).when(m === mode, (el) => el.bg(c.selected)).hover((el) => el.bg(c.hover))
+      .on_click(() => { if (m !== mode) popOrchestrator(on, m); }).child(label);
+    return h_flex().id("drovr-orch-bar").size_full().px(10).gap(8).items_center().bg(c.chrome)
+      .border_b_1().border_color(c.border).text_size(12)
+      .child(div().flex_none().text_color(c.accent).child("✦"))
+      .child(div().flex_none().font_semibold().text_color(c.foreground).child("Orchestrator"))
+      .child(div().flex_none().text_color(c.muted).child(machine))
+      .child(h_flex().pl(8).gap(2).child(seg("chat", "Chat")).child(seg("terminal", "Terminal")))
+      .child(div().flex_1())
+      .child(control("orch-close").px(6).rounded(4).text_color(c.dim).hover((el) => el.bg(c.hover).text_color(c.foreground))
+        .on_click(() => { const id = props()?.overlay; if (id) closeOverlay(id); }).child("×"));
+  }
+
   render(cx) {
     if (this.view) return this.renderView(cx);
     if (this.home) return div().size_full().bg(theme().background);
+    if (this.bar) return this.renderBar();
     const c = theme();
-    const here = focused()?.tab;
+    const here = focused()?.tab; // the open task's row is lit while its tab is the shown one
     const orchs = terminals().filter((x) => x.name === "drovr-orchestrator").map((x) => {
       const addr = String(x.address ?? "");
-      return { on: addr.includes("/") ? addr.split("/")[0] : null, pane: panes().find((p) => p.terminal === addr) };
+      return { on: addr.includes("/") ? addr.split("/")[0] : null };
     }).sort((a, b) => (a.on ?? "").localeCompare(b.on ?? ""));
     const all = this.tasks.map((t) => ({ ...t, key: `${t.on ?? ""}:${t.id}` }));
     const tasks = all.filter((t) => t.mark !== "parked");
@@ -573,8 +646,8 @@ export default class Tasks extends View {
           .child(`${need.length} need you →`))))
       // One row per machine that runs an orchestrator, named with its machine when there are several.
       .children(orchs.map((o) => h_flex().id(`drovr-orchestrator-${o.on ?? "here"}`).mx(4).px(6).py(4).gap(6).rounded(6).cursor_pointer().text_size(12)
-        .text_color(c.muted).when(o.pane?.tab === here, (el) => el.bg(c.selected)).hover((el) => el.bg(c.hover))
-        .on_click((_e, cx) => { this.open = null; this.showOrchestrator(o.on); cx.notify(); })
+        .text_color(c.muted).hover((el) => el.bg(c.hover))
+        .on_click((_e, cx) => { this.said = popOrchestrator(o.on ?? null); cx.notify(); })
         .child(div().flex_none().w(10).child("✦"))
         .child(div().child(orchs.length > 1 ? `Orchestrator · ${o.on ?? "this computer"}` : "Orchestrator"))))
       .when(!!this.said, (el) => el.child(div().px(10).py(4).text_size(12).text_color(c.blocked).child(this.said)))
@@ -657,6 +730,7 @@ export default class Tasks extends View {
     this.input.on("focus", () => { this.typing = true; });
     this.input.on("blur", () => { this.typing = false; });
     if (checking()) return;
+    if (this.view.popout) this.focusUntil = Date.now() + 1500; // the window doesn't take the keyboard by itself
     this.ticks = 0;
     // Opened from the task list: take the keyboard and show the newest messages. Checked often, and cheaply: it
     // reads one shared value. The scroll is asked again on the next two checks, since long messages finish their
@@ -681,7 +755,10 @@ export default class Tasks extends View {
       if (at && at !== this.focusAt) { this.focusAt = at; this.focusUntil = Date.now() + 2000; this.toEnd(3); }
       // Opening a task takes the keyboard into the box, and holds it for a moment: Herdr finishes switching tabs on its
       // own time and may then give the keyboard to the pane that last had it there (often the hidden terminal).
-      if (Date.now() < (this.focusUntil ?? 0)) {
+      if (Date.now() < (this.focusUntil ?? 0) && this.view.popout) {
+        if (!this.typing) this.input.focus();
+        else this.focusUntil = 0;
+      } else if (Date.now() < (this.focusUntil ?? 0)) {
         const me = this.mine();
         if (me && focused()?.tab === me.tab) {
           if (!me.focused) try { run("pane.focus", { pane: me.pane }); } catch {}
@@ -718,6 +795,7 @@ export default class Tasks extends View {
 
   // Its tab is the focused one and nothing else fills it.
   inSight() {
+    if (this.view.popout) return true; // a window over everything
     if (focused()?.tab !== this.view.tab) return false;
     const me = this.mine();
     return !!me && (me.zoomed || !panes().some((p) => p.tab === this.view.tab && p.zoomed));
@@ -733,11 +811,13 @@ export default class Tasks extends View {
 
   // Messages held until their agent finishes, each with the terminal it is for. Kept in Herdr's shared state, not
   // on the view, so a reload of the panel (an update, say) doesn't lose them.
-  get held() { return shared(`drovr-held:${this.view.tab}`) ?? []; }
-  set held(list) { setShared(`drovr-held:${this.view.tab}`, list); }
+  // The orchestrator's window keeps them by machine, where the task list sends them (see releaseOrchHeld).
+  heldKey() { return this.view.popout ? orchHeld(this.view.on) : `drovr-held:${this.view.tab}`; }
+  get held() { return shared(this.heldKey()) ?? []; }
+  set held(list) { setShared(this.heldKey(), list); }
 
-  // This view's own pane, found by its tab: there is one chat pane per tab.
-  mine() { return panes().find((p) => p.tab === this.view.tab && p.mod === "drovr"); }
+  // This view's own pane, found by its tab: there is one chat pane per tab. None for the orchestrator's window.
+  mine() { return this.view.popout ? null : panes().find((p) => p.tab === this.view.tab && p.mod === "drovr"); }
 
   showChat() {
     const me = this.mine();
@@ -747,20 +827,15 @@ export default class Tasks extends View {
     this.input.focus();
   }
 
-  // The picked agent's terminal fills the tab; the task in the sidebar (or the orchestrator's row) brings the chat back.
+  // The picked agent's terminal fills the tab; the task in the sidebar brings the chat back. The orchestrator's
+  // terminal isn't in this tab: it opens in the orchestrator's window.
   showTerminal() {
+    if (this.to === "drovr-orchestrator") { this.paneSaid = popOrchestrator(this.view.on ?? null, "terminal"); return; }
     const me = this.mine();
     if (!me || !this.to) return;
     const pre = this.view.on ? `${this.view.on}/` : "";
-    const term = this.to === "drovr-orchestrator" ? this.orchTerminal() : this.to;
-    const pane = term && panes().find((p) => p.tab === me.tab && p.terminal === pre + term);
-    // The orchestrator's terminal lives in its own tab, not this task's: go there instead of filling this one.
-    const away = !pane && term && panes().find((p) => p.terminal === pre + term);
-    // Over there its space and tab are selected first, since zooming a pane doesn't bring its tab into view.
-    const space = away && spaces().find((s) => s.tabs.some((x) => x.id === away.tab));
-    const bad = pane ? fill(me.tab, pane.pane)
-      : away ? (space && openTerminal(space.id, away.tab, away.terminal) ? null : "can't open the orchestrator's tab")
-      : `its terminal (${pre + term}) isn't open`;
+    const pane = panes().find((p) => p.tab === me.tab && p.terminal === pre + this.to);
+    const bad = pane ? fill(me.tab, pane.pane) : `its terminal (${pre + this.to}) isn't open`;
     this.paneSaid = bad ? `can't show the terminal: ${bad}` : null;
   }
 
@@ -840,7 +915,8 @@ export default class Tasks extends View {
         }
         if (orch) this.agents = [{ role: "orchestrator", terminal: "drovr-orchestrator" }];
         // Held messages go to the agent they were written for, once it is idle; not into a question it is asking.
-        for (const to of [...new Set(this.held.map((h) => h.to))]) {
+        // The orchestrator window's go out from the task list instead (see releaseOrchHeld).
+        if (!this.view.popout) for (const to of [...new Set(this.held.map((h) => h.to))]) {
           const state = this.state(to);
           if (state === "idle" || state === "done") await this.release(to, cx);
         }
@@ -935,14 +1011,7 @@ export default class Tasks extends View {
     try {
       const about = this.view.kind === "task" && to === "drovr-orchestrator";
       const text = about ? `About task ${this.view.id} (${this.view.name}): ${message}` : message;
-      // Claude shows some questions without hc counting it as blocked; typed text and Enter would answer them.
-      const screen = await exec("hc", ["read", to, "--lines", "40"], { on: this.view.on, timeout: 10000 });
-      // Only Claude has these; a Codex agent showing the words (in a diff, say) is not asking. The orchestrator's
-      // kind isn't known here, so it is checked either way.
-      const codex = this.agents.find((a) => a.terminal === to)?.kind === "codex";
-      if (screen.code === 0 && !codex && screen.stdout.slice(-800).includes("Enter to confirm")) throw new Error("it is showing a question; answer it in its terminal first");
-      const r = await exec("hc", ["send", to, "--", text], { on: this.view.on, timeout: 30000 });
-      if (r.code !== 0) throw new Error(r.stderr.trim() || "hc send failed");
+      await deliverText(this.view.on, to, text, this.agents.find((a) => a.terminal === to)?.kind === "codex");
       this.said = null;
       return true;
     } catch (e) {
@@ -1057,7 +1126,8 @@ export default class Tasks extends View {
       .font_family(String(settings()?.font_family || "JetBrains Mono")) // Herdr's terminal font, so the chat matches it
       // The name, and the one switch: the chat, or the agent's terminal. Drawn by the pane header instead in the
       // drovr layout, where it sits on the terminal too.
-      .when(!headerSwitch(), (el) => el.child(h_flex().px(12).pt(8).pb(6).gap(6).items_center().border_b_1().border_color(c.input).bg(c.chrome)
+      // The orchestrator's window has its own title bar with the switch.
+      .when(!headerSwitch() && !this.view.popout, (el) => el.child(h_flex().px(12).pt(8).pb(6).gap(6).items_center().border_b_1().border_color(c.input).bg(c.chrome)
         .child(div().flex_1().min_w(0).truncate().font_semibold().child(this.view.kind === "orchestrator" ? "Orchestrator" : this.view.name))
         .child(small("mode-chat", "Chat", () => this.showChat(), chatting))
         .child(small("mode-terminal", "Terminal", () => this.showTerminal(), !chatting))))
