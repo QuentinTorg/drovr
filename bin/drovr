@@ -1530,7 +1530,7 @@ def judge(prs, verdicts):
 PR_CREATE = re.compile(r"""\bgh\W{1,6}pr\W{1,6}create\b""")  # gh pr create, as a command line or as an argument list
 # What gh pr create prints: the new link alone on its line. A link inside other text (a list, a quote) is not one it made.
 # Its line may open a JSON string, as a tool's output inside a log record ("output":"<link>\n...).
-MADE_URL = re.compile(r"""^(?:.*?"(?:output|aggregated_output|text)":\s*")?["\s]*(https://[^\s/"]+/[^\s/"]+/[^\s/"]+/pull/\d+)["\s]*$""", re.M)
+MADE_URL = re.compile(r"""^(?:.*?"(?:output|aggregated_output|text)":\s*")?["\s]*(https://[^\s/"]+/[^\s/"]+/[^\s/"]+/pull/\d+)["\s}\]]*$""", re.M)
 
 
 def _unescaped(text):
@@ -1549,7 +1549,7 @@ def agents_created_prs(task):
         log = ag.get("log")
         if not log or not os.path.exists(log):
             continue
-        key = f"{ag['terminal']}@{ag.get('started')}"
+        key = log  # by the file: an adopted agent's record moves on to a new session's log, which starts over
         at, pending = (task.get("pr_scans") or {}).get(key) or (0, [])
         if os.path.getsize(log) < at:
             at, pending = 0, []  # a new file in its place
@@ -1575,7 +1575,10 @@ def agents_created_prs(task):
                     elif cid not in pending or out is None:
                         continue
                     pending.discard(cid)
-                    found += [u for u in MADE_URL.findall(_unescaped(out)) if u not in found]
+                    text = _unescaped(out)
+                    if "already exists" in text:
+                        continue  # gh refused: it prints the PR that is already there for that branch, maybe someone else's
+                    found += [u for u in MADE_URL.findall(text) if u not in found]
         scans[key] = [at, sorted(pending)]
     if scans != (task.get("pr_scans") or {}) or found != (task.get("created_prs") or []):
         update(task["id"], lambda t: t.update(pr_scans=scans, created_prs=found))
@@ -1644,7 +1647,9 @@ def refresh_prs(task):
             continue
         # Else opened since the task began, and by you: a colleague's PR an agent rebased onto is theirs, not this task's.
         me = gh_login(urllib.parse.urlsplit(url).hostname)
-        if url in prs or url in made or (p["createdAt"] >= task["created"] and (not me or (p.get("author") or {}).get("login") == me)):
+        if not me and url not in prs and url not in made:
+            continue  # who you are there is unknown for now: neither taken nor turned down, asked again next time
+        if url in prs or url in made or (p["createdAt"] >= task["created"] and (p.get("author") or {}).get("login") == me):
             found.append(p)
         else:
             turned_down.add(url)
@@ -1692,14 +1697,18 @@ def refresh_prs(task):
     update(task["id"], change)
 
 
-@functools.cache
+_logins = {}
+
+
 def gh_login(host="github.com"):
     """The account gh acts as on a GitHub server, or None if it can't say. Per server: you may be QuentinTorg on
     github.com and someone else on an enterprise server, and asking only github.com turned down all your PRs there."""
-    with contextlib.suppress(subprocess.TimeoutExpired):
-        r = sh("gh", "api", "user", "--hostname", host, "-q", ".login", check=False, timeout=30)
-        return r.stdout.strip() or None if r.returncode == 0 else None
-    return None
+    if host not in _logins:  # only an answer is kept: a server not reachable yet is asked again next time
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            r = sh("gh", "api", "user", "--hostname", host, "-q", ".login", check=False, timeout=30)
+            if r.returncode == 0 and r.stdout.strip():
+                _logins[host] = r.stdout.strip()
+    return _logins.get(host)
 
 
 def cmd_prs(a):
