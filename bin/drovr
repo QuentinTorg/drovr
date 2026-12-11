@@ -983,15 +983,17 @@ def refresh(task_id, settle, tries=2, force=False):
         if status["next"] == "orchestrator":
             wake_orchestrator(task_id)
     elif tries > 1:
-        refresh(task_id, False, tries - 1)  # look again on top of what was written meanwhile
+        refresh(task_id, False, tries - 1, force=force)  # look again on top of what was written meanwhile
 
 
 def cmd_status(a):
-    # A reading asked for by refresh_prs is forced: nothing new in the chat, which is the point. Taken off first, so
-    # a reading that fails isn't asked for again (the error mark has its own retry).
-    asked = update(a.task, lambda t: t.pop("recheck", None) or False) is not None
+    # A reading asked for by refresh_prs is forced: nothing new in the chat, which is the point. Taken off only once
+    # it has been read, so one that fails is asked for again (the watcher's pass retries tasks with the mark).
+    asked = bool((load(a.task) or {}).get("recheck"))
     try:
         refresh(a.task, a.settle, force=a.force or asked)
+        if asked:
+            update(a.task, lambda t: t.pop("recheck", None) or False)
     except Exception as e:  # leave a mark on the task instead of a status that is silently out of date
         msg = f"{type(e).__name__}: {e}"[:300]
         update(a.task, lambda t: False if t.get("parked") else t.update(error=msg))
