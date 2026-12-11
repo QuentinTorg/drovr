@@ -32,7 +32,7 @@ def a_key(k):
     k = str(k)
     base = re.sub(r"^(ctrl|alt|shift)\+", "", k)
     return base in NAMED or (len(base) == 1 and base.isprintable())
-VERBS = {"park", "resume", "continue", "close", "allow"}
+VERBS = {"park", "resume", "continue", "close", "allow", "attach"}
 
 
 def run(*cmd, timeout=60):
@@ -394,6 +394,10 @@ class Handler(BaseHTTPRequestHandler):
                     extra = [body["what"]] + (["--off"] if body.get("off") else [])
                 if verb == "close" and body.get("force"):
                     extra = ["--force"]
+                if verb == "attach":  # from the page only taking one off: one of the task's own, by its URL
+                    if not body.get("drop") or str(body.get("pr")) not in {p["url"] for p in t.get("prs") or []}:
+                        return self.reply(400, {"error": "not one of this task's pull requests"})
+                    extra = [str(body["pr"]), "--drop"]
                 code, out, err = run(DROVR, verb, t["id"], *extra, timeout=120)
                 return self.reply(200, {"ok": True}) if code == 0 else self.reply(400, {"error": err})
             if path in ("/api/merge", "/api/ready", "/api/update"):

@@ -1620,8 +1620,10 @@ def refresh_prs(task):
     # A submodule gh cannot read (not on GitHub, no access) must not stop the rest; its pull requests keep their last state.
     listed = {d: v for d, v in listed.items() if v is not None}
     verdicts = {r["pr"]: r["verdict"] for r in (task.get("status") or {}).get("reviews") or []}
-    prs = {p["url"]: p for p in task.get("prs") or []}  # one too old for GitHub's list keeps its last state
-    found = [p for d, ps in listed.items() for p in ps if p["headRefName"] in places[d]]
+    # What you said (drovr attach) goes over what drovr finds: never one you took off, always one you put on.
+    attached, detached = task.get("attached") or [], set(task.get("detached") or [])
+    prs = {p["url"]: p for p in task.get("prs") or [] if p["url"] not in detached}  # one too old for GitHub's list keeps its last state
+    found = [p for d, ps in listed.items() for p in ps if p["headRefName"] in places[d] and p["url"] not in detached]
     # Pull requests its agents linked, looked up one by one: only ones opened since the task began and not another
     # task's, since an agent also links others' work. A merged or closed one keeps its last state.
     by_branch = {p["url"] for p in found}
@@ -1631,8 +1633,9 @@ def refresh_prs(task):
     rejected, turned_down = set(task.get("turned_down") or []), set()
     # What its own agents opened with gh pr create is the task's, whoever's name GitHub gives it and whenever.
     made = agents_created_prs(task)
-    for url in made + [u for u in (task.get("status") or {}).get("linked") or [] if u not in made]:
-        if url in by_branch or url in others or (url in rejected and url not in made) or (url in prs and prs[url]["state"] not in ("open", "draft")):
+    for url in dict.fromkeys(attached + made + ((task.get("status") or {}).get("linked") or [])):
+        if url in detached or url in by_branch or (url in others and url not in attached) or (url in rejected and url not in made + attached) \
+                or (url in prs and prs[url]["state"] not in ("open", "draft")):
             continue
         try:
             r = sh("gh", "pr", "view", url, "--json", "number,url,state,isDraft,headRefName,baseRefName,isCrossRepository,"
@@ -1647,9 +1650,9 @@ def refresh_prs(task):
             continue
         # Else opened since the task began, and by you: a colleague's PR an agent rebased onto is theirs, not this task's.
         me = gh_login(urllib.parse.urlsplit(url).hostname)
-        if not me and url not in prs and url not in made:
+        if not me and url not in prs and url not in made and url not in attached:
             continue  # who you are there is unknown for now: neither taken nor turned down, asked again next time
-        if url in prs or url in made or (p["createdAt"] >= task["created"] and (p.get("author") or {}).get("login") == me):
+        if url in prs or url in made or url in attached or (p["createdAt"] >= task["created"] and (p.get("author") or {}).get("login") == me):
             found.append(p)
         else:
             turned_down.add(url)
@@ -1658,7 +1661,7 @@ def refresh_prs(task):
     for p in found:
         if p.get("isCrossRepository"):
             continue
-        if p["state"] != "OPEN" and (p.get("closedAt") or "~") < task["created"] and p["url"] not in prs:
+        if p["state"] != "OPEN" and (p.get("closedAt") or "~") < task["created"] and p["url"] not in prs and p["url"] not in attached:
             continue  # done before the task began: an earlier use of the same branch name
         checks = {c.get("conclusion") or c.get("state") or c.get("status") for c in p.get("statusCheckRollup") or []}
         prs[p["url"]] = {
@@ -1984,6 +1987,42 @@ def cmd_merge(a):
     refresh_prs(load(task["id"]))
 
 
+def pr_url(task, pr):
+    """A pull request given as its URL, or as its number: looked up in the task's repo, or among its listed ones."""
+    if PR_URL.fullmatch(pr):
+        return pr
+    if not pr.lstrip("#").isdigit():
+        sys.exit(f"drovr: '{pr}' is not a pull request URL or number")
+    n = pr.lstrip("#")
+    listed = [p["url"] for p in task.get("prs") or [] if str(p["number"]) == n]
+    if len(listed) == 1:
+        return listed[0]
+    if len(listed) > 1:
+        sys.exit(f"drovr: '{task['id']}' has more than one #{n}; give its URL: {', '.join(listed)}")
+    r = sh("gh", "pr", "view", n, "--json", "url", "-q", ".url", cwd=task["repo"], check=False, timeout=60)
+    if r.returncode or not r.stdout.strip():
+        sys.exit(f"drovr: no #{n} in {task['repo']}; give its URL")
+    return r.stdout.strip()
+
+
+def cmd_attach(a):
+    """Say which pull requests are the task's, over drovr's own finding by branch and link: one it reviews or took
+    over, or one found by mistake. Kept in the record, so the next lookup keeps to it."""
+    task = load(a.task)
+    url = pr_url(task, a.pr)
+
+    def change(t):
+        on, off = set(t.get("attached") or []), set(t.get("detached") or [])
+        (on.discard if a.drop else on.add)(url)
+        (off.add if a.drop else off.discard)(url)
+        t["attached"], t["detached"] = sorted(on), sorted(off)
+        if a.drop:
+            t["prs"] = [p for p in t.get("prs") or [] if p["url"] != url]
+    update(task["id"], change)
+    print(f"{task['id']}: {url} {'is not its pull request' if a.drop else 'is its pull request'}")
+    refresh_prs(load(task["id"]))
+
+
 def close_problems(task):
     """What closing would lose: uncommitted work, or commits that exist only in this worktree. Empty if nothing."""
     wt, problems = task["worktree"], []
@@ -2113,6 +2152,10 @@ def main():
     s = sub.add_parser("merge", help="merge one of a task's pull requests the configured way, if the task allows it")
     s.add_argument("task"); s.add_argument("pr", help="its URL, or its number when unambiguous")
     s.set_defaults(fn=cmd_merge)
+
+    s = sub.add_parser("attach", help="make a pull request the task's: one it reviews or took over (--drop: not the task's, though found)")
+    s.add_argument("task"); s.add_argument("pr", help="its URL, or its number in the task's repo"); s.add_argument("--drop", action="store_true")
+    s.set_defaults(fn=cmd_attach)
 
     s = sub.add_parser("close", help="end a task: agents, worktree, record"); s.add_argument("task"); s.add_argument("--force", action="store_true"); s.set_defaults(fn=cmd_close)
 
