@@ -21,6 +21,11 @@ const working = (t) => /( working| finished)$/.test(t.doing ?? ""); // finished:
 // Only a working agent spins; one that has just finished waits a few seconds for its summary, and spinning on through
 // that looked as if it was still at work.
 const spinning = (t) => (t.doing ?? "").endsWith(" working");
+// The orchestrators, one per machine, with what each is doing as Herdr sees it (working, blocked, idle, done).
+const orchestrators = () => terminals().filter((x) => x.name === "drovr-orchestrator").map((x) => {
+  const addr = String(x.address ?? "");
+  return { on: addr.includes("/") ? addr.split("/")[0] : null, state: x.status ?? x.state ?? null };
+}).sort((a, b) => (a.on ?? "").localeCompare(b.on ?? ""));
 const blocked = (t) => (t.doing ?? "").endsWith(" blocked");
 // Where a task stands, for sorting by status: it needs you, it is under way, or nothing is left but closing it.
 // A working agent's task is under way even if its last summary asked you something: that summary is a turn behind.
@@ -238,7 +243,7 @@ export default class Tasks extends View {
     this.frame = 0;
     // Only redraws while something works, and slowly: mods draw on the window's own thread, so every redraw of
     // the list delays typing in every terminal.
-    cx.timer.every(500, (cx) => { if (this.tasks.some(spinning)) { this.frame++; cx.notify(); } });
+    cx.timer.every(500, (cx) => { if (this.tasks.some(spinning) || orchestrators().some((o) => o.state === "working")) { this.frame++; cx.notify(); } });
     this.ticks = 0;
     cx.timer.every(EVERY, (cx) => {
       // Less often while the window is in the background, but still fresh when you come back.
@@ -287,7 +292,7 @@ export default class Tasks extends View {
       const looked = shared("drovr-seen") ?? {};
       const fresh = this.tasks.filter((t) => !(seenKey(t.on, t.id) in looked));
       if (fresh.length) { for (const t of fresh) looked[seenKey(t.on, t.id)] = Date.now(); setShared("drovr-seen", looked); }
-      const seen = JSON.stringify([this.tasks, this.problem, this.settings, this.web, looked]);
+      const seen = JSON.stringify([this.tasks, this.problem, this.settings, this.web, looked, orchestrators()]); // its spinner starts and stops
       if (seen !== this.seen) { this.seen = seen; cx.notify(); }
       this.name(this.tasks);
       await this.releaseOrchHeld(cx);
@@ -464,10 +469,7 @@ export default class Tasks extends View {
     if (this.bar) return this.renderBar();
     const c = theme();
     const here = focused()?.tab; // the open task's row is lit while its tab is the shown one
-    const orchs = terminals().filter((x) => x.name === "drovr-orchestrator").map((x) => {
-      const addr = String(x.address ?? "");
-      return { on: addr.includes("/") ? addr.split("/")[0] : null };
-    }).sort((a, b) => (a.on ?? "").localeCompare(b.on ?? ""));
+    const orchs = orchestrators();
     const all = this.tasks.map((t) => ({ ...t, key: `${t.on ?? ""}:${t.id}` }));
     const tasks = all.filter((t) => t.mark !== "parked");
     const parked = all.filter((t) => t.mark === "parked");
@@ -672,7 +674,10 @@ export default class Tasks extends View {
         .text_color(c.muted).hover((el) => el.bg(c.hover))
         .on_click((_e, cx) => { this.said = popOrchestrator(o.on ?? null); cx.notify(); })
         .child(div().flex_none().w(10).child("✦"))
-        .child(div().child(orchs.length > 1 ? `Orchestrator · ${o.on ?? "this computer"}` : "Orchestrator"))))
+        .child(div().child(orchs.length > 1 ? `Orchestrator · ${o.on ?? "this computer"}` : "Orchestrator"))
+        // As a task's row: the spinner while it works, ? while it asks something.
+        .when(o.state === "working" || o.state === "blocked", (el) => el.child(div().flex_none().w(10)
+          .text_color(o.state === "blocked" ? c.blocked : c.muted).child(o.state === "blocked" ? "?" : SPIN[(this.frame ?? 0) % SPIN.length])))))
       .when(!!this.said, (el) => el.child(div().px(10).py(4).text_size(12).text_color(c.blocked).child(this.said)))
       .when(all.some((t) => t.watched === false), (el) => el.child(div().px(10).py(4).text_size(12).text_color(c.blocked)
         .child(`Nothing is watching${all.some((t) => t.on) ? ` on ${[...new Set(all.filter((t) => t.watched === false).map((t) => t.on ?? "this computer"))].join(", ")}` : ""}, so this list is not kept up to date.`))
