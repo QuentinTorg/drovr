@@ -1616,26 +1616,43 @@ def tool_parts(r):
             yield b.get("tool_use_id"), None, json.dumps(b.get("content"))
 
 
-def named_prs(task):
-    """The status job's pull requests for the task as URLs. A #number is the task's repo's, looked up once."""
-    known = dict(task.get("named_urls") or {})
+def named_prs(task, known_urls, places):
+    """The status job's pull requests for the task as URLs.
+
+    A #number is one the task already knows by another way (its branches, its agents, a link), whatever its repo;
+    else it is looked up in the task's repo and each submodule it has a branch in, and kept only if exactly one
+    has it. Looked up in the task's repo alone, a submodule's #645 came out as the main repo's #645, someone else's.
+    """
+    known = dict(task.get("named_numbers") or {})
     out = []
     for x in (task.get("status") or {}).get("named") or []:
         if x.startswith("http"):
             out.append(x)
             continue
+        n = x.lstrip("#")
+        mine = sorted({u for u in known_urls if u.rsplit("/", 1)[1] == n})
+        if mine:
+            out += mine if len(mine) == 1 else []  # in two repos the task knows: no telling which was meant
+            continue
         if x not in known:
-            try:
-                r = sh("gh", "pr", "view", x.lstrip("#"), "--json", "url", "-q", ".url", cwd=task["repo"], check=False, timeout=60)
-            except (OSError, subprocess.TimeoutExpired):
-                continue  # GitHub unreachable: ask next time
-            if r.returncode and "Could not resolve" not in (r.stderr or ""):
-                continue  # not a "no such PR": a network error, so ask next time
-            known[x] = r.stdout.strip() or None
+            hits, failed = [], False
+            for d in dict.fromkeys([task["repo"], *places]):
+                try:
+                    r = sh("gh", "pr", "view", n, "--json", "url", "-q", ".url", cwd=d, check=False, timeout=60)
+                except (OSError, subprocess.TimeoutExpired):
+                    failed = True
+                    break
+                if r.returncode and "Could not resolve" not in (r.stderr or ""):
+                    failed = True  # not a "no such PR": a network error
+                    break
+                hits += [r.stdout.strip()] if r.stdout.strip() else []
+            if failed:
+                continue  # ask next time
+            known[x] = hits[0] if len(hits) == 1 else None
         if known[x]:
             out.append(known[x])
-    if known != (task.get("named_urls") or {}):
-        update(task["id"], lambda t: t.update(named_urls=known))
+    if known != (task.get("named_numbers") or {}):
+        update(task["id"], lambda t: t.update(named_numbers=known))
     return out
 
 
@@ -1668,10 +1685,16 @@ def refresh_prs(task):
     rejected, turned_down = set(task.get("turned_down") or []), set()
     # What its own agents opened with gh pr create is the task's, whoever's name GitHub gives it and whenever.
     made = agents_created_prs(task)
+    linked = (task.get("status") or {}).get("linked") or []
     # The ones the status job says are the task's (written, reviewed or carried on), whoever opened them.
-    named = named_prs(task)
+    named = named_prs(task, set(by_branch) | set(prs) | set(made) | set(attached) | set(linked), places)
+    # Once (the old named_urls): drop ones a #number wrongly gave from the main repo, unless found another way.
+    for url in set((task.get("named_urls") or {}).values()) - {None} - by_branch - set(made) - set(attached) - set(linked) - set(named):
+        prs.pop(url, None)
+    if "named_urls" in task:
+        update(task["id"], lambda t: t.pop("named_urls", None))
     made = made + [u for u in named if u not in made]
-    for url in dict.fromkeys(attached + made + ((task.get("status") or {}).get("linked") or [])):
+    for url in dict.fromkeys(attached + made + linked):
         if url in detached or url in by_branch or (url in others and url not in attached) or (url in rejected and url not in made + attached) \
                 or (url in prs and prs[url]["state"] not in ("open", "draft")):
             continue
