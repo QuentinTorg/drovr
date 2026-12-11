@@ -4,7 +4,7 @@
 One file per task in the state folder. Everything else (viewer, orchestrator)
 only reads those files. No dependencies beyond Python and the hc and codex CLIs (claude too, for Claude agents).
 """
-import argparse, contextlib, fcntl, functools, glob, json, os, re, shlex, shutil, subprocess, sys, tempfile, time, uuid
+import argparse, contextlib, fcntl, functools, glob, json, os, re, shlex, shutil, subprocess, sys, tempfile, time, urllib.parse, uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -1527,6 +1527,80 @@ def judge(prs, verdicts):
     return sorted(prs, key=lambda p: (p["state"] not in ("open", "draft"), depth(p) if (pr_repo(p), p["head"]) in live else 0, p["number"]))
 
 
+PR_CREATE = re.compile(r"""\bgh\W{1,6}pr\W{1,6}create\b""")  # gh pr create, as a command line or as an argument list
+# What gh pr create prints: the new link alone on its line. A link inside other text (a list, a quote) is not one it made.
+# Its line may open a JSON string, as a tool's output inside a log record ("output":"<link>\n...).
+MADE_URL = re.compile(r"""^(?:.*?"(?:output|aggregated_output|text)":\s*")?["\s]*(https://[^\s/"]+/[^\s/"]+/[^\s/"]+/pull/\d+)["\s]*$""", re.M)
+
+
+def _unescaped(text):
+    """Output as it was printed: a tool's output is often JSON inside JSON, its newlines written as \\n."""
+    for _ in range(3):
+        text = text.replace("\\\\", "\\").replace("\\n", "\n").replace('\\"', '"')
+    return text
+
+
+def agents_created_prs(task):
+    """Pull requests the task's agents opened: the links gh pr create printed. Each log is read on from where the
+    last look stopped (kept in the record with any create still waiting for its output), so a long log costs once."""
+    found = list(task.get("created_prs") or [])
+    scans = {}
+    for ag in task["agents"]:
+        log = ag.get("log")
+        if not log or not os.path.exists(log):
+            continue
+        key = f"{ag['terminal']}@{ag.get('started')}"
+        at, pending = (task.get("pr_scans") or {}).get(key) or (0, [])
+        if os.path.getsize(log) < at:
+            at, pending = 0, []  # a new file in its place
+        pending = set(pending)
+        with open(log, "rb") as f:
+            f.seek(at)
+            for raw in f:
+                if not raw.endswith(b"\n"):
+                    break  # still being written: read it next time
+                at += len(raw)
+                line = raw.decode(errors="ignore")
+                if "create" not in line and "pull/" not in line:
+                    continue
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                for cid, cmd, out in tool_parts(r):
+                    if cmd is not None and PR_CREATE.search(_unescaped(cmd)):
+                        if out is None:
+                            pending.add(cid)
+                            continue
+                    elif cid not in pending or out is None:
+                        continue
+                    pending.discard(cid)
+                    found += [u for u in MADE_URL.findall(_unescaped(out)) if u not in found]
+        scans[key] = [at, sorted(pending)]
+    if scans != (task.get("pr_scans") or {}) or found != (task.get("created_prs") or []):
+        update(task["id"], lambda t: t.update(pr_scans=scans, created_prs=found))
+    return found
+
+
+def tool_parts(r):
+    """A log record's tool calls and results as (call id, command text or None, output text or None)."""
+    p = r.get("payload") or {}
+    if p.get("call_id"):  # Codex: a call, or its output
+        if "output" in p:
+            yield p["call_id"], None, json.dumps(p["output"])
+        else:
+            yield p["call_id"], json.dumps(p.get("arguments") or p.get("input") or ""), None
+    item = p.get("item") or {}
+    if item.get("type") == "CommandExecution" and "aggregated_output" in item:  # Codex: a command and its output at once
+        yield item.get("id"), json.dumps(item.get("command")), str(item["aggregated_output"])
+    c = (r.get("message") or {}).get("content")
+    for b in c if isinstance(c, list) else []:  # Claude: tool_use in its message, tool_result in the reply
+        if isinstance(b, dict) and b.get("type") == "tool_use":
+            yield b.get("id"), json.dumps(b.get("input")), None
+        elif isinstance(b, dict) and b.get("type") == "tool_result":
+            yield b.get("tool_use_id"), None, json.dumps(b.get("content"))
+
+
 def refresh_prs(task):
     """Find the task's pull requests by its branches and note what each waits for. No model."""
     if not os.path.isdir(task["repo"]):
@@ -1550,10 +1624,12 @@ def refresh_prs(task):
     by_branch = {p["url"] for p in found}
     others = {p["url"] for t in all_tasks() if t["id"] != task["id"] for p in t.get("prs") or []}
     # Ones turned down before are not asked about again: an agent linking older work would cost a lookup per turn.
-    rejected, turned_down = set(task.get("rejected_links") or []), set()
-    me = gh_login()
-    for url in (task.get("status") or {}).get("linked") or []:
-        if url in by_branch or url in others or url in rejected or (url in prs and prs[url]["state"] not in ("open", "draft")):
+    # (A new key: the old one, rejected_links, holds ones wrongly turned down when only github.com's login was known.)
+    rejected, turned_down = set(task.get("turned_down") or []), set()
+    # What its own agents opened with gh pr create is the task's, whoever's name GitHub gives it and whenever.
+    made = agents_created_prs(task)
+    for url in made + [u for u in (task.get("status") or {}).get("linked") or [] if u not in made]:
+        if url in by_branch or url in others or (url in rejected and url not in made) or (url in prs and prs[url]["state"] not in ("open", "draft")):
             continue
         try:
             r = sh("gh", "pr", "view", url, "--json", "number,url,state,isDraft,headRefName,baseRefName,isCrossRepository,"
@@ -1566,13 +1642,14 @@ def refresh_prs(task):
             p = None
         if not p:
             continue
-        # Opened since the task began, and by you: a colleague's PR an agent rebased onto is theirs, not this task's.
-        if url in prs or (p["createdAt"] >= task["created"] and (not me or (p.get("author") or {}).get("login") == me)):
+        # Else opened since the task began, and by you: a colleague's PR an agent rebased onto is theirs, not this task's.
+        me = gh_login(urllib.parse.urlsplit(url).hostname)
+        if url in prs or url in made or (p["createdAt"] >= task["created"] and (not me or (p.get("author") or {}).get("login") == me)):
             found.append(p)
         else:
             turned_down.add(url)
     if turned_down:
-        update(task["id"], lambda t: t.update(rejected_links=sorted(set(t.get("rejected_links") or []) | turned_down)))
+        update(task["id"], lambda t: t.update(turned_down=sorted(set(t.get("turned_down") or []) | turned_down)))
     for p in found:
         if p.get("isCrossRepository"):
             continue
@@ -1616,10 +1693,11 @@ def refresh_prs(task):
 
 
 @functools.cache
-def gh_login():
-    """The GitHub account gh acts as, or None if it can't say."""
+def gh_login(host="github.com"):
+    """The account gh acts as on a GitHub server, or None if it can't say. Per server: you may be QuentinTorg on
+    github.com and someone else on an enterprise server, and asking only github.com turned down all your PRs there."""
     with contextlib.suppress(subprocess.TimeoutExpired):
-        r = sh("gh", "api", "user", "-q", ".login", check=False, timeout=30)
+        r = sh("gh", "api", "user", "--hostname", host, "-q", ".login", check=False, timeout=30)
         return r.stdout.strip() or None if r.returncode == 0 else None
     return None
 
