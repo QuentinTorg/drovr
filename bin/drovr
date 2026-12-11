@@ -987,8 +987,11 @@ def refresh(task_id, settle, tries=2, force=False):
 
 
 def cmd_status(a):
+    # A reading asked for by refresh_prs is forced: nothing new in the chat, which is the point. Taken off first, so
+    # a reading that fails isn't asked for again (the error mark has its own retry).
+    asked = update(a.task, lambda t: t.pop("recheck", None) or False) is not None
     try:
-        refresh(a.task, a.settle, force=a.force)
+        refresh(a.task, a.settle, force=a.force or asked)
     except Exception as e:  # leave a mark on the task instead of a status that is silently out of date
         msg = f"{type(e).__name__}: {e}"[:300]
         update(a.task, lambda t: False if t.get("parked") else t.update(error=msg))
@@ -1771,7 +1774,14 @@ def refresh_prs(task):
         elif busy and new and not live and prev.get("flagged") and not guards(prev.get("ask") or ""):
             # The held question is out of date all the same; the next status reading says what's next.
             t["status"] = {**prev, "flagged": False, "updated": now()}
-    return update(task["id"], change)  # the record as written: something changed
+        # A step that reached no agent is put right by the task's next status reading, which waits for an agent's turn;
+        # a quiet task kept it for hours. Its pull requests changing (a push, an update from main, checks) is reason to
+        # look: the watcher reads the status again as the task's own job (see cmd_watch). Once per message, so a step
+        # that is lost again with the same words isn't sent again on every change in the checks.
+        ask = (t.get("status") or {}).get("ask") or ""
+        if NO_AGENT in ask and t.get("rechecked") != ask:
+            t.update(recheck=True, rechecked=ask)
+    update(task["id"], change)
 
 
 _logins = {}
@@ -1790,13 +1800,7 @@ def gh_login(host="github.com"):
 
 def cmd_prs(a):
     for task in all_tasks():
-        now_task = refresh_prs(task)
-        # A step that reached no agent is put right by the task's next status reading, which waits for an agent's turn;
-        # a quiet task kept it for hours. Its pull requests changing (a push, a merge from main, checks) is reason to
-        # look. Here, in the background job, not in attach or merge, whose callers wait; and on the record as written.
-        if now_task and NO_AGENT in (now_task.get("status") or {}).get("ask", ""):
-            with contextlib.suppress(Exception, SystemExit):  # a status that can't be read now waits for the next turn
-                refresh(task["id"], False, force=True)
+        refresh_prs(task)
 
 
 def pr_text(task):
@@ -1949,7 +1953,7 @@ def cmd_watch(a):
                 if a.orchestrator:
                     start(ORCHESTRATOR)
                 for task in all_tasks():
-                    if task.get("error"):  # a status job failed (model or network); try again
+                    if task.get("error") or task.get("recheck"):  # a status job failed (model or network), or the PRs asked
                         start(task["id"])
             try:
                 ev = json.loads(line).get("params") or {}
