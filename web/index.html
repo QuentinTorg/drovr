@@ -740,14 +740,17 @@ if (window.visualViewport) {
   const fit = () => {
     // Keep the chat's end in view when the keyboard opens (the chat gets shorter) and the box within its new room.
     const sc = $("#chat .scroll"), atEnd = sc && sc.scrollHeight - sc.scrollTop - sc.clientHeight < 60;
-    $("#app").style.height = `${visualViewport.height}px`; window.scrollTo(0, 0);
+    $("#app").style.height = `${visualViewport.height}px`; home();
     const box = $("#box"); if (box) grow(box);
     if (atEnd) sc.scrollTop = sc.scrollHeight;
     // With the keyboard up the home-bar margin sits above the keyboard as a gap; drop it then.
     document.body.classList.toggle("kb", visualViewport.height < window.innerHeight - 120);
   };
   visualViewport.addEventListener("resize", fit);
-  visualViewport.addEventListener("scroll", () => window.scrollTo(0, 0));
+  // Only when the page has really moved: scrolling it back on every viewport event while the keyboard is up moved
+  // the page under a finger mid-tap, and iOS drops a tap whose target moved, so Send sometimes did nothing.
+  const home = () => { if (window.scrollX || window.scrollY) window.scrollTo(0, 0); };
+  visualViewport.addEventListener("scroll", home);
 }
 
 // The text's height plus the border (the box is border-box), so a few lines never show a scrollbar.
@@ -960,6 +963,11 @@ document.addEventListener("submit", async (ev) => {
     const agent = chatAgents(r).find((a) => a.role === shownRole(r));
     if ((!typed && !atts.length) || !agent || S.sending) return;
     S.sending = true;
+    // Seen to be going: a send can take a while (hc waits out a draft typed in that terminal), and a button that
+    // looked the same until then read as a tap that did not land. The chat is redrawn once it is done.
+    const buttons = [...ev.target.querySelectorAll("button[type=submit]")];
+    buttons.forEach((b) => { b.disabled = true; });
+    if (ev.submitter) ev.submitter.textContent = "Sending…";
     try {
       // Attached images go as their paths on the computer, one per line, which agents open as images.
       const paths = await Promise.all(atts.map((a) => a.done));
@@ -974,7 +982,8 @@ document.addEventListener("submit", async (ev) => {
       S.err = null; S.jump = true;
     } catch (e) { S.err = e.message; }
     finally { S.sending = false; }
-    await tick();
+    S.chatHtml = null; // drawn again, buttons and any error with it, even while the box keeps the keyboard up
+    await tick(); if (typing()) renderChat();
   }
   if (ev.target.id === "addform") {
     const f = new FormData(ev.target);
