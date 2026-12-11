@@ -79,6 +79,9 @@
   .tab.on { background:var(--sel); color:var(--fg); }
   .tab .st { font-size:11px; color:var(--dim); margin-left:4px; }
   .msgs { padding:8px 12px 12px; display:flex; flex-direction:column; }
+  /* Every row at most the chat's width, breaking a long path, hash or link where it must: a working note or a status
+     line with one ran past the screen, and the whole chat scrolled sideways. Code blocks scroll on their own. */
+  .msgs > * { max-width:100%; min-width:0; overflow-wrap:anywhere; }
   .who { font-size:12px; color:var(--dim); margin:12px 4px 3px; }
   .who b { color:var(--muted); font-weight:600; }
   .bub { max-width:min(85%, 760px); padding:8px 12px; border-radius:14px; background:var(--hover); overflow-wrap:anywhere; }
