@@ -229,6 +229,7 @@ export default class Tasks extends View {
     this.problem = null;
     this.open = null; // the task whose summary is shown
     this.parked = false; // whether the parked tasks are unfolded
+    this.older = false; // whether tasks done for over a day are unfolded
     this.sort = shared("drovr-sort") ?? "status"; // "status": needs you, in progress, done; "repo": by repo
     this.settings = null; // machine -> its drovr settings, read while the settings are unfolded
     this.said = null; // what the last park or resume answered, if it failed
@@ -460,6 +461,9 @@ export default class Tasks extends View {
     const all = this.tasks.map((t) => ({ ...t, key: `${t.on ?? ""}:${t.id}` }));
     const tasks = all.filter((t) => t.mark !== "parked");
     const parked = all.filter((t) => t.mark === "parked");
+    // Done for over a day (nothing new from it since): folded away, still there to unfold.
+    const stale = (t) => stage(t) === "done" && Date.now() - Math.max(latest(t), Date.parse(t.status?.updated ?? "") || 0) > 864e5;
+    const older = tasks.filter(stale);
 
     // A pull request in one of three colours. Green: nothing but your merge stands before it. Red: something to fix
     // (conflicts, failing checks, changes asked for), approved or not. Dim: waiting on something else (checks
@@ -498,7 +502,7 @@ export default class Tasks extends View {
     const where = (t) => `${t.repo_name}\n${t.on ?? ""}`;
     const machinesShown = new Set(all.map((t) => t.on ?? "")).size > 1;
     const needs = (repo) => need.some((t) => where(t) === repo);
-    const repos = [...new Set(tasks.map(where))].sort((a, b) => needs(b) - needs(a) || a.localeCompare(b));
+    const repos = [...new Set(tasks.filter((t) => !stale(t)).map(where))].sort((a, b) => needs(b) - needs(a) || a.localeCompare(b));
 
     // Tasks on another machine carry its name in a small tag; this computer's go untagged.
     const onMachine = (on) => div().flex_none().px(5).rounded(4).bg(c.hover).text_size(10).text_color(c.muted).child(on);
@@ -613,7 +617,7 @@ export default class Tasks extends View {
     };
 
     const group = (repo) => {
-      const ts = tasks.filter((t) => where(t) === repo)
+      const ts = tasks.filter((t) => where(t) === repo && !stale(t))
         .sort((a, b) => (ORDER[a.mark] ?? 3) - (ORDER[b.mark] ?? 3) || a.name.localeCompare(b.name));
       const n = ts.filter((t) => t.mark === "you" || t.mark === "error").length;
       return v_flex().gap(1)
@@ -628,11 +632,17 @@ export default class Tasks extends View {
     const STAGES = [["you", "Needs you", c.accent], ["merge", "Ready to merge", c.done], ["busy", "In progress", c.muted], ["done", "Done", c.done]];
     const stageGroup = ([key, label, color]) => {
       const ts = tasks.filter((t) => stage(t) === key).sort((a, b) => (ORDER[a.mark] ?? 3) - (ORDER[b.mark] ?? 3) || a.name.localeCompare(b.name));
+      const old = ts.filter(stale);
       return !ts.length ? null : v_flex().gap(1)
         .child(h_flex().px(10).pt(8).pb(2).gap(6).text_size(11).text_color(color)
           .child(div().flex_1().font_semibold().child(label)).child(div().flex_none().child(`${ts.length}`)))
-        .children(ts.map(row));
+        .children(ts.filter((t) => !stale(t)).map(row))
+        .when(old.length > 0, (el) => el.child(olderFold(`${old.length} older`)).when(this.older, (x) => x.children(old.map(row))));
     };
+    const olderFold = (text) => h_flex().id("drovr-older").px(10).pt(4).pb(2).gap(6).cursor_pointer().text_size(11).text_color(c.dim)
+      .hover((x) => x.text_color(c.muted))
+      .on_click((_e, cx) => { this.older = !this.older; cx.notify(); })
+      .child(`${this.older ? "▾" : "▸"} ${text}`);
     const sortBy = (key, label) => div().id(`sort-${key}`).flex_none().px(6).py(1).rounded(4).cursor_pointer().text_size(11)
       .text_color(this.sort === key ? c.foreground : c.dim).when(this.sort === key, (el) => el.bg(c.selected)).hover((el) => el.bg(c.hover))
       .on_click((_e, cx) => { this.sort = key; setShared("drovr-sort", key); cx.notify(); }).child(label);
@@ -671,6 +681,13 @@ export default class Tasks extends View {
       .child(h_flex().px(8).pt(6).gap(2).items_center().child(div().pl(2).pr(4).text_size(11).text_color(c.dim).child("sort"))
         .child(sortBy("status", "status")).child(sortBy("repo", "repo")))
       .children(this.sort === "repo" ? repos.map(group) : STAGES.map(stageGroup).filter(Boolean))
+      // By repo, the ones done for over a day fold together at the end, as the parked ones do.
+      .when(this.sort === "repo" && older.length > 0, (el) => el
+        .child(h_flex().id("drovr-older").px(10).pt(12).pb(2).gap(6).cursor_pointer().text_size(11).text_color(c.dim)
+          .hover((x) => x.text_color(c.muted))
+          .on_click((_e, cx) => { this.older = !this.older; cx.notify(); })
+          .child(`${this.older ? "▾" : "▸"} Done`).child(div().child(`${older.length}`)))
+        .when(this.older, (x) => x.children(older.sort((a, b) => a.name.localeCompare(b.name)).map(row))))
       .when(parked.length > 0, (el) => el
         .child(h_flex().id("drovr-parked").px(10).pt(12).pb(2).gap(6).cursor_pointer().text_size(11).text_color(c.dim)
           .hover((x) => x.text_color(c.muted))
