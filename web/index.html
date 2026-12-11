@@ -326,13 +326,19 @@ function taskRow(t, showRepo) {
 function renderList() {
   const tasks = S.tasks.filter((t) => t.mark !== "parked"), parked = S.tasks.filter((t) => t.mark === "parked");
   const sorted = (ts) => ts.sort((a, b) => a.name.localeCompare(b.name));
-  let groups;
+  // Done for over a day (nothing new from it since): folded away, as in the desktop panel, still there to unfold.
+  const stale = (t) => stage(t) === "done" && Date.now() - Math.max(latest(t), Date.parse(t.status?.updated ?? "") || 0) > 864e5;
+  const older = sorted(tasks.filter(stale));
+  const fold = (label, n) => `<div class="group" data-act="older" style="color:var(--dim);cursor:pointer"><span>${S.older ? "▾" : "▸"} ${esc(label)}</span><span>${n}</span></div>${S.older ? older.map((t) => taskRow(t, true)).join("") : ""}`;
+  let groups, tail = "";
   if (S.sort === "repo") {
-    const repos = [...new Set(tasks.map((t) => t.repo_name))].sort();
-    groups = repos.map((r) => [r, "var(--dim)", sorted(tasks.filter((t) => t.repo_name === r)), false]);
+    const live = tasks.filter((t) => !stale(t));
+    const repos = [...new Set(live.map((t) => t.repo_name))].sort();
+    groups = repos.map((r) => [r, "var(--dim)", sorted(live.filter((t) => t.repo_name === r)), false]);
+    if (older.length) tail = fold("Done", older.length);
   } else {
     groups = [["Needs you", "var(--accent)", "you"], ["Ready to merge", "var(--done)", "merge"], ["In progress", "var(--muted)", "busy"], ["Done", "var(--done)", "done"]]
-      .map(([label, color, key]) => [label, color, sorted(tasks.filter((t) => stage(t) === key)), true]);
+      .map(([label, color, key]) => [label, color, sorted(tasks.filter((t) => stage(t) === key && !stale(t))), true, key === "done" && older.length]);
   }
   const o = S.orch;
   const html = `
@@ -345,7 +351,8 @@ function renderList() {
       <button class="pill ${S.sort === "repo" ? "on" : ""}" data-act="sort" data-sort="repo">repo</button></div>
     ${S.err ? `<div class="err">${esc(S.err)}</div>` : ""}
     <div class="scroll">
-      ${groups.filter((g) => g[2].length).map(([label, color, ts, showRepo]) => `<div class="group" style="color:${color}"><span>${esc(label)}</span><span>${ts.length}</span></div>${ts.map((t) => taskRow(t, showRepo)).join("")}`).join("")}
+      ${groups.filter((g) => g[2].length || g[4]).map(([label, color, ts, showRepo, old]) => `<div class="group" style="color:${color}"><span>${esc(label)}</span><span>${ts.length + (old || 0)}</span></div>${ts.map((t) => taskRow(t, showRepo)).join("")}${old ? fold(`${old} older`, "") : ""}`).join("")}
+      ${tail}
       ${!S.tasks.length ? `<div class="empty">No tasks</div>` : ""}
       ${parked.length ? `<div class="group" style="color:var(--dim)"><span>Parked</span><span>${parked.length}</span></div>${sorted(parked).map((t) => taskRow(t, true)).join("")}` : ""}
     </div>`;
@@ -864,6 +871,7 @@ document.addEventListener("click", async (ev) => {
       await tick(); renderMerge(r); break;
     }
     case "sort": S.sort = localStorage.sort = d.sort; render(); break;
+    case "older": S.older = !S.older; render(); break;
     case "tab": go(r.task, d.role); break;
     case "close?": S.confirm = { task: d.task, force: false, text: "Close? Ends its agents and removes its worktree." }; render(); break;
     case "cancel": S.confirm = null; render(); break;
