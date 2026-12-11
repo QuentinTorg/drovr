@@ -312,13 +312,23 @@ export default class Tasks extends View {
 
   // drovr's terminals arrive in spaces and tabs nobody has named yet: name them after the repo and the task.
   // A tab left with nothing but its chat pane (its agents ended) is closed: there is nothing in it to chat with.
+  // Not the last tab of its space: closing that asks "Close space?", and this runs on every refresh, so a no came
+  // straight back. Whether the space goes is the person's call. And each tab once it has been asked to close: one
+  // asked and declined isn't asked again. A close that failed outright (a machine still connecting) is tried again.
   name(tasks) {
+    const all = spaces();
     const byTab = {};
     for (const p of panes()) (byTab[p.tab] ??= []).push(p);
-    for (const ps of Object.values(byTab)) {
-      if (ps.every((p) => p.mod === "drovr" && p.name === CHAT)) try { run("tab.close", { id: ps[0].tab }); } catch {}
+    this.tried ??= new Set();
+    const left = new Map(all.map((s) => [s.id, s.tabs.length])); // counted down as tabs close: two ended in one space leave one
+    for (const [tab, ps] of Object.entries(byTab)) {
+      if (this.tried.has(tab) || !ps.every((p) => p.mod === "drovr" && p.name === CHAT)) continue;
+      const space = all.find((s) => s.tabs.some((x) => x.id === tab))?.id;
+      if (!space || left.get(space) <= 1) continue;
+      try { run("tab.close", { id: tab }); } catch { continue; } // not ready yet (a machine still connecting): next time
+      this.tried.add(tab);
+      left.set(space, left.get(space) - 1);
     }
-    const all = spaces();
     for (const t of tasks) {
       const pre = t.on ? `${t.on}/` : "";
       const space = all.find((s) => s.id === pre + t.space);
