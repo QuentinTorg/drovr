@@ -151,7 +151,8 @@ const orchHeld = (on) => `drovr-held:orch:${on ?? ""}`;
 // Type a message into an agent's terminal and press Enter. Throws what went wrong.
 async function deliverText(on, to, text, codex = false) {
   // Claude shows some questions without hc counting it as blocked; typed text and Enter would answer them.
-  const screen = await exec("hc", ["read", to, "--lines", "40"], { on, timeout: 10000 });
+  // Not read for a Codex agent, which doesn't: one round trip to its machine fewer.
+  const screen = codex ? { code: 1 } : await exec("hc", ["read", to, "--lines", "40"], { on, timeout: 10000 });
   // Only Claude has these; a Codex agent showing the words (in a diff, say) is not asking. The orchestrator's
   // kind isn't known here, so it is checked either way.
   if (screen.code === 0 && !codex && screen.stdout.slice(-800).includes("Enter to confirm")) throw new Error("it is showing a question; answer it in its terminal first");
@@ -303,15 +304,16 @@ export default class Tasks extends View {
   async releaseOrchHeld(cx) {
     for (const t of terminals().filter((x) => x.name === "drovr-orchestrator")) {
       const addr = String(t.address ?? ""), on = addr.includes("/") ? addr.split("/")[0] : null;
-      const list = shared(orchHeld(on)) ?? [];
+      // Not one that failed to send: it may have gone in before hc gave up, so it goes again only when you say.
+      const all = shared(orchHeld(on)) ?? [], list = all.filter((h) => !h.failed);
       const state = t.status ?? t.state;
       if (!list.length || (state !== "idle" && state !== "done")) continue;
-      setShared(orchHeld(on), []);
+      setShared(orchHeld(on), all.filter((h) => h.failed));
       // Said at once, and gone once a later one goes through: it stood until something else replaced it.
       try {
         await deliverText(on, "drovr-orchestrator", list.map((h) => h.text).join("\n\n"));
         if (this.said?.startsWith("orchestrator: ")) { this.said = null; cx.notify(); }
-      } catch (e) { setShared(orchHeld(on), [...list, ...(shared(orchHeld(on)) ?? [])]); this.said = `orchestrator: ${e?.message ?? e}`; cx.notify(); }
+      } catch (e) { setShared(orchHeld(on), [...list.map((h) => ({ ...h, failed: true })), ...(shared(orchHeld(on)) ?? [])]); this.said = `orchestrator: ${e?.message ?? e}`; cx.notify(); }
     }
   }
 
@@ -749,6 +751,7 @@ export default class Tasks extends View {
 
   initView(cx) {
     this.turns = [];
+    this.outbox = []; this.sent = []; // messages on their way, and gone but not yet in the agent's log (see send)
     this.agents = [];
     this.to = this.view.kind === "orchestrator" ? "drovr-orchestrator" : null; // the terminal the box writes to
     this.picked = null; // the last pick the task list made for this view, so a new one is taken once
@@ -911,7 +914,7 @@ export default class Tasks extends View {
     // A pick made in the task list (an agent's name) wins once.
     const pick = shared(`drovr-pick:${this.view.on ?? ""}:${this.view.id}`);
     if (pick && pick.at !== this.picked) { this.picked = pick.at; if (pick.to) { this.to = pick.to; this.screen = ""; } cx.notify(); }
-    if (this.loading) return;
+    if (this.loading) { this.again = true; return; } // once this one is done: it may have started before a send or a switch
     this.loading = true;
     const { id, on, kind } = this.view;
     const orch = kind === "orchestrator";
@@ -935,6 +938,16 @@ export default class Tasks extends View {
         // Not if you switched while it loaded: it is the other chat.
         if (chat.code === 0 && orchChat === (orch || this.to === "drovr-orchestrator")) {
           const turns = JSON.parse(chat.stdout);
+          // A message that has gone shows until the agent's log has it: a working agent takes it in at its next step,
+          // which can be minutes. Matched against what was asked after the newest ask the chat showed when it was sent
+          // (both by the agent's machine's clock, so a clock elsewhere doesn't matter; and a short "yes" doesn't match an
+          // older one), on the typed words (an image shows in a log as a placeholder, not its path); ten minutes at most.
+          const flat = (x) => String(x ?? "").replace(/\s+/g, " ").trim();
+          const asked = turns.flatMap((t) => t.msgs).filter((m) => m.kind === "to");
+          const left = this.sent.filter((x) => !((x.to === "drovr-orchestrator") === orchChat
+            && asked.some((m) => String(m.ts ?? "") > x.after && flat(m.text).includes(flat(x.typed).slice(0, 120))))
+            && Date.now() - x.at < 600000);
+          if (left.length !== this.sent.length) { this.sent = left; cx.notify(); }
           if (this.turnsOrch !== orchChat) { this.turns = []; this.turnsOrch = orchChat; } // the other chat, from its end
           if (JSON.stringify(turns) !== JSON.stringify(this.turns)) {
             // Follow new messages only if you were at the end (or this is the first look); reading back stays put.
@@ -958,7 +971,7 @@ export default class Tasks extends View {
         // The orchestrator window's go out from the task list instead (see releaseOrchHeld).
         if (!this.view.popout) for (const to of [...new Set(this.held.map((h) => h.to))]) {
           const state = this.state(to);
-          if (state === "idle" || state === "done") await this.release(to, cx);
+          if (state === "idle" || state === "done") this.release(to, cx); // not awaited: it may wait its turn behind a send
         }
       } catch (e) {
         this.said = String(e?.message ?? e);
@@ -966,14 +979,14 @@ export default class Tasks extends View {
       this.loading = false;
       // You switched between an agent and the orchestrator while it loaded (or it switched you back to the author):
       // what it loaded was the other chat, so load the one now shown at once rather than at the next look.
-      if (orchChat !== (orch || this.to === "drovr-orchestrator")) this.loadView(cx);
+      if (this.again || orchChat !== (orch || this.to === "drovr-orchestrator")) { this.again = false; this.loadView(cx); }
       // Redraw only when what the pane shows changed. Mods draw on the window's own thread, so a redraw of a long
       // chat every few seconds delays typing in every terminal. The screen counts only for what is drawn from it:
       // the question an agent is stuck on, or its model; a working agent's spinner changes it constantly.
       const state = this.to ? this.state(this.to) : null;
       // While an agent works, its "Working for 3m…" line moves on once a minute (not every few seconds: see above).
       const ticking = (this.agents ?? []).some((a) => this.state(a.terminal) === "working") ? Math.floor(Date.now() / 60000) : 0;
-      const seen = JSON.stringify([this.turns, this.said, this.task, this.agents, this.to, state, this.held.length,
+      const seen = JSON.stringify([this.turns, this.said, this.task, this.agents, this.to, state, this.held.length, this.sent.length, this.outbox.length,
         state === "blocked" ? this.screen : modelOf(this.screen), ticking]);
       if (seen !== this.seen) { this.seen = seen; cx.notify(); }
     });
@@ -998,7 +1011,7 @@ export default class Tasks extends View {
     // Pasted images go as their paths on the agent's machine, one per line, which agents open as images.
     const images = [...this.images];
     const message = [this.input.value().trim(), ...images].filter(Boolean).join("\n");
-    if (!message || !this.to || this.sending) return;
+    if (!message || !this.to) return;
     if (!now && this.state(this.to) === "working") { // kept here, out of the agent's prompt, until it finishes
       this.held = [...this.held, { to: this.to, text: message }];
       this.input.set_value("");
@@ -1007,13 +1020,45 @@ export default class Tasks extends View {
       cx.notify();
       return;
     }
-    this.sending = true;
+    // The box clears at once and the message shows as going, at the end of the chat: delivering it is a look at the
+    // agent's screen and a paste, on its machine, which can take a moment (more while the agent's own box holds a
+    // draft, which hc waits out), and a full box that didn't change read as Enter not taken.
+    // Messages go out one at a time, in order: Enter again while one is still going adds the next behind it.
+    const shown = this.turnsOrch === (this.to === "drovr-orchestrator" || this.view.kind === "orchestrator") ? this.turns : [];
+    const after = shown.flatMap((t) => t.msgs).filter((m) => m.kind === "to").map((m) => String(m.ts ?? "")).sort().pop() ?? "";
+    this.outbox = [...this.outbox, { to: this.to, text: message, typed: this.input.value().trim(), images, after }];
+    this.input.set_value(""); this.images = []; this.toEnd(3);
+    cx.notify();
+    this.flush(cx);
+  }
+
+  flush(cx) {
+    if (this.flushing) return;
+    this.flushing = true;
     cx.spawn(async (cx) => {
-      if (await this.deliver(message, cx)) { // else it stays to try again
-        this.input.set_value(""); this.atEnd = false;
-        this.images = this.images.filter((p) => !images.includes(p));
+      while (this.outbox.length) {
+        const m = this.outbox[0];
+        const ok = await this.deliver(m.text, cx, m.to);
+        this.outbox = this.outbox.slice(1);
+        cx.notify();
+        // Claude's log leaves out what starts with / or ! (commands), and images alone have no words to find, so
+        // those aren't kept waiting for it.
+        if (ok && m.typed && !/^[/!]/.test(m.typed)) this.sent = [...this.sent, { to: m.to, text: m.text, typed: m.typed, after: m.after, at: Date.now() }];
+        if (ok) { this.atEnd = false; continue; }
+        // It failed: it and everything queued behind it for that agent stay together and in order.
+        const rest = this.outbox.filter((x) => x.to === m.to);
+        this.outbox = this.outbox.filter((x) => x.to !== m.to);
+        if (rest.length) this.held = [...this.held, ...[m, ...rest].map((x) => ({ to: x.to, text: x.text, failed: true }))];
+        else if (m.to === this.to && !this.input.value().trim() && !this.images.length) {
+          this.input.set_value(m.typed); this.images = m.images; // back in the box, to change and send again
+        } else {
+          // You have moved on (another agent, or a new message): it waits with the held ones, where "send now",
+          // × and a click to change it all work, rather than in a box now meant for something else.
+          this.held = [...this.held, { to: m.to, text: m.text, failed: true }];
+        }
+        cx.notify();
       }
-      this.sending = false;
+      this.flushing = false;
       this.loadView(cx);
     });
   }
@@ -1040,17 +1085,25 @@ export default class Tasks extends View {
   // One held message, sent at once; kept if the send fails.
   async releaseOne(h, cx) {
     if (!this.takeHeld(h)) return;
-    if (!(await this.deliver(h.text, cx, h.to))) this.held = [h, ...this.held];
+    if (!(await this.deliver(h.text, cx, h.to))) this.held = [{ ...h, failed: true }, ...this.held];
   }
 
   // Send what is held for one terminal; kept if the send fails.
   async release(to, cx) {
-    const mine = this.held.filter((h) => h.to === to);
-    this.held = this.held.filter((h) => h.to !== to);
-    if (!(await this.deliver(mine.map((h) => h.text).join("\n\n"), cx, to))) this.held = [...mine, ...this.held];
+    // Not one that failed to send: it may have gone in before hc gave up, so it goes again only when you say.
+    const mine = this.held.filter((h) => h.to === to && !h.failed);
+    if (!mine.length) return;
+    this.held = this.held.filter((h) => !(h.to === to && !h.failed)); // by what it is: shared state hands out copies
+    if (!(await this.deliver(mine.map((h) => h.text).join("\n\n"), cx, to))) this.held = [...mine.map((h) => ({ ...h, failed: true })), ...this.held];
   }
 
   async deliver(message, cx, to = this.to) {
+    // One delivery at a time from this pane (Enter, held ones released, "send now"): two pastes into one agent's
+    // box at once could run together.
+    const before = this.lane ?? Promise.resolve();
+    let done;
+    this.lane = new Promise((r) => { done = r; });
+    await before;
     try {
       const about = this.view.kind === "task" && to === "drovr-orchestrator";
       const text = about ? `About task ${this.view.id} (${this.view.name}): ${message}` : message;
@@ -1061,6 +1114,7 @@ export default class Tasks extends View {
       this.said = String(e?.message ?? e);
       return false;
     } finally {
+      done();
       cx.notify();
     }
   }
@@ -1107,7 +1161,9 @@ export default class Tasks extends View {
       if (!t.done) items.push({ kind: "state", role: t.role, from: asked?.ts });
     }
     // Scroll to a marker after the last message: revealing a tall last message would stop at its top.
-    if (!this.atEnd && items.length) { this.scroll.scroll_to_item(items.length + this.held.length); this.atEnd = true; }
+    // The message on its way, or gone but not yet read back (see send), in the chat it was for.
+    const going = [...this.sent.map((g) => ({ ...g, gone: true })), ...this.outbox].filter((g) => g.to === this.to);
+    if (!this.atEnd && items.length) { this.scroll.scroll_to_item(items.length + this.held.length + going.length); this.atEnd = true; }
     const clock = (ts) => { // local time, as the terminal shows it
       const d = new Date(ts ?? "");
       if (isNaN(d)) return "";
@@ -1191,13 +1247,21 @@ export default class Tasks extends View {
         .children(this.held.map((h, n) => v_flex().id(`held-${n}`).mt(sz(14)).px(sz(8)).py(sz(6)).gap(sz(4)).rounded(4)
           .border_1().border_color(c.input).text_color(c.dim)
           .child(h_flex().gap(sz(6)).items_center().text_size(sz(11))
-            .child(div().flex_1().child(`⏸ waiting for ${role(h.to)} to finish`))
+            .child(div().flex_1().when(!!h.failed, (x) => x.text_color(c.blocked)).child(h.failed ? `not sent to ${role(h.to)}` : `⏸ waiting for ${role(h.to)} to finish`))
             .child(small(`held-now-${n}`, "send now", (cx) => cx.spawn(async (cx) => this.releaseOne(h, cx))))
             .child(small(`held-drop-${n}`, "×", () => { this.takeHeld(h); })))
           .child(h_flex().items_start()
             .child(div().flex_none().pr(sz(8)).child("›"))
             .child(div().id(`held-edit-${n}`).flex_1().min_w(0).cursor_pointer().hover((x) => x.text_color(c.muted))
               .tooltip("change it").on_click((_e, cx) => this.unhold(h, cx)).child(h.text)))))
+        // The message on its way (see send): shaped like what was asked, muted until it has gone.
+        .children(going.map((g, n) => h_flex().id(`going-${n}`).mt(sz(14)).px(sz(8)).py(sz(8)).items_start().rounded(4)
+          .bg(c.hover).text_color(g.gone ? c.foreground : c.dim)
+          .child(div().flex_none().pr(sz(8)).text_color(c.dim).child("›"))
+          .child(v_flex().flex_1().min_w(0).gap(sz(2))
+            .when(!g.gone, (x) => x.child(div().text_size(sz(11)).child("sending…")))
+            .when(g.to === "drovr-orchestrator" && this.view.kind === "task", (x) => x.child(div().text_size(sz(11)).text_color(c.accent).child(`▸ ${this.view.name}`)))
+            .child(g.text))))
         .child(div().id("view-end").h(1))
         )
       // The agent's own screen while it is stuck on a question or an approval, with keys to answer it.
