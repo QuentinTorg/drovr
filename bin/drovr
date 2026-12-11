@@ -42,7 +42,7 @@ for kv in (
 
 STATUS_SCHEMA = {
     "type": "object", "additionalProperties": False,
-    "required": ["ask", "next", "summary", "reviews", "ready"],
+    "required": ["ask", "next", "summary", "reviews", "ready", "prs"],
     "properties": {
         "ask": {"type": "string"},
         "ready": {"type": "boolean"},
@@ -51,6 +51,7 @@ STATUS_SCHEMA = {
         "reviews": {"type": "array", "items": {
             "type": "object", "additionalProperties": False, "required": ["pr", "verdict"],
             "properties": {"pr": {"type": "integer"}, "verdict": {"type": "string", "enum": ["passed", "changes"]}}}},
+        "prs": {"type": "array", "items": {"type": "string"}},
     },
 }
 
@@ -886,8 +887,19 @@ def next_status(task, turns, states="", final=True, force=False):
         parts.append("AGENTS RIGHT NOW: " + states)
     if task.get("prs"):  # from GitHub, so a merge the chat never mentions is still known
         parts.append("PULL REQUESTS NOW: " + ", ".join(f"#{p['number']} {p['state']}" for p in task["prs"]))
+    # What the task was started for, which may be a pull request to review or carry on, long out of the recent chat.
+    brief = next((m["text"] for t in turns for m in t["msgs"] if m["kind"] == "to"), "")
+    if brief:
+        parts.append("WHAT THE TASK WAS STARTED WITH:\n" + _clip(brief, 1500))
     parts.append("CHAT SINCE THEN:\n" + render(shown + [t for t in turns if not t["done"]]))
     status = json.loads(model_call("status.md", "\n\n".join(parts), STATUS_MODEL, STATUS_SCHEMA))
+    # The pull requests it says are the task's, kept only as written in what it was shown (a link, or #number), so a
+    # misremembered one is dropped. Kept from earlier readings too: one named once does not fall off with old turns.
+    seen = _clip(brief, 1500) + "\n" + "\n".join(m.get("text") or "" for t in shown for m in t["msgs"])
+    named = {x.strip() for x in status.pop("prs", []) if isinstance(x, str)}
+    named = {x if PR_URL.fullmatch(x) else "#" + x.lstrip("#") for x in named if PR_URL.fullmatch(x) or x.lstrip("#").isdigit()}
+    status["named"] = sorted(set(prev.get("named") or []) | {x for x in named if (x in seen if x.startswith("http")
+                                                                               else re.search(re.escape(x) + r"\b", seen))})
     # An agent may open pull requests from a branch drovr never sees (another worktree of its own, say), so the
     # links it writes are kept too. All finished turns the first time, so tasks from before this catch up.
     status["linked"] = sorted(set(prev.get("linked") or []) | agent_links(new if "linked" in prev else done))
@@ -1604,6 +1616,47 @@ def tool_parts(r):
             yield b.get("tool_use_id"), None, json.dumps(b.get("content"))
 
 
+def named_prs(task, known_urls, places):
+    """The status job's pull requests for the task as URLs.
+
+    A #number is one the task already knows by another way (its branches, its agents, a link), whatever its repo;
+    else it is looked up in the task's repo and each submodule it has a branch in (those GitHub could be read for,
+    given as places), and kept only if exactly one
+    has it. Looked up in the task's repo alone, a submodule's #645 came out as the main repo's #645, someone else's.
+    """
+    known = dict(task.get("named_numbers") or {})
+    out = []
+    for x in (task.get("status") or {}).get("named") or []:
+        if x.startswith("http"):
+            out.append(x)
+            continue
+        n = x.lstrip("#")
+        mine = sorted({u for u in known_urls if u.rsplit("/", 1)[1] == n})
+        if mine:
+            out += mine if len(mine) == 1 else []  # in two repos the task knows: no telling which was meant
+            continue
+        if x not in known:
+            hits, failed = [], False
+            for d in places:
+                try:
+                    r = sh("gh", "pr", "view", n, "--json", "url", "-q", ".url", cwd=d, check=False, timeout=60)
+                except (OSError, subprocess.TimeoutExpired):
+                    failed = True
+                    break
+                if r.returncode and "Could not resolve" not in (r.stderr or ""):
+                    failed = True  # not a "no such PR": a network error
+                    break
+                hits += [r.stdout.strip()] if r.stdout.strip() else []
+            if failed:
+                continue  # ask next time
+            known[x] = hits[0] if len(hits) == 1 else None
+        if known[x]:
+            out.append(known[x])
+    if known != (task.get("named_numbers") or {}):
+        update(task["id"], lambda t: t.update(named_numbers=known))
+    return out
+
+
 def refresh_prs(task):
     """Find the task's pull requests by its branches and note what each waits for. No model."""
     if not os.path.isdir(task["repo"]):
@@ -1627,14 +1680,32 @@ def refresh_prs(task):
     # Pull requests its agents linked, looked up one by one: only ones opened since the task began and not another
     # task's, since an agent also links others' work. A merged or closed one keeps its last state.
     by_branch = {p["url"] for p in found}
-    others = {p["url"] for t in all_tasks() if t["id"] != task["id"] for p in t.get("prs") or []}
+    rest = [t for t in all_tasks() if t["id"] != task["id"]]
+    others = {p["url"] for t in rest for p in t.get("prs") or []}
+    # One another task's agent opened is that task's, whichever task happens to be looked at first: links and
+    # summaries elsewhere don't take it, and one taken that way before is let go.
+    theirs = {u for t in rest for u in t.get("created_prs") or []}
     # Ones turned down before are not asked about again: an agent linking older work would cost a lookup per turn.
     # (A new key: the old one, rejected_links, holds ones wrongly turned down when only github.com's login was known.)
     rejected, turned_down = set(task.get("turned_down") or []), set()
     # What its own agents opened with gh pr create is the task's, whoever's name GitHub gives it and whenever.
     made = agents_created_prs(task)
-    for url in dict.fromkeys(attached + made + ((task.get("status") or {}).get("linked") or [])):
-        if url in detached or url in by_branch or (url in others and url not in attached) or (url in rejected and url not in made + attached) \
+    own = set(made)
+    linked = (task.get("status") or {}).get("linked") or []
+    # The ones the status job says are the task's (written, reviewed or carried on), whoever opened them. #numbers
+    # are looked up only where GitHub could be read (listed): a submodule it can't read would fail every time.
+    named = named_prs(task, set(by_branch) | set(prs) | set(made) | set(attached) | set(linked), [d for d in dict.fromkeys([task["repo"], *places]) if d in listed])
+    for url in theirs - own - set(attached) - by_branch:
+        prs.pop(url, None)
+    # Once (the old named_urls): drop ones a #number wrongly gave from the main repo, unless found another way.
+    for url in set((task.get("named_urls") or {}).values()) - {None} - by_branch - set(made) - set(attached) - set(linked) - set(named):
+        prs.pop(url, None)
+    if "named_urls" in task:
+        update(task["id"], lambda t: t.pop("named_urls", None))
+    made = made + [u for u in named if u not in made]
+    for url in dict.fromkeys(attached + made + linked):
+        if url in detached or url in by_branch or (url in others and url not in attached and url not in own) \
+                or (url in theirs and url not in attached and url not in own) or (url in rejected and url not in made + attached) \
                 or (url in prs and prs[url]["state"] not in ("open", "draft")):
             continue
         try:
