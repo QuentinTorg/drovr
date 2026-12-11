@@ -320,11 +320,14 @@ export default class Tasks extends View {
     const byTab = {};
     for (const p of panes()) (byTab[p.tab] ??= []).push(p);
     this.tried ??= new Set();
+    const left = new Map(all.map((s) => [s.id, s.tabs.length])); // counted down as tabs close: two ended in one space leave one
     for (const [tab, ps] of Object.entries(byTab)) {
       if (this.tried.has(tab) || !ps.every((p) => p.mod === "drovr" && p.name === CHAT)) continue;
-      if ((all.find((s) => s.tabs.some((x) => x.id === tab))?.tabs.length ?? 1) <= 1) continue;
+      const space = all.find((s) => s.tabs.some((x) => x.id === tab))?.id;
+      if (!space || left.get(space) <= 1) continue;
+      try { run("tab.close", { id: tab }); } catch { continue; } // not ready yet (a machine still connecting): next time
       this.tried.add(tab);
-      try { run("tab.close", { id: tab }); } catch {}
+      left.set(space, left.get(space) - 1);
     }
     for (const t of tasks) {
       const pre = t.on ? `${t.on}/` : "";
