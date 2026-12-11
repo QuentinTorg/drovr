@@ -4,7 +4,7 @@
 One file per task in the state folder. Everything else (viewer, orchestrator)
 only reads those files. No dependencies beyond Python and the hc and codex CLIs (claude too, for Claude agents).
 """
-import argparse, contextlib, fcntl, functools, glob, json, os, re, shlex, shutil, subprocess, sys, tempfile, time, urllib.parse, uuid
+import argparse, contextlib, errno, fcntl, functools, glob, json, os, re, shlex, shutil, subprocess, sys, tempfile, time, urllib.parse, uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -118,10 +118,18 @@ def now():
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+# A Codex orchestrator runs drovr outside its sandbox through a rule (rules/drovr.rules), and Codex applies a rule
+# only to a plain command: a ~, $, pipe or && in it and drovr runs inside the sandbox instead, where it can write
+# neither its state nor a repository. Said when that happens, so it isn't taken for a read-only checkout.
+SANDBOXED = (" (drovr ran inside your sandbox, which can't write here. The rule that lets it out matches only a plain "
+             "command: run it again on its own, with full paths and no ~, $, pipes, redirects, && or ;)")
+
+
 def sh(*cmd, check=True, cwd=None, stdin=None, timeout=None):
     r = subprocess.run(cmd, cwd=cwd, input=stdin, text=True, capture_output=True, timeout=timeout)
     if check and r.returncode:
-        sys.exit(f"drovr: {' '.join(cmd[:3])}… failed: {r.stderr.strip() or r.stdout.strip()}")
+        out = r.stderr.strip() or r.stdout.strip()
+        sys.exit(f"drovr: {' '.join(cmd[:3])}… failed: {out}" + (SANDBOXED if "Read-only file system" in out else ""))
     return r
 
 
@@ -1266,7 +1274,8 @@ def launch_orchestrator(a):
                     + f" {shlex.quote(str(Path(__file__).resolve()))} \"$@\"\n")
     mine.chmod(0o755)
     # Its standing rules, read from where it starts and kept across compaction: AGENTS.md for Codex, CLAUDE.md for Claude.
-    how = (f"\n- Always run drovr as `{shlex.quote(str(mine))}` and hc as plain `hc`. drovr, hc and gh cannot work inside your sandbox. Run them plainly first, as a rule may already let them out of it; request to run them outside it only if that fails.\n"
+    how = (f"\n- Always run drovr as `{shlex.quote(str(mine))}` and hc as plain `hc`. drovr, hc and gh cannot work inside your sandbox. Run them plainly first, as a rule may already let them out of it; request to run them outside it only if that fails. "
+           "The rule matches only a plain command, so give drovr a call of its own with full paths: no ~, $, pipes, redirects, && or ;. Anything else runs inside the sandbox, where drovr can write neither its state nor a repository.\n"
            if kind == "codex" else f"\n- Always run drovr as `{shlex.quote(str(mine))}` and hc as plain `hc`.\n")
     (ORCH / ("AGENTS.md" if kind == "codex" else "CLAUDE.md")).write_text(
         (PROMPTS / "orchestrator.md").read_text().strip() + how
@@ -2255,7 +2264,12 @@ def main():
         p.error(f"unrecognized arguments: {' '.join(extra)}")
     if isinstance(getattr(a, "task", None), str):
         a.task = resolve(a.task)
-    a.fn(a)
+    try:
+        a.fn(a)
+    except OSError as e:
+        if e.errno != errno.EROFS:
+            raise
+        sys.exit(f"drovr: can't write {e.filename or 'its state'}: read-only" + SANDBOXED)
 
 
 if __name__ == "__main__":
