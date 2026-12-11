@@ -451,6 +451,10 @@ function typeText(text) {
 const ZW = "\u200b";
 function resetBox(box) { box.value = ZW; box.setSelectionRange(1, 1); }
 
+// A send button as it stands: while a message goes, all of them greyed and the tapped one saying so. Drawn into the
+// chat, not only set on the button, so a redraw while it goes (a poll with new messages) doesn't bring back a live one.
+const sendBtn = (cls, value, label, extra = "") => `<button class="${cls}" type="submit"${value ? ` value="${value}"` : ""}${extra}${S.sending ? " disabled" : ""}>${S.sending && S.sendingAs === value ? "Sending…" : label}</button>`;
+
 function renderChat() {
   const r = route();
   if (!r) { $("#chat").innerHTML = ""; S.chatHtml = null; return; }
@@ -529,9 +533,9 @@ function renderChat() {
           // As in the desktop panel: an agent gets the message at once (a working one takes it in as it goes), the
           // orchestrator once it finishes, since it is usually mid-way through something else. The other choice is beside.
           ? (role === "orchestrator"
-            ? `<button class="send" type="submit" value="wait">Send when done</button><button class="btn" type="submit" value="now" title="interrupt its turn with this now" style="padding:9px 12px">Now</button>`
-            : `<button class="btn" type="submit" value="wait" title="hold it until its turn ends" style="padding:9px 12px">When done</button><button class="send" type="submit" value="now">Send</button>`)
-          : `<button class="send" type="submit" ${agent ? "" : "disabled"}>Send</button>`}</div></form>
+            ? `${sendBtn("send", "wait", "Send when done")}${sendBtn("btn", "now", "Now", ` title="interrupt its turn with this now" style="padding:9px 12px"`)}`
+            : `${sendBtn("btn", "wait", "When done", ` title="hold it until its turn ends" style="padding:9px 12px"`)}${sendBtn("send", "now", "Send")}`)
+          : sendBtn("send", "", "Send", agent ? "" : " disabled")}</div></form>
     </div>`}`;
   // The page looks again every few seconds. Redraw only what changed, and keep your place, your typing and
   // the keyboard: a fresh chat would start at the top, and a fresh box would drop focus.
@@ -740,14 +744,17 @@ if (window.visualViewport) {
   const fit = () => {
     // Keep the chat's end in view when the keyboard opens (the chat gets shorter) and the box within its new room.
     const sc = $("#chat .scroll"), atEnd = sc && sc.scrollHeight - sc.scrollTop - sc.clientHeight < 60;
-    $("#app").style.height = `${visualViewport.height}px`; window.scrollTo(0, 0);
+    $("#app").style.height = `${visualViewport.height}px`; home();
     const box = $("#box"); if (box) grow(box);
     if (atEnd) sc.scrollTop = sc.scrollHeight;
     // With the keyboard up the home-bar margin sits above the keyboard as a gap; drop it then.
     document.body.classList.toggle("kb", visualViewport.height < window.innerHeight - 120);
   };
   visualViewport.addEventListener("resize", fit);
-  visualViewport.addEventListener("scroll", () => window.scrollTo(0, 0));
+  // Only when the page has really moved: scrolling it back on every viewport event while the keyboard is up moved
+  // the page under a finger mid-tap, and iOS drops a tap whose target moved, so Send sometimes did nothing.
+  const home = () => { if (window.scrollX || window.scrollY) window.scrollTo(0, 0); };
+  visualViewport.addEventListener("scroll", home);
 }
 
 // The text's height plus the border (the box is border-box), so a few lines never show a scrollbar.
@@ -959,7 +966,12 @@ document.addEventListener("submit", async (ev) => {
     const typed = $("#box").value.trim(), atts = [...S.attach];
     const agent = chatAgents(r).find((a) => a.role === shownRole(r));
     if ((!typed && !atts.length) || !agent || S.sending) return;
-    S.sending = true;
+    S.sending = true; S.sendingAs = ev.submitter?.value ?? "";
+    // Seen to be going: a send can take a while (hc waits out a draft typed in that terminal), and a button that
+    // looked the same until then read as a tap that did not land. The chat is redrawn once it is done.
+    const buttons = [...ev.target.querySelectorAll("button[type=submit]")];
+    buttons.forEach((b) => { b.disabled = true; });
+    if (ev.submitter) ev.submitter.textContent = "Sending…";
     try {
       // Attached images go as their paths on the computer, one per line, which agents open as images.
       const paths = await Promise.all(atts.map((a) => a.done));
@@ -974,7 +986,8 @@ document.addEventListener("submit", async (ev) => {
       S.err = null; S.jump = true;
     } catch (e) { S.err = e.message; }
     finally { S.sending = false; }
-    await tick();
+    S.chatHtml = null; // drawn again, buttons and any error with it, even while the box keeps the keyboard up
+    await tick(); if (typing()) renderChat();
   }
   if (ev.target.id === "addform") {
     const f = new FormData(ev.target);
