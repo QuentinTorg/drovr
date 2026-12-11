@@ -1690,7 +1690,9 @@ def refresh_prs(task):
         prev = t.get("status") or {}
         landed = new and not live and not busy and any(p["state"] in ("open", "draft") for p in t.get("prs") or [])
         # Judged again with the verdicts as they are now: a status job may have written one while gh was asked.
-        t["prs"], t["branches"] = judge(new, {r["pr"]: r["verdict"] for r in prev.get("reviews") or []}), names
+        # Without any taken off meanwhile: a lookup that began before you dropped one would put it back.
+        gone = set(t.get("detached") or [])
+        t["prs"], t["branches"] = judge([p for p in new if p["url"] not in gone], {r["pr"]: r["verdict"] for r in prev.get("reviews") or []}), names
         if landed:  # looks finished: say so once; a question held for the person (often "merge it?") is out of date now
             t["status"] = {"summary": "", "upto": {}, **prev, "next": "you", "updated": now(), "handed": False,
                            "flagged": True, "ready": False, "ask": "Its pull requests are all merged or closed; close it?"}
