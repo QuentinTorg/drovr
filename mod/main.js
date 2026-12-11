@@ -313,8 +313,8 @@ export default class Tasks extends View {
   // drovr's terminals arrive in spaces and tabs nobody has named yet: name them after the repo and the task.
   // A tab left with nothing but its chat pane (its agents ended) is closed: there is nothing in it to chat with.
   // Not the last tab of its space: closing that asks "Close space?", and this runs on every refresh, so a no came
-  // straight back. Whether the space goes is the person's call. And each tab once: a close that didn't happen
-  // (refused, or asked and declined) isn't tried again.
+  // straight back. Whether the space goes is the person's call. And each tab once it has been asked to close: one
+  // asked and declined isn't asked again. A close that failed outright (a machine still connecting) is tried again.
   name(tasks) {
     const all = spaces();
     const byTab = {};
