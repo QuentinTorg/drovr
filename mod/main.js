@@ -1,7 +1,7 @@
 // drovr's task list: tasks by repo, each with one short ask and its pull requests. What
 // needs you is on top and marked; parked tasks are folded at the bottom. Click a task to
-// open it: its tab shows its chat, and the row unfolds its summary. Click it again (or Orchestrator) for the
-// orchestrator's chat. Each chat is a pane in its tab, with a Chat / Terminal switch and one box to write.
+// open it: its tab shows its chat, and the row unfolds its summary. Click it again to fold it: a blank page shows,
+// so no task looks picked. Each chat is a pane in its tab, with a Chat / Terminal switch and one box to write.
 // The data is `drovr ls --json`, asked of this computer and every connected machine.
 
 import { View, div } from "gpui-kit";
@@ -95,6 +95,23 @@ function openChat(space, tab, view) {
   return true;
 }
 
+// The page shown when no task is open: a tab of its own holding nothing but a blank drovr pane, so no task's chat
+// looks picked. Made in a space of this computer the first time it's wanted, then found again by its name.
+const HOME = "drovr";
+function showHome() {
+  const all = spaces();
+  for (const s of all) for (const x of s.tabs) {
+    if (x.named && x.name === HOME && panes().some((p) => p.tab === x.id && p.mod === "drovr")) {
+      try { run("space.select", { id: s.id }); run("tab.select", { id: x.id }); } catch {}
+      return;
+    }
+  }
+  // Here rather than in another machine's space: a tab made there would show on that machine's screen too. With no
+  // space of this computer's (a window onto others only), no blank page: the task just folds.
+  const space = all.find((s) => !s.machine);
+  if (space) try { run("tab.new", { name: HOME, space: space.id, mod: "drovr", props: { home: true } }); } catch {}
+}
+
 // Show a tab with one agent's terminal filling it.
 function openTerminal(space, tab, address) {
   const pane = panes().find((p) => p.tab === tab && p.terminal === address);
@@ -161,6 +178,8 @@ export default class Tasks extends View {
   init(_props, cx) {
     this.view = props()?.view ?? null; // a chat pane in a task's (or the orchestrator's) tab
     if (this.view) return this.initView(cx);
+    this.home = !!props()?.home; // the blank page shown while no task is open
+    if (this.home) return;
     this.tasks = [];
     this.byMachine = {}; // machine -> its tasks as last heard
     this.problem = null;
@@ -249,15 +268,19 @@ export default class Tasks extends View {
     }
   }
 
-  // Open a task: its row unfolds and its tab shows its chat. Open again: it folds, and the orchestrator's chat shows.
+  // Click a task: its row unfolds and its tab shows its chat, whatever was shown before. Only while you're already
+  // looking at that open task's chat does a click fold it, and then a blank page shows, so no task looks picked.
   show(t) {
-    // An open task showing a terminal goes back to its chat; showing its chat, it folds.
-    const at = this.open === t.key && place(t);
-    const chat = at && panes().find((p) => p.tab === at.tab && p.mod === "drovr");
+    const at = place(t);
+    const mine = this.open === t.key;
+    const looking = mine && !!at && focused()?.tab === at.tab;
+    // Its terminal fills the tab: back to its chat.
+    const chat = looking && panes().find((p) => p.tab === at.tab && p.mod === "drovr");
     if (chat && !chat.zoomed) return this.openTask(t);
-    this.open = this.open === t.key ? null : t.key;
     this.confirming = this.forceFor = this.refusal = null; // a close question belongs to the moment it was asked
-    if (!this.open) return this.showOrchestrator(t.on);
+    // Folded where there is nothing to show (its tab isn't open here): just the row, the page stays.
+    if (mine && (looking || !at)) { this.open = null; this.said = null; if (looking) showHome(); return; }
+    this.open = t.key;
     this.openTask(t);
   }
 
@@ -293,6 +316,9 @@ export default class Tasks extends View {
     if (this.acting) return; // one at a time: a second click must not start a second agent
     this.acting = true;
     this.said = null;
+    // Closing the task you're looking at leaves the blank page, not whichever tab Herdr picks next.
+    const at = verb === "close" && place(t);
+    const looking = !!at && focused()?.tab === at.tab;
     cx.spawn(async (cx) => {
       try {
         const r = await exec("drovr", [verb, t.id, ...more], { on: t.on, timeout: 60000 });
@@ -305,7 +331,7 @@ export default class Tasks extends View {
             this.refusal = lost ? lost[0].toUpperCase() + lost.slice(1) : null;
             this.said = null; // shown in the question instead
           }
-          else { this.confirming = this.forceFor = null; if (r.code === 0) this.open = null; }
+          else { this.confirming = this.forceFor = null; if (r.code === 0) { this.open = null; if (looking) showHome(); } }
         }
       } catch (e) {
         this.said = String(e?.message ?? e);
@@ -351,6 +377,7 @@ export default class Tasks extends View {
 
   render(cx) {
     if (this.view) return this.renderView(cx);
+    if (this.home) return div().size_full().bg(theme().background);
     const c = theme();
     const here = focused()?.tab;
     const orchs = terminals().filter((x) => x.name === "drovr-orchestrator").map((x) => {
@@ -645,6 +672,11 @@ export default class Tasks extends View {
           fill(this.view.tab, me.pane);
         }
       }
+      // Back in this tab after being elsewhere: the box writes to the author again, whoever it was set to before. A
+      // pick from the task list (an agent's name) brings you here too, and that pick stands.
+      const here = focused()?.tab === this.view.tab;
+      if (here && this.here === false) this.toDefault(cx);
+      this.here = here;
       const at = shared(`drovr-focus:${this.view.tab}`);
       if (at && at !== this.focusAt) { this.focusAt = at; this.focusUntil = Date.now() + 2000; this.toEnd(3); }
       // Opening a task takes the keyboard into the box, and holds it for a moment: Herdr finishes switching tabs on its
@@ -674,6 +706,14 @@ export default class Tasks extends View {
       try { run("pane.zoom", { pane: me.pane }); } catch {}
     });
     this.loadView(cx);
+  }
+
+  // The box's usual recipient: the task's author, else its first agent (the orchestrator, in its own chat).
+  toDefault(cx) {
+    const pick = shared(`drovr-pick:${this.view.on ?? ""}:${this.view.id}`);
+    if (pick && Date.now() - pick.at < 3000) return;
+    const to = (this.agents.find((a) => a.role === "author") ?? this.agents[0])?.terminal ?? this.to;
+    if (to !== this.to) { this.to = to; this.screen = ""; cx.notify(); }
   }
 
   // Its tab is the focused one and nothing else fills it.
