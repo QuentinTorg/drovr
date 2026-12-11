@@ -463,10 +463,11 @@ export default class Tasks extends View {
 
     // A pull request in one of three colours. Green: nothing but your merge stands before it. Red: something to fix
     // (conflicts, failing checks, changes asked for), approved or not. Dim: waiting on something else (checks
-    // running, a review, the one below it). ✓: the task's reviewer passed it. Struck through: merged or closed.
+    // running, a review, the one below it). Conflicts alone don't make it red: they are the branch behind main, which
+    // you sort out when you merge. ✓: the task's reviewer passed it. Struck through: merged or closed.
     // Folded, a task shows just a dot per open one; open, their numbers (and repos, when in several).
-    const prColor = (p) => (!OPEN(p) ? c.dim : p.conflicts || p.checks === "fail" || p.review === "changes" ? c.blocked
-      : !p.wait || p.wait === "draft" ? c.done : c.dim);
+    const prColor = (p) => (!OPEN(p) ? c.dim : p.checks === "fail" || p.review === "changes" ? c.blocked
+      : !p.wait || p.wait === "draft" || p.wait === "conflicts" ? c.done : c.dim);
     const repoOf = (p) => p.url.split("/pull/")[0].split("/").pop();
     const dots = (ps) => h_flex().gap(3).items_center().children(ps.slice(0, 12).map((p) => div().w(6).h(6).rounded(3).bg(prColor(p))))
       .when(ps.length > 12, (x) => x.child(div().text_size(10).text_color(c.dim).child(`+${ps.length - 12}`)));
