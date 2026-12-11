@@ -269,14 +269,15 @@ function backTo(hash) { if ((history.state?.from ?? null) === hash) history.back
 
 // ---------- the list ----------
 
-// As in the desktop panel: red when something needs fixing (conflicts, failing checks, changes asked for), green when
-// only the merge is left, muted while it waits on something else, struck through once merged or closed.
-const broken = (p) => p.conflicts || p.checks === "fail" || p.review === "changes";
-const prClass = (p) => !OPEN(p) ? "gone" : broken(p) ? "bad" : !p.wait || p.wait === "draft" ? "ready" : "wait";
+// As in the desktop panel: red when something needs fixing (failing checks, changes asked for), green when only the
+// merge is left, muted while it waits on something else, struck through once merged or closed. Conflicts alone stay
+// green: they are the branch behind main, which you sort out when you merge.
+const prClass = (p) => !OPEN(p) ? "gone" : p.checks === "fail" || p.review === "changes" ? "bad"
+  : !p.wait || p.wait === "draft" || p.wait === "conflicts" ? "ready" : "wait";
 function prLink(p, task) {
   const cls = prClass(p);
   const tip = [p.state, OPEN(p) && p.review === "passed" && "review passed", p.wait !== p.state && p.wait].filter(Boolean).join(", ");
-  return `<a class="${cls}" href="${prHref(task, p)}" title="${esc(tip)}">#${p.number}${OPEN(p) && p.review === "passed" && !broken(p) ? "✓" : ""}</a>`;  // no tick on a red number: it read as both
+  return `<a class="${cls}" href="${prHref(task, p)}" title="${esc(tip)}">#${p.number}${OPEN(p) && p.review === "passed" ? "✓" : ""}</a>`;
 }
 
 function taskRow(t, showRepo) {
