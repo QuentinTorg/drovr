@@ -289,20 +289,23 @@ export default class Tasks extends View {
       const seen = JSON.stringify([this.tasks, this.problem, this.settings, this.web, looked]);
       if (seen !== this.seen) { this.seen = seen; cx.notify(); }
       this.name(this.tasks);
-      await this.releaseOrchHeld();
+      await this.releaseOrchHeld(cx);
     });
   }
 
   // What waits for an orchestrator to finish goes out once it's idle, here rather than in its window, which may be shut.
-  async releaseOrchHeld() {
+  async releaseOrchHeld(cx) {
     for (const t of terminals().filter((x) => x.name === "drovr-orchestrator")) {
       const addr = String(t.address ?? ""), on = addr.includes("/") ? addr.split("/")[0] : null;
       const list = shared(orchHeld(on)) ?? [];
       const state = t.status ?? t.state;
       if (!list.length || (state !== "idle" && state !== "done")) continue;
       setShared(orchHeld(on), []);
-      try { await deliverText(on, "drovr-orchestrator", list.map((h) => h.text).join("\n\n")); }
-      catch (e) { setShared(orchHeld(on), [...list, ...(shared(orchHeld(on)) ?? [])]); this.said = `orchestrator: ${e?.message ?? e}`; }
+      // Said at once, and gone once a later one goes through: it stood until something else replaced it.
+      try {
+        await deliverText(on, "drovr-orchestrator", list.map((h) => h.text).join("\n\n"));
+        if (this.said?.startsWith("orchestrator: ")) { this.said = null; cx.notify(); }
+      } catch (e) { setShared(orchHeld(on), [...list, ...(shared(orchHeld(on)) ?? [])]); this.said = `orchestrator: ${e?.message ?? e}`; cx.notify(); }
     }
   }
 
