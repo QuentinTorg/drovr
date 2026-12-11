@@ -1620,7 +1620,8 @@ def named_prs(task, known_urls, places):
     """The status job's pull requests for the task as URLs.
 
     A #number is one the task already knows by another way (its branches, its agents, a link), whatever its repo;
-    else it is looked up in the task's repo and each submodule it has a branch in, and kept only if exactly one
+    else it is looked up in the task's repo and each submodule it has a branch in (those GitHub could be read for,
+    given as places), and kept only if exactly one
     has it. Looked up in the task's repo alone, a submodule's #645 came out as the main repo's #645, someone else's.
     """
     known = dict(task.get("named_numbers") or {})
@@ -1636,7 +1637,7 @@ def named_prs(task, known_urls, places):
             continue
         if x not in known:
             hits, failed = [], False
-            for d in dict.fromkeys([task["repo"], *places]):
+            for d in places:
                 try:
                     r = sh("gh", "pr", "view", n, "--json", "url", "-q", ".url", cwd=d, check=False, timeout=60)
                 except (OSError, subprocess.TimeoutExpired):
@@ -1679,15 +1680,23 @@ def refresh_prs(task):
     # Pull requests its agents linked, looked up one by one: only ones opened since the task began and not another
     # task's, since an agent also links others' work. A merged or closed one keeps its last state.
     by_branch = {p["url"] for p in found}
-    others = {p["url"] for t in all_tasks() if t["id"] != task["id"] for p in t.get("prs") or []}
+    rest = [t for t in all_tasks() if t["id"] != task["id"]]
+    others = {p["url"] for t in rest for p in t.get("prs") or []}
+    # One another task's agent opened is that task's, whichever task happens to be looked at first: links and
+    # summaries elsewhere don't take it, and one taken that way before is let go.
+    theirs = {u for t in rest for u in t.get("created_prs") or []}
     # Ones turned down before are not asked about again: an agent linking older work would cost a lookup per turn.
     # (A new key: the old one, rejected_links, holds ones wrongly turned down when only github.com's login was known.)
     rejected, turned_down = set(task.get("turned_down") or []), set()
     # What its own agents opened with gh pr create is the task's, whoever's name GitHub gives it and whenever.
     made = agents_created_prs(task)
+    own = set(made)
     linked = (task.get("status") or {}).get("linked") or []
-    # The ones the status job says are the task's (written, reviewed or carried on), whoever opened them.
-    named = named_prs(task, set(by_branch) | set(prs) | set(made) | set(attached) | set(linked), places)
+    # The ones the status job says are the task's (written, reviewed or carried on), whoever opened them. #numbers
+    # are looked up only where GitHub could be read (listed): a submodule it can't read would fail every time.
+    named = named_prs(task, set(by_branch) | set(prs) | set(made) | set(attached) | set(linked), [d for d in dict.fromkeys([task["repo"], *places]) if d in listed])
+    for url in theirs - own - set(attached) - by_branch:
+        prs.pop(url, None)
     # Once (the old named_urls): drop ones a #number wrongly gave from the main repo, unless found another way.
     for url in set((task.get("named_urls") or {}).values()) - {None} - by_branch - set(made) - set(attached) - set(linked) - set(named):
         prs.pop(url, None)
@@ -1695,7 +1704,8 @@ def refresh_prs(task):
         update(task["id"], lambda t: t.pop("named_urls", None))
     made = made + [u for u in named if u not in made]
     for url in dict.fromkeys(attached + made + linked):
-        if url in detached or url in by_branch or (url in others and url not in attached) or (url in rejected and url not in made + attached) \
+        if url in detached or url in by_branch or (url in others and url not in attached and url not in own) \
+                or (url in theirs and url not in attached and url not in own) or (url in rejected and url not in made + attached) \
                 or (url in prs and prs[url]["state"] not in ("open", "draft")):
             continue
         try:
