@@ -463,15 +463,17 @@ export default class Tasks extends View {
 
     // A pull request in one of three colours. Green: nothing but your merge stands before it. Red: something to fix
     // (conflicts, failing checks, changes asked for), approved or not. Dim: waiting on something else (checks
-    // running, a review, the one below it). ✓: the task's reviewer passed it. Struck through: merged or closed.
+    // running, a review, the one below it). ✓: the task's reviewer passed it, and nothing has broken it since (a red
+    // number with a tick read as both). Struck through: merged or closed.
     // Folded, a task shows just a dot per open one; open, their numbers (and repos, when in several).
-    const prColor = (p) => (!OPEN(p) ? c.dim : p.conflicts || p.checks === "fail" || p.review === "changes" ? c.blocked
+    const broken = (p) => p.conflicts || p.checks === "fail" || p.review === "changes";
+    const prColor = (p) => (!OPEN(p) ? c.dim : broken(p) ? c.blocked
       : !p.wait || p.wait === "draft" ? c.done : c.dim);
     const repoOf = (p) => p.url.split("/pull/")[0].split("/").pop();
     const dots = (ps) => h_flex().gap(3).items_center().children(ps.slice(0, 12).map((p) => div().w(6).h(6).rounded(3).bg(prColor(p))))
       .when(ps.length > 12, (x) => x.child(div().text_size(10).text_color(c.dim).child(`+${ps.length - 12}`)));
     // Whether the numbers fit on one line of the row: about 7 px a character at this size, 10 between, 16 indent.
-    const label = (t, p) => `${new Set((t.prs ?? []).map(repoOf)).size > 1 ? repoOf(p) : ""}#${p.number}${OPEN(p) && p.review === "passed" ? "✓" : ""}`;
+    const label = (t, p) => `${new Set((t.prs ?? []).map(repoOf)).size > 1 ? repoOf(p) : ""}#${p.number}${OPEN(p) && p.review === "passed" && !broken(p) ? "✓" : ""}`;
     const oneLine = (t, ps) => ps.reduce((w, p) => w + label(t, p).length * 7 + 10, 0) <= (this.width ?? 280) - 16 - 20;
     const pr = (t, p) => div().id(`pr-${t.key}-${p.url}`).flex_none().cursor_pointer().text_size(12)
       .text_color(prColor(p))
