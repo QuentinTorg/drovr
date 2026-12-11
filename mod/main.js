@@ -909,9 +909,12 @@ export default class Tasks extends View {
     if (this.loading) return;
     this.loading = true;
     const { id, on, kind } = this.view;
+    const orch = kind === "orchestrator";
+    // Writing to the orchestrator from a task shows the orchestrator's own chat, as the web page does: what you
+    // told it, about this task and others, and its answers. The box keeps "▸ task" for what this one is about.
+    const orchChat = orch || this.to === "drovr-orchestrator";
     cx.spawn(async (cx) => {
       try {
-        const orch = kind === "orchestrator";
         // The task as the list last heard it, if that's fresh; else asked of its machine.
         const fresh = Date.now() - HEARD.at < 3 * EVERY ? HEARD.byMachine[on ?? ""] : null;
         // The agent's screen only says two things here: the question it is stuck on, and its model. So read it
@@ -920,12 +923,14 @@ export default class Tasks extends View {
         const readScreen = this.to && (this.state(this.to) === "blocked" || !this.screen || this.screenFor !== this.to || Date.now() - (this.screenAt ?? 0) > 60000);
         const readFor = this.to;
         const [chat, ls, screen] = await Promise.all([
-          exec("drovr", ["chat", ...(orch ? ["--orchestrator"] : [id]), "--json", "--last", "30"], { on, timeout: 15000 }),
+          exec("drovr", ["chat", ...(orchChat ? ["--orchestrator"] : [id]), "--json", "--last", "30"], { on, timeout: 15000 }),
           orch || fresh ? null : exec("drovr", ["ls", "--json"], { on, timeout: 10000 }),
           readScreen ? exec("hc", ["read", readFor, "--lines", "40"], { on, timeout: 10000 }) : null]);
         if (screen?.code === 0) { this.screen = screen.stdout; this.screenAt = Date.now(); this.screenFor = readFor; }
-        if (chat.code === 0) {
+        // Not if you switched while it loaded: it is the other chat.
+        if (chat.code === 0 && orchChat === (orch || this.to === "drovr-orchestrator")) {
           const turns = JSON.parse(chat.stdout);
+          if (this.turnsOrch !== orchChat) { this.turns = []; this.turnsOrch = orchChat; } // the other chat, from its end
           if (JSON.stringify(turns) !== JSON.stringify(this.turns)) {
             // Follow new messages only if you were at the end (or this is the first look); reading back stays put.
             if (!this.turns.length) this.toEnd(3);
@@ -954,6 +959,9 @@ export default class Tasks extends View {
         this.said = String(e?.message ?? e);
       }
       this.loading = false;
+      // You switched between an agent and the orchestrator while it loaded (or it switched you back to the author):
+      // what it loaded was the other chat, so load the one now shown at once rather than at the next look.
+      if (orchChat !== (orch || this.to === "drovr-orchestrator")) this.loadView(cx);
       // Redraw only when what the pane shows changed. Mods draw on the window's own thread, so a redraw of a long
       // chat every few seconds delays typing in every terminal. The screen counts only for what is drawn from it:
       // the question an agent is stuck on, or its model; a working agent's spinner changes it constantly.
@@ -1017,7 +1025,7 @@ export default class Tasks extends View {
   // A held message back into the box (after anything already there), to be changed and sent again.
   unhold(h, cx) {
     if (!this.takeHeld(h)) return;
-    this.to = h.to;
+    if (h.to !== this.to) { this.to = h.to; this.loadView(cx); } // its chat, at once
     const now = this.input.value().trim();
     this.input.set_value(now ? `${now}\n${h.text}` : h.text);
     this.input.focus();
@@ -1077,10 +1085,13 @@ export default class Tasks extends View {
     if (picked) this.shownRole = picked.role;
     // Counted from the turns too, not only the live agents: an ended reviewer's turns would otherwise mix in unnamed.
     const roles = [...new Set([...workers.map((a) => a.role), ...this.turns.map((t) => t.role)])].filter((r) => r !== "orchestrator");
-    const shown = roles.length > 1 ? [this.shownRole, "author", workers[0]?.role, roles[0]].find((r) => r && roles.includes(r)) : null;
+    // The orchestrator's chat, from a task: its turns are all its own (see loadView).
+    const orchShown = this.view.kind === "task" && this.to === "drovr-orchestrator";
+    const turns = !!this.turnsOrch === (orchShown || this.view.kind === "orchestrator") ? this.turns : []; // until it loads
+    const shown = orchShown ? null : roles.length > 1 ? [this.shownRole, "author", workers[0]?.role, roles[0]].find((r) => r && roles.includes(r)) : null;
     if (shown !== this.lastShown) { if (this.lastShown !== undefined) this.toEnd(3); this.lastShown = shown; }
     const items = [];
-    for (const t of this.turns) {
+    for (const t of turns) {
       if (shown && t.role !== shown) continue;
       const asked = t.msgs.find((m) => m.kind === "to");
       for (const m of t.msgs) {
@@ -1118,9 +1129,13 @@ export default class Tasks extends View {
         .child(gutter("·", c.dim)).child(div().flex_1().min_w(0).child(md(i, m.text)));
       if (m.kind === "to") { // what was asked: by you, or by the orchestrator or another agent (named)
         const you = m.from === "person";
+        // What the panel or page put in front of a message to the orchestrator shows as the ▸ task the box has.
+        const about = m.to === "orchestrator" ? String(m.text ?? "").match(/^About task (\S+) \((.*?)\): ([\s\S]*)$/) : null;
         return h_flex().mt(sz(14)).px(sz(8)).py(sz(8)).items_start().rounded(4).bg(c.hover)
           .child(div().flex_none().pr(sz(8)).text_color(c.dim).child(`${you ? "" : `${m.from} `}›`))
-          .child(div().flex_1().min_w(0).child(md(i, m.text)));
+          .child(v_flex().flex_1().min_w(0)
+            .when(!!about, (el) => el.child(div().text_size(sz(11)).text_color(about[1] === this.view.id ? c.accent : c.muted).child(`▸ ${about?.[2] || about?.[1]}`)))
+            .child(md(i, about ? about[3] : m.text)));
       }
       return h_flex().pt(sz(6)).items_start() // the answer
         .child(gutter("•", c.foreground)).child(div().flex_1().min_w(0).child(md(i, m.text)));
