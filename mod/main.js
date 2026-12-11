@@ -938,12 +938,13 @@ export default class Tasks extends View {
         if (chat.code === 0 && orchChat === (orch || this.to === "drovr-orchestrator")) {
           const turns = JSON.parse(chat.stdout);
           // A message that has gone shows until the agent's log has it: a working agent takes it in at its next step,
-          // which can be minutes. Matched against what was asked since it was sent (so a short "yes" doesn't match an
+          // which can be minutes. Matched against what was asked after the newest ask the chat showed when it was sent
+          // (both by the agent's machine's clock, so a clock elsewhere doesn't matter; and a short "yes" doesn't match an
           // older one), on the typed words (an image shows in a log as a placeholder, not its path); ten minutes at most.
           const flat = (x) => String(x ?? "").replace(/\s+/g, " ").trim();
           const asked = turns.flatMap((t) => t.msgs).filter((m) => m.kind === "to");
           const left = this.sent.filter((x) => !((x.to === "drovr-orchestrator") === orchChat
-            && asked.some((m) => new Date(m.ts ?? 0).getTime() >= x.at - 10000 && flat(m.text).includes(flat(x.typed).slice(0, 120))))
+            && asked.some((m) => String(m.ts ?? "") > x.after && flat(m.text).includes(flat(x.typed).slice(0, 120))))
             && Date.now() - x.at < 600000);
           if (left.length !== this.sent.length) { this.sent = left; cx.notify(); }
           if (this.turnsOrch !== orchChat) { this.turns = []; this.turnsOrch = orchChat; } // the other chat, from its end
@@ -969,7 +970,7 @@ export default class Tasks extends View {
         // The orchestrator window's go out from the task list instead (see releaseOrchHeld).
         if (!this.view.popout) for (const to of [...new Set(this.held.map((h) => h.to))]) {
           const state = this.state(to);
-          if (state === "idle" || state === "done") await this.release(to, cx);
+          if (state === "idle" || state === "done") this.release(to, cx); // not awaited: it may wait its turn behind a send
         }
       } catch (e) {
         this.said = String(e?.message ?? e);
@@ -1022,7 +1023,9 @@ export default class Tasks extends View {
     // agent's screen and a paste, on its machine, which can take a moment (more while the agent's own box holds a
     // draft, which hc waits out), and a full box that didn't change read as Enter not taken.
     // Messages go out one at a time, in order: Enter again while one is still going adds the next behind it.
-    this.outbox = [...this.outbox, { to: this.to, text: message, typed: this.input.value().trim(), images }];
+    const shown = this.turnsOrch === (this.to === "drovr-orchestrator" || this.view.kind === "orchestrator") ? this.turns : [];
+    const after = shown.flatMap((t) => t.msgs).filter((m) => m.kind === "to").map((m) => String(m.ts ?? "")).sort().pop() ?? "";
+    this.outbox = [...this.outbox, { to: this.to, text: message, typed: this.input.value().trim(), images, after }];
     this.input.set_value(""); this.images = []; this.toEnd(3);
     cx.notify();
     this.flush(cx);
@@ -1037,17 +1040,19 @@ export default class Tasks extends View {
         const ok = await this.deliver(m.text, cx, m.to);
         this.outbox = this.outbox.slice(1);
         cx.notify();
-        if (ok) { this.sent = [...this.sent, { to: m.to, text: m.text, typed: m.typed, at: Date.now() }]; this.atEnd = false; continue; }
+        // Claude's log leaves out what starts with / or ! (commands), so those aren't kept waiting for it.
+        if (ok && !/^[/!]/.test(m.typed)) this.sent = [...this.sent, { to: m.to, text: m.text, typed: m.typed, after: m.after, at: Date.now() }];
+        if (ok) { this.atEnd = false; continue; }
         // It failed: it and everything queued behind it for that agent stay together and in order.
         const rest = this.outbox.filter((x) => x.to === m.to);
         this.outbox = this.outbox.filter((x) => x.to !== m.to);
-        if (rest.length) this.held = [...this.held, ...[m, ...rest].map((x) => ({ to: x.to, text: x.text }))];
+        if (rest.length) this.held = [...this.held, ...[m, ...rest].map((x) => ({ to: x.to, text: x.text, failed: true }))];
         else if (m.to === this.to && !this.input.value().trim() && !this.images.length) {
           this.input.set_value(m.typed); this.images = m.images; // back in the box, to change and send again
         } else {
           // You have moved on (another agent, or a new message): it waits with the held ones, where "send now",
           // × and a click to change it all work, rather than in a box now meant for something else.
-          this.held = [...this.held, { to: m.to, text: m.text }];
+          this.held = [...this.held, { to: m.to, text: m.text, failed: true }];
         }
         cx.notify();
       }
@@ -1083,8 +1088,10 @@ export default class Tasks extends View {
 
   // Send what is held for one terminal; kept if the send fails.
   async release(to, cx) {
-    const mine = this.held.filter((h) => h.to === to);
-    this.held = this.held.filter((h) => h.to !== to);
+    // Not one that failed to send: it may have gone in before hc gave up, so it goes again only when you say.
+    const mine = this.held.filter((h) => h.to === to && !h.failed);
+    if (!mine.length) return;
+    this.held = this.held.filter((h) => !(h.to === to && !h.failed)); // by what it is: shared state hands out copies
     if (!(await this.deliver(mine.map((h) => h.text).join("\n\n"), cx, to))) this.held = [...mine, ...this.held];
   }
 
@@ -1238,7 +1245,7 @@ export default class Tasks extends View {
         .children(this.held.map((h, n) => v_flex().id(`held-${n}`).mt(sz(14)).px(sz(8)).py(sz(6)).gap(sz(4)).rounded(4)
           .border_1().border_color(c.input).text_color(c.dim)
           .child(h_flex().gap(sz(6)).items_center().text_size(sz(11))
-            .child(div().flex_1().child(`⏸ waiting for ${role(h.to)} to finish`))
+            .child(div().flex_1().when(!!h.failed, (x) => x.text_color(c.blocked)).child(h.failed ? `not sent to ${role(h.to)}` : `⏸ waiting for ${role(h.to)} to finish`))
             .child(small(`held-now-${n}`, "send now", (cx) => cx.spawn(async (cx) => this.releaseOne(h, cx))))
             .child(small(`held-drop-${n}`, "×", () => { this.takeHeld(h); })))
           .child(h_flex().items_start()
