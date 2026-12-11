@@ -909,12 +909,12 @@ export default class Tasks extends View {
     if (this.loading) return;
     this.loading = true;
     const { id, on, kind } = this.view;
+    const orch = kind === "orchestrator";
+    // Writing to the orchestrator from a task shows the orchestrator's own chat, as the web page does: what you
+    // told it, about this task and others, and its answers. The box keeps "▸ task" for what this one is about.
+    const orchChat = orch || this.to === "drovr-orchestrator";
     cx.spawn(async (cx) => {
       try {
-        const orch = kind === "orchestrator";
-        // Writing to the orchestrator from a task shows the orchestrator's own chat, as the web page does: what you
-        // told it, about this task and others, and its answers. The box keeps "▸ task" for what this one is about.
-        const orchChat = orch || this.to === "drovr-orchestrator";
         // The task as the list last heard it, if that's fresh; else asked of its machine.
         const fresh = Date.now() - HEARD.at < 3 * EVERY ? HEARD.byMachine[on ?? ""] : null;
         // The agent's screen only says two things here: the question it is stuck on, and its model. So read it
@@ -959,6 +959,9 @@ export default class Tasks extends View {
         this.said = String(e?.message ?? e);
       }
       this.loading = false;
+      // You switched between an agent and the orchestrator while it loaded (or it switched you back to the author):
+      // what it loaded was the other chat, so load the one now shown at once rather than at the next look.
+      if (orchChat !== (orch || this.to === "drovr-orchestrator")) this.loadView(cx);
       // Redraw only when what the pane shows changed. Mods draw on the window's own thread, so a redraw of a long
       // chat every few seconds delays typing in every terminal. The screen counts only for what is drawn from it:
       // the question an agent is stuck on, or its model; a working agent's spinner changes it constantly.
@@ -1022,7 +1025,7 @@ export default class Tasks extends View {
   // A held message back into the box (after anything already there), to be changed and sent again.
   unhold(h, cx) {
     if (!this.takeHeld(h)) return;
-    this.to = h.to;
+    if (h.to !== this.to) { this.to = h.to; this.loadView(cx); } // its chat, at once
     const now = this.input.value().trim();
     this.input.set_value(now ? `${now}\n${h.text}` : h.text);
     this.input.focus();
@@ -1127,7 +1130,7 @@ export default class Tasks extends View {
       if (m.kind === "to") { // what was asked: by you, or by the orchestrator or another agent (named)
         const you = m.from === "person";
         // What the panel or page put in front of a message to the orchestrator shows as the ▸ task the box has.
-        const about = m.to === "orchestrator" ? String(m.text ?? "").match(/^About task (\S+) \(([^)]*)\): ([\s\S]*)$/) : null;
+        const about = m.to === "orchestrator" ? String(m.text ?? "").match(/^About task (\S+) \((.*?)\): ([\s\S]*)$/) : null;
         return h_flex().mt(sz(14)).px(sz(8)).py(sz(8)).items_start().rounded(4).bg(c.hover)
           .child(div().flex_none().pr(sz(8)).text_color(c.dim).child(`${you ? "" : `${m.from} `}›`))
           .child(v_flex().flex_1().min_w(0)
