@@ -335,7 +335,7 @@ function renderList() {
       .map(([label, color, key]) => [label, color, sorted(tasks.filter((t) => stage(t) === key)), true]);
   }
   const o = S.orch;
-  $("#list").innerHTML = `
+  const html = `
     <header><h1>Tasks</h1></header>
     <div class="bar" style="padding-top:0">
       <button class="orch ${route()?.task === "orchestrator" ? "sel" : ""}" data-act="orch">✦ <span style="flex:1">Orchestrator</span>
@@ -349,6 +349,12 @@ function renderList() {
       ${!S.tasks.length ? `<div class="empty">No tasks</div>` : ""}
       ${parked.length ? `<div class="group" style="color:var(--dim)"><span>Parked</span><span>${parked.length}</span></div>${sorted(parked).map((t) => taskRow(t, true)).join("")}` : ""}
     </div>`;
+  // Drawn every poll: drawing it afresh made a new scroller, which threw you back to the top mid-scroll.
+  // Left alone when nothing changed, and your place kept when something did.
+  if (html === S.listHtml) return;
+  const top = $("#list .scroll")?.scrollTop ?? 0;
+  $("#list").innerHTML = S.listHtml = html;
+  $("#list .scroll").scrollTop = top;
 }
 
 // ---------- one task's chats ----------
