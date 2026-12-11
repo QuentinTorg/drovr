@@ -575,7 +575,8 @@ export default class Tasks extends View {
         .when(open, (el) => {
           const live = (t.agents ?? []).some((a) => !a.ended);
           const checkin = !!s.flagged && / steps without you; continue\?/.test(s.ask ?? "");
-          const step = checkin ? ["continue", "Continue"] : !live ? ["resume", "Resume"] : null;
+          // A parked adopted session still runs (parking only set it aside), so it comes back by Resume too.
+          const step = checkin ? ["continue", "Continue"] : !live || (t.adopted && t.mark === "parked") ? ["resume", "Resume"] : null;
           const toggle = (k, label) => {
             const on = (t.allow ?? []).includes(k);
             return h_flex().id(`allow-${k}-${t.key}`).gap(4).items_center().cursor_pointer().text_size(11)
@@ -601,10 +602,11 @@ export default class Tasks extends View {
                 .on_click((_e, cx) => { this.linked = Date.now(); cx.stop_propagation(); this.act(t, step[0], cx); })
                 .child(step[1]))))
             .child(h_flex().pl(16).pr(4).pt(4).gap(10).items_center()
-              // Nothing runs on its own on an adopted session, and parking would not stop it.
+              // Nothing runs on its own on an adopted session: no switches for it.
               .when(!t.adopted, (x) => x.child(toggle("review", "auto review")).child(toggle("merge", "may merge")))
               .child(div().flex_1())
-              .when(live && !t.adopted, (x) => x.child(quiet(`park-${t.key}`, "park", c.dim, (cx) => this.act(t, "park", cx))))
+              // An adopted session parks too: set aside in the list while it carries on, its status no longer read.
+              .when(live && t.mark !== "parked", (x) => x.child(quiet(`park-${t.key}`, "park", c.dim, (cx) => this.act(t, "park", cx))))
               .child(quiet(`close-${t.key}`, "close…", c.blocked, (cx) => { this.confirming = t.key; this.forceFor = null; cx.notify(); })));
         });
     };
