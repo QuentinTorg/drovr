@@ -1517,11 +1517,13 @@ def judge(prs, verdicts):
     for p in prs:
         below = live.get((pr_repo(p), p["base"]))
         p["review"] = verdicts.get(p["number"], "")  # what the task's reviewer agent last said, per the status job
-        # What stands between it and a merge right now; empty when nothing does.
+        # What stands between it and a merge right now; empty when nothing does. Conflicts come after the rest: they
+        # are usually the branch behind main, sorted out at the merge, so shown green, and as the first word they hid
+        # checks still running or no review yet.
         p["wait"] = ("" if p["state"] not in ("open", "draft") else f"after #{below['number']}" if below
-                     else "conflicts" if p["conflicts"] else "checks failing" if p["checks"] == "fail"
-                     else "changes requested" if p["review"] == "changes" else "checks running" if p["checks"] == "running"
-                     else "not reviewed" if not p["review"] else "draft" if p["state"] == "draft" else "")
+                     else "checks failing" if p["checks"] == "fail" else "changes requested" if p["review"] == "changes"
+                     else "checks running" if p["checks"] == "running" else "not reviewed" if not p["review"]
+                     else "conflicts" if p["conflicts"] else "draft" if p["state"] == "draft" else "")
     return sorted(prs, key=lambda p: (p["state"] not in ("open", "draft"), depth(p) if (pr_repo(p), p["head"]) in live else 0, p["number"]))
 
 
