@@ -350,12 +350,15 @@ function renderList() {
       ${parked.length ? `<div class="group" style="color:var(--dim)"><span>Parked</span><span>${parked.length}</span></div>${sorted(parked).map((t) => taskRow(t, true)).join("")}` : ""}
     </div>`;
   // Drawn every poll: drawing it afresh made a new scroller, which threw you back to the top mid-scroll.
-  // Left alone when nothing changed, and your place kept when something did.
-  if (html === S.listHtml) return;
-  const top = $("#list .scroll")?.scrollTop ?? 0;
-  $("#list").innerHTML = S.listHtml = html;
-  $("#list .scroll").scrollTop = top;
+  // Left alone when nothing changed, and your place put back when something did. The place is the one kept as you
+  // scrolled (S.listTop), not read now: on a phone the list is hidden behind an open chat, and a hidden one reads 0.
+  if (html !== S.listHtml) $("#list").innerHTML = S.listHtml = html;
+  const sc = $("#list .scroll");
+  if (sc && sc.offsetParent && sc.scrollTop !== (S.listTop ?? 0)) sc.scrollTop = S.listTop ?? 0;
 }
+document.addEventListener("scroll", (ev) => {
+  if (ev.target.matches?.("#list .scroll") && ev.target.offsetParent) S.listTop = ev.target.scrollTop;
+}, true);
 
 // ---------- one task's chats ----------
 
