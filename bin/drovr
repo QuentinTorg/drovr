@@ -78,6 +78,7 @@ CLAUDE = ["env", "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1", "CLAUDE_CODE_ENABLE_PR
 
 ENDED = " ended; decide what next"  # how the flag for agents that ended reads
 CHECKIN = " steps without you; continue?"  # and the check-in after that many steps
+NO_AGENT = "Orchestrator's step reached no agent: "  # a step that went nowhere, until the task's status is read again
 
 
 def valid(key, value):
@@ -982,12 +983,17 @@ def refresh(task_id, settle, tries=2, force=False):
         if status["next"] == "orchestrator":
             wake_orchestrator(task_id)
     elif tries > 1:
-        refresh(task_id, False, tries - 1)  # look again on top of what was written meanwhile
+        refresh(task_id, False, tries - 1, force=force)  # look again on top of what was written meanwhile
 
 
 def cmd_status(a):
+    # A reading asked for by refresh_prs is forced: nothing new in the chat, which is the point. Taken off only once
+    # it has been read, so one that fails is asked for again (the watcher's pass retries tasks with the mark).
+    asked = bool((load(a.task) or {}).get("recheck"))
     try:
-        refresh(a.task, a.settle, force=a.force)
+        refresh(a.task, a.settle, force=a.force or asked)
+        if asked:
+            update(a.task, lambda t: t.pop("recheck", None) or False)
     except Exception as e:  # leave a mark on the task instead of a status that is silently out of date
         msg = f"{type(e).__name__}: {e}"[:300]
         update(a.task, lambda t: False if t.get("parked") else t.update(error=msg))
@@ -1186,7 +1192,7 @@ def retry_wakes():
                 # Not held like a flag: if the agent did get the step, its next turn end corrects this.
                 change(task, s, next="you", handed=False, updated=now(),
                        ask=_clip(f"Merged {' '.join(merged)}; decide what next" if merged
-                                 else "Orchestrator's step reached no agent: " + s["ask"], 90))
+                                 else NO_AGENT + s["ask"], 90))
 
 
 def cmd_orchestrator(a):
@@ -1770,6 +1776,13 @@ def refresh_prs(task):
         elif busy and new and not live and prev.get("flagged") and not guards(prev.get("ask") or ""):
             # The held question is out of date all the same; the next status reading says what's next.
             t["status"] = {**prev, "flagged": False, "updated": now()}
+        # A step that reached no agent is put right by the task's next status reading, which waits for an agent's turn;
+        # a quiet task kept it for hours. Its pull requests changing (a push, an update from main, checks) is reason to
+        # look: the watcher reads the status again as the task's own job (see cmd_watch). Once per message, so a step
+        # that is lost again with the same words isn't sent again on every change in the checks.
+        ask = (t.get("status") or {}).get("ask") or ""
+        if NO_AGENT in ask and t.get("rechecked") != ask:
+            t.update(recheck=True, rechecked=ask)
     update(task["id"], change)
 
 
@@ -1942,7 +1955,7 @@ def cmd_watch(a):
                 if a.orchestrator:
                     start(ORCHESTRATOR)
                 for task in all_tasks():
-                    if task.get("error"):  # a status job failed (model or network); try again
+                    if task.get("error") or task.get("recheck"):  # a status job failed (model or network), or the PRs asked
                         start(task["id"])
             try:
                 ev = json.loads(line).get("params") or {}
