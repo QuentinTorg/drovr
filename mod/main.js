@@ -151,7 +151,8 @@ const orchHeld = (on) => `drovr-held:orch:${on ?? ""}`;
 // Type a message into an agent's terminal and press Enter. Throws what went wrong.
 async function deliverText(on, to, text, codex = false) {
   // Claude shows some questions without hc counting it as blocked; typed text and Enter would answer them.
-  const screen = await exec("hc", ["read", to, "--lines", "40"], { on, timeout: 10000 });
+  // Not read for a Codex agent, which doesn't: one round trip to its machine fewer.
+  const screen = codex ? { code: 1 } : await exec("hc", ["read", to, "--lines", "40"], { on, timeout: 10000 });
   // Only Claude has these; a Codex agent showing the words (in a diff, say) is not asking. The orchestrator's
   // kind isn't known here, so it is checked either way.
   if (screen.code === 0 && !codex && screen.stdout.slice(-800).includes("Enter to confirm")) throw new Error("it is showing a question; answer it in its terminal first");
@@ -1007,13 +1008,21 @@ export default class Tasks extends View {
       cx.notify();
       return;
     }
-    this.sending = true;
+    // The box clears at once and the message shows as going, at the end of the chat: delivering it is a look at the
+    // agent's screen and a paste, on its machine, which can take a moment (more while the agent's own box holds a
+    // draft, which hc waits out), and a full box that didn't change read as Enter not taken.
+    this.sending = { to: this.to, text: message };
+    this.input.set_value(""); this.images = []; this.toEnd(3);
+    cx.notify();
     cx.spawn(async (cx) => {
-      if (await this.deliver(message, cx)) { // else it stays to try again
-        this.input.set_value(""); this.atEnd = false;
-        this.images = this.images.filter((p) => !images.includes(p));
+      const sent = await this.deliver(message, cx);
+      this.sending = null;
+      if (sent) this.atEnd = false;
+      else { // back in the box to try again, after anything typed meanwhile
+        const now = this.input.value().trim();
+        this.input.set_value(now ? `${now}\n${message}` : message);
       }
-      this.sending = false;
+      cx.notify();
       this.loadView(cx);
     });
   }
@@ -1198,6 +1207,11 @@ export default class Tasks extends View {
             .child(div().flex_none().pr(sz(8)).child("›"))
             .child(div().id(`held-edit-${n}`).flex_1().min_w(0).cursor_pointer().hover((x) => x.text_color(c.muted))
               .tooltip("change it").on_click((_e, cx) => this.unhold(h, cx)).child(h.text)))))
+        // The message on its way (see send): shaped like what was asked, muted until it has gone.
+        .when(!!this.sending, (el) => el.child(h_flex().id("sending").mt(sz(14)).px(sz(8)).py(sz(8)).items_start().rounded(4)
+          .bg(c.hover).text_color(c.dim)
+          .child(div().flex_none().pr(sz(8)).child("›"))
+          .child(v_flex().flex_1().min_w(0).gap(sz(2)).child(div().text_size(sz(11)).child("sending…")).child(this.sending?.text ?? ""))))
         .child(div().id("view-end").h(1))
         )
       // The agent's own screen while it is stuck on a question or an approval, with keys to answer it.
