@@ -620,6 +620,9 @@ function renderPR(r) {
     const conflictRow = pr.mergeable === "CONFLICTING" ? ["i-bad", "✕", "Conflicts", ""]
       : pr.mergeable === "MERGEABLE" ? ["i-ok", "✓", "No conflicts", ""]
       : ["i-none", "?", "Checking for conflicts", ""];
+    // Behind the default branch: GitHub's update button beside it, unless conflicts mean an agent has to rebase it.
+    const behindRow = pr.behind ? row(["i-wait", "↓", `${pr.behind} behind ${pr.baseRefName}`, ""], pr.mergeable === "CONFLICTING" ? ""
+      : `<div class="controls" style="padding-top:6px"><button class="btn" data-act="update-branch">Update branch</button></div>${S.updateMsg?.key === `${r.task}/${r.pr}` ? `<div class="err" style="padding:6px 0 0">${esc(S.updateMsg.text)}</div>` : ""}`) : "";
     // Drovr's reviewer agents do not post GitHub reviews: say when one has passed it.
     const agentPassed = known?.review === "passed";
     const row = ([ic, sym, title, sub], extra = "") => `<div class="mrow"><span class="mico ${ic}">${sym}</span><div style="flex:1;min-width:0"><div class="mtitle">${esc(title)}</div>${sub ? `<div class="msub">${esc(sub)}</div>` : ""}${extra}</div></div>`;
@@ -637,6 +640,7 @@ function renderPR(r) {
         ${row(checkRow, checkList)}
         ${row(reviewRow, reviewList + (agentPassed ? `<div class="mlist"><div><span class="ok">✓</span>reviewer agent</div></div>` : ""))}
         ${row(conflictRow)}
+        ${behindRow}
         <div id="mergebox" data-base="${esc(pr.baseRefName)}" data-main="${esc(pr.defaultBranch ?? "")}" data-draft="${pr.isDraft ? 1 : ""}" data-blocked="${failed || running || pr.reviewDecision === "CHANGES_REQUESTED" || pr.reviewDecision === "REVIEW_REQUIRED" || ["BLOCKED", "BEHIND"].includes(pr.mergeStateStatus) ? 1 : ""}" data-conflicts="${pr.mergeable === "CONFLICTING" ? 1 : ""}"></div>
       </div>` : ""}
       <div class="seclabel">Files <span class="dim">${files.length}</span> <span class="da" style="font-size:13px">+${pr.additions}</span><span class="dd" style="font-size:13px">−${pr.deletions}</span></div>
@@ -827,6 +831,12 @@ document.addEventListener("click", async (ev) => {
       break; }
     case "merge-ask": S.merge.confirm = true; S.merge.msg = null; renderMerge(r); break;
     case "merge-cancel": S.merge.confirm = false; renderMerge(r); break;
+    case "update-branch": {
+      b.disabled = true; b.textContent = "Updating…"; S.updateMsg = null;
+      // GitHub takes the update and does it a moment later: fetched again straight away, it would still look behind.
+      try { await api("/api/update", { task: r.task, n: r.pr }); await new Promise((ok) => setTimeout(ok, 3000)); } catch (e) { S.updateMsg = { key: `${r.task}/${r.pr}`, text: e.message }; }
+      S.prAt = 0; await tick(); break; // fetch it again: up to date now, or still behind
+    }
     case "merge-go": case "ready": {
       S.merge.busy = true; renderMerge(r);
       try {

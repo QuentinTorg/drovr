@@ -110,7 +110,7 @@ def send(to, text):
 
 # A pull request as the page draws it, fetched by this computer (which can reach GitHub) and kept a minute.
 pr_cache, pr_lock = {}, threading.Lock()
-PR_FIELDS = "title,body,state,isDraft,author,baseRefName,headRefName,reviewDecision,latestReviews,statusCheckRollup,mergeable,mergeStateStatus,additions,deletions,files,url,number"
+PR_FIELDS = "title,body,state,isDraft,author,baseRefName,headRefName,reviewDecision,latestReviews,statusCheckRollup,mergeable,mergeStateStatus,headRefOid,additions,deletions,files,url,number"
 
 
 default_branches = {}
@@ -132,6 +132,21 @@ def default_branch(repo):
     return default_branches[repo]
 
 
+def gh_api(url, endpoint, *args, timeout=60):
+    """gh api on the pull request's own server and repo: an enterprise server's repo is not on github.com."""
+    host, owner, name = url.split("/")[2:5]
+    return run("gh", "api", "--hostname", host, *args, f"repos/{owner}/{name}/{endpoint}", timeout=timeout)
+
+
+def behind(url, pr):
+    """How many commits the default branch has that an open pull request into it does not, or None if unknown.
+    Only into the default branch: a stacked one is brought up to date by rebasing, not from here."""
+    if pr.get("state") != "OPEN" or not pr.get("defaultBranch") or pr.get("baseRefName") != pr["defaultBranch"]:
+        return None
+    code, out, _ = gh_api(url, f"compare/{pr['baseRefName']}...{pr.get('headRefOid')}", "-q", ".behind_by")
+    return int(out) if code == 0 and out.strip().isdigit() else None
+
+
 def pull_request(url):
     with pr_lock:
         hit = pr_cache.get(url)
@@ -145,6 +160,7 @@ def pull_request(url):
     limit = 600_000  # enough for a reviewable change; the rest is cut, and said so
     pr["diff"], pr["diff_cut"] = (diff[:limit], len(diff) > limit) if code == 0 else ("", False)
     pr["defaultBranch"] = default_branch(repo_of(url))
+    pr["behind"] = behind(url, pr)
     with pr_lock:
         pr_cache[url] = (time.time(), pr)
     return pr
@@ -380,7 +396,7 @@ class Handler(BaseHTTPRequestHandler):
                     extra = ["--force"]
                 code, out, err = run(DROVR, verb, t["id"], *extra, timeout=120)
                 return self.reply(200, {"ok": True}) if code == 0 else self.reply(400, {"error": err})
-            if path in ("/api/merge", "/api/ready"):
+            if path in ("/api/merge", "/api/ready", "/api/update"):
                 # You merging from your own page: the same message rules drovr follows, and the override only when you tick it.
                 t = task(str(body.get("task")))
                 known = next((p for p in (t or {}).get("prs") or [] if f"{p['url'].split('/')[4]}:{p['number']}" == str(body.get("n"))), None)
@@ -397,7 +413,13 @@ class Handler(BaseHTTPRequestHandler):
                     if base.strip() != main:
                         below = next((p for p in t.get("prs") or [] if p.get("head") == base.strip()), None)
                         return self.reply(400, {"error": f"merge #{below['number']} first" if below else f"it is based on {base.strip()}, not {main}"})
-                if path == "/api/ready":
+                if path == "/api/update":
+                    # GitHub's "Update branch": merges the default branch in on GitHub, or changes nothing if that
+                    # conflicts. A merge, not a rebase: an agent working on the branch can pull it, and squashing drops it.
+                    code, oid, err = run("gh", "pr", "view", url, "--json", "headRefOid", "-q", ".headRefOid", timeout=60)
+                    if code == 0:
+                        code, out, err = gh_api(url, f"pulls/{known['number']}/update-branch", "-X", "PUT", "-f", f"expected_head_sha={oid.strip()}")
+                elif path == "/api/ready":
                     code, out, err = run("gh", "pr", "ready", url, timeout=60)
                 else:
                     code, out, err = run(DROVR, "set", "--json", timeout=15)
