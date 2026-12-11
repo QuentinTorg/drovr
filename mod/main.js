@@ -304,15 +304,16 @@ export default class Tasks extends View {
   async releaseOrchHeld(cx) {
     for (const t of terminals().filter((x) => x.name === "drovr-orchestrator")) {
       const addr = String(t.address ?? ""), on = addr.includes("/") ? addr.split("/")[0] : null;
-      const list = shared(orchHeld(on)) ?? [];
+      // Not one that failed to send: it may have gone in before hc gave up, so it goes again only when you say.
+      const all = shared(orchHeld(on)) ?? [], list = all.filter((h) => !h.failed);
       const state = t.status ?? t.state;
       if (!list.length || (state !== "idle" && state !== "done")) continue;
-      setShared(orchHeld(on), []);
+      setShared(orchHeld(on), all.filter((h) => h.failed));
       // Said at once, and gone once a later one goes through: it stood until something else replaced it.
       try {
         await deliverText(on, "drovr-orchestrator", list.map((h) => h.text).join("\n\n"));
         if (this.said?.startsWith("orchestrator: ")) { this.said = null; cx.notify(); }
-      } catch (e) { setShared(orchHeld(on), [...list, ...(shared(orchHeld(on)) ?? [])]); this.said = `orchestrator: ${e?.message ?? e}`; cx.notify(); }
+      } catch (e) { setShared(orchHeld(on), [...list.map((h) => ({ ...h, failed: true })), ...(shared(orchHeld(on)) ?? [])]); this.said = `orchestrator: ${e?.message ?? e}`; cx.notify(); }
     }
   }
 
@@ -1040,8 +1041,9 @@ export default class Tasks extends View {
         const ok = await this.deliver(m.text, cx, m.to);
         this.outbox = this.outbox.slice(1);
         cx.notify();
-        // Claude's log leaves out what starts with / or ! (commands), so those aren't kept waiting for it.
-        if (ok && !/^[/!]/.test(m.typed)) this.sent = [...this.sent, { to: m.to, text: m.text, typed: m.typed, after: m.after, at: Date.now() }];
+        // Claude's log leaves out what starts with / or ! (commands), and images alone have no words to find, so
+        // those aren't kept waiting for it.
+        if (ok && m.typed && !/^[/!]/.test(m.typed)) this.sent = [...this.sent, { to: m.to, text: m.text, typed: m.typed, after: m.after, at: Date.now() }];
         if (ok) { this.atEnd = false; continue; }
         // It failed: it and everything queued behind it for that agent stay together and in order.
         const rest = this.outbox.filter((x) => x.to === m.to);
@@ -1083,7 +1085,7 @@ export default class Tasks extends View {
   // One held message, sent at once; kept if the send fails.
   async releaseOne(h, cx) {
     if (!this.takeHeld(h)) return;
-    if (!(await this.deliver(h.text, cx, h.to))) this.held = [h, ...this.held];
+    if (!(await this.deliver(h.text, cx, h.to))) this.held = [{ ...h, failed: true }, ...this.held];
   }
 
   // Send what is held for one terminal; kept if the send fails.
@@ -1092,7 +1094,7 @@ export default class Tasks extends View {
     const mine = this.held.filter((h) => h.to === to && !h.failed);
     if (!mine.length) return;
     this.held = this.held.filter((h) => !(h.to === to && !h.failed)); // by what it is: shared state hands out copies
-    if (!(await this.deliver(mine.map((h) => h.text).join("\n\n"), cx, to))) this.held = [...mine, ...this.held];
+    if (!(await this.deliver(mine.map((h) => h.text).join("\n\n"), cx, to))) this.held = [...mine.map((h) => ({ ...h, failed: true })), ...this.held];
   }
 
   async deliver(message, cx, to = this.to) {
