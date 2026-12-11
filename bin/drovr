@@ -1771,12 +1771,7 @@ def refresh_prs(task):
         elif busy and new and not live and prev.get("flagged") and not guards(prev.get("ask") or ""):
             # The held question is out of date all the same; the next status reading says what's next.
             t["status"] = {**prev, "flagged": False, "updated": now()}
-    update(task["id"], change)
-    # A step that reached no agent is put right by the task's next status reading, which waits for an agent's turn;
-    # a quiet task kept it for hours. Its pull requests changing (a push, a merge from main, checks) is reason to look.
-    if NO_AGENT in (task.get("status") or {}).get("ask", ""):
-        with contextlib.suppress(Exception, SystemExit):  # a status that can't be read now waits for the next turn
-            refresh(task["id"], False, force=True)
+    return update(task["id"], change)  # the record as written: something changed
 
 
 _logins = {}
@@ -1795,7 +1790,13 @@ def gh_login(host="github.com"):
 
 def cmd_prs(a):
     for task in all_tasks():
-        refresh_prs(task)
+        now_task = refresh_prs(task)
+        # A step that reached no agent is put right by the task's next status reading, which waits for an agent's turn;
+        # a quiet task kept it for hours. Its pull requests changing (a push, a merge from main, checks) is reason to
+        # look. Here, in the background job, not in attach or merge, whose callers wait; and on the record as written.
+        if now_task and NO_AGENT in (now_task.get("status") or {}).get("ask", ""):
+            with contextlib.suppress(Exception, SystemExit):  # a status that can't be read now waits for the next turn
+                refresh(task["id"], False, force=True)
 
 
 def pr_text(task):
