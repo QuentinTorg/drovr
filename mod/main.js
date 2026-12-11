@@ -106,8 +106,9 @@ function showHome() {
       return;
     }
   }
-  // Here rather than in another machine's space: a tab made there would show on that machine's screen too.
-  const space = all.find((s) => !s.machine) ?? all.find((s) => s.id === focused()?.space);
+  // Here rather than in another machine's space: a tab made there would show on that machine's screen too. With no
+  // space of this computer's (a window onto others only), no blank page: the task just folds.
+  const space = all.find((s) => !s.machine);
   if (space) try { run("tab.new", { name: HOME, space: space.id, mod: "drovr", props: { home: true } }); } catch {}
 }
 
