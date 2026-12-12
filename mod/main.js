@@ -932,7 +932,7 @@ export default class Tasks extends View {
   }
 
   async switchModel(model, effort, cx) {
-    const to = this.to, who = this.modelWho(to), m = this.models[to];
+    const to = this.to, who = this.modelWho(to), m = this.models[to], role = this.agents.find((a) => a.terminal === to)?.role;
     let said = null;
     if (!who || m?.busy) return;
     this.pickOpen = false; this.models[to] = { ...m, busy: true, said: null }; cx.notify();
@@ -941,7 +941,10 @@ export default class Tasks extends View {
       // Its own line, by agent: the chat's refresh clears the one sends use.
       if (r.code !== 0) said = (r.stderr || r.stdout || "").trim().replace(/^drovr: /, "") || "could not switch";
     } catch (e) { said = String(e?.message ?? e); }
-    this.models[to] = { ...this.models[to], busy: false, said };
+    // Done on the terminal it started on and, if Claude came back in a new one meanwhile, on that one (loadView
+    // carried the switch over to it).
+    const same = this.to !== to && this.agents.find((a) => a.terminal === this.to)?.role === role ? [this.to] : [];
+    for (const t of [to, ...same]) if (this.models[t]) this.models[t] = { ...this.models[t], busy: false, said };
     this.screen = ""; // its status line shows the new model once read again
     await this.loadModels(cx, true);
     this.loadView(cx);
