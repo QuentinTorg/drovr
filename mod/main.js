@@ -322,7 +322,7 @@ export default class Tasks extends View {
       const all = shared(orchHeld(on)) ?? [], list = all.filter((h) => !h.failed);
       let state = t.status ?? t.state;
       // Asked on every look while it says working, as the task list's spinner goes by it too.
-      if (state === "working") ORCH_SHELLS[on ?? ""] = await shellsOnly(on, "drovr-orchestrator");
+      ORCH_SHELLS[on ?? ""] = state === "working" && await shellsOnly(on, "drovr-orchestrator");
       if (state === "working" && ORCH_SHELLS[on ?? ""]) state = "idle";
       if (!list.length || (state !== "idle" && state !== "done")) continue;
       setShared(orchHeld(on), all.filter((h) => h.failed));
@@ -1184,6 +1184,7 @@ export default class Tasks extends View {
       const about = this.view.kind === "task" && to === "drovr-orchestrator";
       const text = about ? `About task ${this.view.id} (${this.view.name}): ${message}` : message;
       await deliverText(this.view.on, to, text, this.agents.find((a) => a.terminal === to)?.kind === "codex");
+      if (this.shellsIdle) delete this.shellsIdle[to]; // it has a turn to take now, so it is working until the next look
       this.said = null;
       return true;
     } catch (e) {

@@ -1181,6 +1181,26 @@ def wake_orchestrator(task_id):
         update(task_id, done)
 
 
+def heard_since(agent, since):
+    """Whether a Claude agent's log has had a turn's entry (a message to it, a tool's result) written since `since`."""
+    log = agent.get("log") or (agent.get("session") and claude_log(agent["session"]))
+    try:
+        with open(log, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 2_000_000))
+            lines = f.read().decode(errors="replace").splitlines()
+    except (OSError, TypeError):
+        return False
+    for line in reversed(lines):
+        if '"type":"user"' not in line:
+            continue
+        try:
+            return _epoch(json.loads(line).get("timestamp") or "") > since
+        except (ValueError, AttributeError):
+            continue
+    return False
+
+
 def retry_wakes():
     """Send steps that never reached the orchestrator, and flag steps it was given but did not take."""
     rec = orchestrator()
@@ -1193,10 +1213,10 @@ def retry_wakes():
         me = live.get(rec["terminal"], {})
         finished = s.get("handed_to") == rec["terminal"] and me.get("state") in ("idle", "done") \
             and me.get("turn", 0) > before.get(rec["terminal"], 1 << 30)
-        # Reached: one of its agents is working (or stopped on a prompt), has finished a turn since, or is new. A Claude
-        # turn that left a shell running is not counted by hc (see settled()), so that one counts as reached too.
-        moved = any(live[x["terminal"]]["state"] in ("working", "blocked") or live[x["terminal"]]["shells"]
-                    or live[x["terminal"]]["turn"] > before.get(x["terminal"], -1)
+        # Reached: one of its agents is working (or stopped on a prompt), has finished a turn since, or is new. hc does
+        # not count a Claude turn that left a shell running (see settled()), so for those its log says.
+        moved = any(live[x["terminal"]]["state"] in ("working", "blocked") or live[x["terminal"]]["turn"] > before.get(x["terminal"], -1)
+                    or (live[x["terminal"]]["shells"] and heard_since(x, s.get("handing") or 0))
                     for x in task["agents"] if not x.get("ended") and x["terminal"] in live)
         return finished, moved
 
@@ -1488,8 +1508,12 @@ def cmd_model(a):
         sys.exit(f"drovr: it is {state or 'not answering'}; switch once its turn is done")
     # Claude is switched by starting it again, which ends the shells it left running (a preview server, say). Its footer
     # counts them whether it says working or done.
-    if kind == "claude" and re.search(r"\b\d+ shells?\b", footer(terminal)):
-        sys.exit("drovr: it has a shell running in the background, which starting it again on another model would stop")
+    if kind == "claude":
+        below = footer(terminal)
+        if not below:
+            sys.exit("drovr: its footer is not on screen, so whether it has shells running in the background is not known")
+        if re.search(r"\b\d+ shells?\b", below):
+            sys.exit("drovr: it has a shell running in the background, which starting it again on another model would stop")
     if kind == "codex":
         # Typed as the person would: called from inside an hc terminal (the orchestrator's, say), hc send marks the
         # text as from that terminal, and Codex then reads the command as a message instead of running it.
