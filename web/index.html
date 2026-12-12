@@ -211,10 +211,15 @@ async function api(path, body) {
 // One pass over the text, so nothing a replacement wrote (an href) is matched again: a second pass could open a new
 // <a> inside an earlier href and let a crafted link break out of the attribute.
 const INLINE = /`([^`\n]+)`|\*\*([^*\n]+)\*\*|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(^|[\s(])(https?:\/\/[^\s<)]*[^\s<).,;:!?'"])|(^|[\s(])#(\d+)\b|(^|[\s(])(~?\/[\w.@+-]+(?:\/[\w.@+-]+)+\.\w{1,8}(?::\d+)?)(?=[\s).,;:!?]|$)/g;
+// host/owner/name of a GitHub address: a bare #N in a pull request or issue is that repo's, not the task's home one.
+const repoOf = (url) => String(url ?? "").split("/").slice(2, 5).join("/") || null;
 // The task's own pull requests open in this page (the computer fetches them), not on GitHub.
 // A pull request is named by repo and number: a task with submodule PRs can have two #30s.
 const prKey = (p) => `${p.url.split("/")[4]}:${p.number}`;
 const prHref = (task, p) => `#pr/${encodeURIComponent(task)}/${encodeURIComponent(prKey(p))}`;
+// Issues open here too, by number (the task's own repo) or by address; the computer fetches them, so no VPN.
+const ISSUE = /^https?:\/\/[^/]+\/[^/]+\/[^/]+\/issues\/\d+\/?$/;
+const issueHref = (task, ref) => `#issue/${encodeURIComponent(task)}/${encodeURIComponent(ref)}`;
 // Paths in what agents write open in the page; images also show inline, so a screenshot appears where it is named.
 const IMG = /\.(png|jpe?g|gif|webp|svg)$/i;
 const fileHref = (task, path) => `#file/${encodeURIComponent(task)}/${encodeURIComponent(path)}`;
@@ -226,10 +231,12 @@ function pathLink(task, raw, label) {
   const path = raw.replace(/:\d+(:\d+)?$/, ""); // a :line suffix opens the file
   return (IMG.test(path) ? thumb(task, path) : "") + `<a href="${fileHref(task, path)}">${label}</a>`;
 }
-function md(text, prs = [], task = null) {
-  const num = Object.fromEntries(prs.map((p) => [String(p.number), p]));
+function md(text, prs = [], task = null, repo = null) {
+  // Within one repo's text, #N is only that repo's pull request.
+  const num = Object.fromEntries((prs ?? []).filter((p) => !repo || repoOf(p.url)?.toLowerCase() === repo.toLowerCase()).map((p) => [String(p.number), p]));
   const byUrl = Object.fromEntries(prs.map((p) => [p.url, p]));
-  const link = (href, label) => (task && byUrl[href] ? `<a href="${prHref(task, byUrl[href])}">${label}</a>` : `<a href="${href}" target="_blank" rel="noopener">${label}</a>`);
+  const link = (href, label) => (task && byUrl[href] ? `<a href="${prHref(task, byUrl[href])}">${label}</a>`
+    : ISSUE.test(href) ? `<a href="${issueHref(task ?? "orchestrator", href)}">${label}</a>` : `<a href="${href}" target="_blank" rel="noopener">${label}</a>`);
   const parts = String(text ?? "").split(/```[^\n]*\n?([\s\S]*?)```/);
   return parts.map((part, i) => {
     if (i % 2) return `<pre><code>${esc(part)}</code></pre>`;
@@ -243,7 +250,8 @@ function md(text, prs = [], task = null) {
         : bold ? `<b>${bold}</b>`
         : label ? link(href, label)
         : bare ? pre + link(bare, bare)
-        : n ? (num[n] ? pre2 + (task ? `<a href="${prHref(task, num[n])}">#${n}</a>` : `<a href="${esc(num[n].url)}" target="_blank" rel="noopener">#${n}</a>`) : m)
+        : n ? (num[n] ? pre2 + (task ? `<a href="${prHref(task, num[n])}">#${n}</a>` : `<a href="${esc(num[n].url)}" target="_blank" rel="noopener">#${n}</a>`)
+          : task ? pre2 + `<a href="${issueHref(task, repo ? `https://${repo}/issues/${n}` : n)}">#${n}</a>` : m)
         : task || UPLOAD.test(path) ? pre3 + pathLink(task ?? "-", path, path) : m)
       .replace(/\n/g, "<br>")}</p>`).join("");
   }).join("");
@@ -255,6 +263,7 @@ function route() {
   if (h[0] === "t" && h[1]) return { task: h[1], role: h[2] || null };
   if (h[0] === "pr" && h[1] && h[2]) return { task: h[1], pr: h[2] };
   if (h[0] === "file" && h[1] && h[2]) return { task: h[1], file: h[2] };
+  if (h[0] === "issue" && h[1] && h[2]) return { task: h[1], issue: h[2] };
   return null;
 }
 // History: the list, then one entry per thing opened from it. Switching chat tabs replaces the entry, so the
@@ -264,7 +273,7 @@ function nav(hash, replace) {
   history[replace ? "replaceState" : "pushState"]({ from }, "", hash || location.pathname);
   routed();
 }
-const inChat = (r) => r && !r.pr && !r.file;
+const inChat = (r) => r && !r.pr && !r.file && !r.issue;
 const chatHash = (task, role) => (task === "orchestrator" ? "#orchestrator" : `#t/${encodeURIComponent(task)}${role ? "/" + encodeURIComponent(role) : ""}`);
 const go = (task, role) => nav(chatHash(task, role), inChat(route()));
 // Back to whatever is behind, if it is what we want; otherwise go there in place.
@@ -396,7 +405,7 @@ const TKEYS = [["esc", "esc"], ["ctrl", "ctrl"], ["alt", "alt"], ["tab", "tab"],
 
 function termAgent() {
   const r = route();
-  if (!r || r.pr || r.file) return null;
+  if (!r || r.pr || r.file || r.issue) return null;
   return chatAgents(r).find((a) => a.role === shownRole(r)) ?? null;
 }
 
@@ -463,6 +472,7 @@ function renderChat() {
   if (!r) { $("#chat").innerHTML = ""; S.chatHtml = null; return; }
   if (r.pr) return renderPR(r);
   if (r.file) return renderFile(r);
+  if (r.issue) return renderIssue(r);
   const t = S.tasks.find((x) => x.id === r.task);
   const agents = chatAgents(r);
   const role = shownRole(r);
@@ -663,7 +673,7 @@ function renderPR(r) {
       <div class="prmeta"><span class="badge ${cls}">${icon} ${label}</span>
         <span class="ref">${esc(pr.baseRefName)}</span> ← <span class="ref">${esc(pr.headRefName)}</span></div>
       ${pr.body ? `<div class="card"><div class="ch"><b style="color:var(--fg)">${esc(pr.author?.login ?? "")}</b></div>
-        <div class="cb">${md(pr.body, t?.prs, r.task)}</div></div>` : ""}
+        <div class="cb">${md(pr.body, t?.prs, r.task, repoOf(pr.url))}</div></div>` : ""}
       ${pr.state === "OPEN" ? `<div class="card">
         ${row(checkRow, checkList)}
         ${row(reviewRow, reviewList + (agentPassed ? `<div class="mlist"><div><span class="ok">✓</span>reviewer agent</div></div>` : ""))}
@@ -710,6 +720,63 @@ function renderMerge(r) {
       <label class="chk msub"><input type="checkbox" id="merge-admin" ${m.admin ? "checked" : ""} style="flex:none"> bypass rules</label></div>`;
   }
   box.innerHTML = `<div class="mrow" style="border-top:1px solid var(--line)"><div style="flex:1;min-width:0">${inner}${m.msg ? `<div class="err" style="padding:6px 0 0">${esc(m.msg)}</div>` : ""}</div></div>`;
+}
+
+// ---------- an issue, drawn here from what the computer fetched: title and state, labels, description, comments ----------
+
+async function loadIssue(r) {
+  const key = `${r.task}/${r.issue}`;
+  if (S.issueKey === key && S.issueData && Date.now() - S.issueAt < 60000) return;
+  try {
+    const j = await api(`/api/issue?task=${encodeURIComponent(r.task)}&ref=${encodeURIComponent(r.issue)}`);
+    if (`${route()?.task}/${route()?.issue}` !== key) return;
+    S.issueData = j;
+  } catch (e) {
+    if (`${route()?.task}/${route()?.issue}` !== key) return;
+    S.issueData = { error: e.message };
+  }
+  S.issueKey = key; S.issueAt = Date.now();
+}
+
+const when = (iso) => (iso ? new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) : "");
+// A label in its own colour, with text that stays readable on it.
+function labelChip(l) {
+  const c = /^[0-9a-f]{6}$/i.test(l.color ?? "") ? l.color : "6e7681";
+  const lum = (0.299 * parseInt(c.slice(0, 2), 16) + 0.587 * parseInt(c.slice(2, 4), 16) + 0.114 * parseInt(c.slice(4, 6), 16)) / 255;
+  return `<span class="badge" style="background:#${c};color:${lum > 0.6 ? "#111" : "#fff"};font-weight:500;font-size:12px;padding:1px 8px">${esc(l.name ?? "")}</span>`;
+}
+
+function renderIssue(r) {
+  const t = S.tasks.find((x) => x.id === r.task);
+  const d = S.issueKey === `${r.task}/${r.issue}` ? S.issueData : null;
+  const i = d?.issue;
+  const n = i?.number ?? d?.number ?? (r.issue.match(/(\d+)\/?$/)?.[1] ?? r.issue);
+  const head = `<header><button class="pill back" data-act="tochat" data-task="${esc(r.task)}">‹ Chat</button><h1>${esc(t?.name ?? (r.task === "orchestrator" ? "Orchestrator" : r.task))} · #${esc(n)}</h1></header>`;
+  if (!d) { $("#chat").innerHTML = head + `<div class="empty">Fetching it…</div>`; return; }
+  const drawn = `${r.task}/${r.issue}@${S.issueAt}`;
+  if (S.issueDrawn === drawn && $("#chat .prview")) return;
+  S.issueDrawn = drawn;
+  let html;
+  if (!i) html = `<div class="card"><div class="ch">${d.repo ? "GitHub could not be reached" : "Not found"}</div><div class="cb">${esc(d.error ?? "")}</div></div>`;
+  else {
+    // As GitHub shows it: green while open, purple once done, grey when closed as not planned.
+    const [word, cls, icon] = i.state === "open" ? ["Open", "b-open", "◉"] : i.reason === "not_planned" ? ["Closed", "b-draft", "⊘"] : ["Closed", "b-merged", "✓"];
+    const md_ = (text) => md(text, t?.prs, t?.id ?? null, i.repo);
+    const comment = (who, at, body) => `<div class="card"><div class="ch"><b style="color:var(--fg)">${esc(who)}</b><span>${esc(when(at))}</span></div>
+      <div class="cb">${body.trim() ? md_(body) : `<span class="dim">No description</span>`}</div></div>`;
+    const meta = [i.assignees.length && `→ ${i.assignees.map(esc).join(", ")}`, i.milestone && `◷ ${esc(i.milestone)}`].filter(Boolean);
+    html = `<h2 class="prh1">${esc(i.title)} <span class="num">#${i.number}</span></h2>
+      <div class="prmeta"><span class="badge ${cls}">${icon} ${word}</span>${i.pull ? `<span class="badge b-draft">⇅ PR</span>` : ""}
+        <span class="dim">${esc(i.repo.split("/").slice(1).join("/"))}</span>${i.labels.map(labelChip).join("")}</div>
+      ${meta.length ? `<div class="dim" style="font-size:13px">${meta.join(" · ")}</div>` : ""}
+      ${comment(i.author, i.created, i.body)}
+      ${i.comments.map((c) => comment(c.author, c.at, c.body)).join("")}
+      ${i.count > i.comments.length ? `<div class="dim">${i.count - i.comments.length} more on GitHub</div>` : ""}`;
+  }
+  const sc = $("#chat .scroll"), top = sc && S.issueShown === r.issue ? sc.scrollTop : 0;
+  $("#chat").innerHTML = head + `<div class="scroll"><div class="prview">${html}</div></div>`;
+  $("#chat .scroll").scrollTop = top;
+  S.issueShown = r.issue;
 }
 
 // ---------- a file or image an agent named, shown from the task's computer ----------
@@ -791,6 +858,7 @@ async function loadChat() {
   if (!r) return;
   if (r.pr) return loadPR(r);
   if (r.file) return loadFile(r);
+  if (r.issue) return loadIssue(r);
   const key = chatKey(r); // the orchestrator's tab reads its own chat
   try {
     const turns = await api(`/api/chat?task=${encodeURIComponent(key)}`);
@@ -1045,7 +1113,9 @@ document.addEventListener("paste", (ev) => {
   if (files.length) { ev.preventDefault(); files.forEach(attach); }
 });
 
-function routed() { if (route()?.task) markSeen(route().task); S.attach.forEach((a) => URL.revokeObjectURL(a.url)); S.attach = []; S.chat = []; S.screen = ""; S.err = null; S.chatHtml = null; if (!route()) S.term = false; render(); tick(); if (S.term) loadScreen(); }
+// Arriving anywhere draws it afresh, from the top: the pull request, issue and file views share a container, and each
+// one's "already drawn" and "keep your place" checks would otherwise take what another view left there for its own.
+function routed() { S.prDrawn = S.issueDrawn = S.fileDrawn = S.prShown = S.issueShown = null; if (route()?.task) markSeen(route().task); S.attach.forEach((a) => URL.revokeObjectURL(a.url)); S.attach = []; S.chat = []; S.screen = ""; S.err = null; S.chatHtml = null; if (!route()) S.term = false; render(); tick(); if (S.term) loadScreen(); }
 window.addEventListener("popstate", routed);
 // In-page links (pull requests, files) go through nav too, so they record what is behind them.
 document.addEventListener("click", (ev) => {
