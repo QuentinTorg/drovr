@@ -159,10 +159,15 @@ def pull_request(url):
     code, diff, err = run("gh", "pr", "diff", url, "--color", "never", timeout=90)
     limit = 600_000  # enough for a reviewable change; the rest is cut, and said so
     pr["diff"], pr["diff_cut"] = (diff[:limit], len(diff) > limit) if code == 0 else ("", False)
+    # A diff that could not be fetched is said so (an empty one reads as "no changes"), and not kept, so the next look
+    # tries again; unless GitHub refused it for its size (HTTP 406), which no retry changes.
+    pr["diff_error"] = None if code == 0 else (err.splitlines()[0] if err.strip() else "gh pr diff failed")
+    pr["diff_final"] = bool(code) and ("HTTP 406" in err or "maximum number" in err)
     pr["defaultBranch"] = default_branch(repo_of(url))
     pr["behind"] = behind(url, pr)
-    with pr_lock:
-        pr_cache[url] = (time.time(), pr)
+    if not pr["diff_error"] or pr["diff_final"]:
+        with pr_lock:
+            pr_cache[url] = (time.time(), pr)
     return pr
 
 

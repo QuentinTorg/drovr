@@ -683,6 +683,7 @@ function renderPR(r) {
       </div>` : ""}
       <div class="seclabel">Files <span class="dim">${files.length}</span> <span class="da" style="font-size:13px">+${pr.additions}</span><span class="dd" style="font-size:13px">−${pr.deletions}</span></div>
       <div class="card"><div class="cb" style="padding:4px 12px">${files.map((f) => `<div class="fstat"><span class="dpath" title="${esc(f.path)}">${esc(f.path)}</span><span class="da">+${f.additions}</span><span class="dd">−${f.deletions}</span>${blocks(f.additions, f.deletions)}</div>`).join("") || `<span class="dim">none</span>`}</div></div>
+      ${pr.diff_error ? `<div class="card"><div class="ch">${pr.diff_final ? "GitHub doesn't serve a diff this large" : "The diff could not be fetched"}</div><div class="cb dim">${esc(pr.diff_error)}</div></div>` : ""}
       ${diffHtml(pr.diff ?? "")}${pr.diff_cut ? `<div class="dim">…</div>` : ""}`;
   }
   const sc = $("#chat .scroll"), top = sc && S.prShown === r.pr ? sc.scrollTop : 0;
