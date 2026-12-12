@@ -211,6 +211,8 @@ async function api(path, body) {
 // One pass over the text, so nothing a replacement wrote (an href) is matched again: a second pass could open a new
 // <a> inside an earlier href and let a crafted link break out of the attribute.
 const INLINE = /`([^`\n]+)`|\*\*([^*\n]+)\*\*|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(^|[\s(])(https?:\/\/[^\s<)]*[^\s<).,;:!?'"])|(^|[\s(])#(\d+)\b|(^|[\s(])(~?\/[\w.@+-]+(?:\/[\w.@+-]+)+\.\w{1,8}(?::\d+)?)(?=[\s).,;:!?]|$)/g;
+// host/owner/name of a GitHub address: a bare #N in a pull request or issue is that repo's, not the task's home one.
+const repoOf = (url) => String(url ?? "").split("/").slice(2, 5).join("/") || null;
 // The task's own pull requests open in this page (the computer fetches them), not on GitHub.
 // A pull request is named by repo and number: a task with submodule PRs can have two #30s.
 const prKey = (p) => `${p.url.split("/")[4]}:${p.number}`;
@@ -229,8 +231,9 @@ function pathLink(task, raw, label) {
   const path = raw.replace(/:\d+(:\d+)?$/, ""); // a :line suffix opens the file
   return (IMG.test(path) ? thumb(task, path) : "") + `<a href="${fileHref(task, path)}">${label}</a>`;
 }
-function md(text, prs = [], task = null) {
-  const num = Object.fromEntries(prs.map((p) => [String(p.number), p]));
+function md(text, prs = [], task = null, repo = null) {
+  // Within one repo's text, #N is only that repo's pull request.
+  const num = Object.fromEntries((prs ?? []).filter((p) => !repo || repoOf(p.url)?.toLowerCase() === repo.toLowerCase()).map((p) => [String(p.number), p]));
   const byUrl = Object.fromEntries(prs.map((p) => [p.url, p]));
   const link = (href, label) => (task && byUrl[href] ? `<a href="${prHref(task, byUrl[href])}">${label}</a>`
     : ISSUE.test(href) ? `<a href="${issueHref(task ?? "orchestrator", href)}">${label}</a>` : `<a href="${href}" target="_blank" rel="noopener">${label}</a>`);
@@ -248,7 +251,7 @@ function md(text, prs = [], task = null) {
         : label ? link(href, label)
         : bare ? pre + link(bare, bare)
         : n ? (num[n] ? pre2 + (task ? `<a href="${prHref(task, num[n])}">#${n}</a>` : `<a href="${esc(num[n].url)}" target="_blank" rel="noopener">#${n}</a>`)
-          : task ? pre2 + `<a href="${issueHref(task, n)}">#${n}</a>` : m)
+          : task ? pre2 + `<a href="${issueHref(task, repo ? `https://${repo}/issues/${n}` : n)}">#${n}</a>` : m)
         : task || UPLOAD.test(path) ? pre3 + pathLink(task ?? "-", path, path) : m)
       .replace(/\n/g, "<br>")}</p>`).join("");
   }).join("");
@@ -670,7 +673,7 @@ function renderPR(r) {
       <div class="prmeta"><span class="badge ${cls}">${icon} ${label}</span>
         <span class="ref">${esc(pr.baseRefName)}</span> ← <span class="ref">${esc(pr.headRefName)}</span></div>
       ${pr.body ? `<div class="card"><div class="ch"><b style="color:var(--fg)">${esc(pr.author?.login ?? "")}</b></div>
-        <div class="cb">${md(pr.body, t?.prs, r.task)}</div></div>` : ""}
+        <div class="cb">${md(pr.body, t?.prs, r.task, repoOf(pr.url))}</div></div>` : ""}
       ${pr.state === "OPEN" ? `<div class="card">
         ${row(checkRow, checkList)}
         ${row(reviewRow, reviewList + (agentPassed ? `<div class="mlist"><div><span class="ok">✓</span>reviewer agent</div></div>` : ""))}
@@ -728,7 +731,10 @@ async function loadIssue(r) {
     const j = await api(`/api/issue?task=${encodeURIComponent(r.task)}&ref=${encodeURIComponent(r.issue)}`);
     if (`${route()?.task}/${route()?.issue}` !== key) return;
     S.issueData = j;
-  } catch (e) { S.issueData = { error: e.message }; }
+  } catch (e) {
+    if (`${route()?.task}/${route()?.issue}` !== key) return;
+    S.issueData = { error: e.message };
+  }
   S.issueKey = key; S.issueAt = Date.now();
 }
 
@@ -755,7 +761,7 @@ function renderIssue(r) {
   else {
     // As GitHub shows it: green while open, purple once done, grey when closed as not planned.
     const [word, cls, icon] = i.state === "open" ? ["Open", "b-open", "◉"] : i.reason === "not_planned" ? ["Closed", "b-draft", "⊘"] : ["Closed", "b-merged", "✓"];
-    const md_ = (text) => md(text, t?.prs, t?.id ?? null);
+    const md_ = (text) => md(text, t?.prs, t?.id ?? null, i.repo);
     const comment = (who, at, body) => `<div class="card"><div class="ch"><b style="color:var(--fg)">${esc(who)}</b><span>${esc(when(at))}</span></div>
       <div class="cb">${body.trim() ? md_(body) : `<span class="dim">No description</span>`}</div></div>`;
     const meta = [i.assignees.length && `→ ${i.assignees.map(esc).join(", ")}`, i.milestone && `◷ ${esc(i.milestone)}`].filter(Boolean);
@@ -1107,7 +1113,9 @@ document.addEventListener("paste", (ev) => {
   if (files.length) { ev.preventDefault(); files.forEach(attach); }
 });
 
-function routed() { if (route()?.task) markSeen(route().task); S.attach.forEach((a) => URL.revokeObjectURL(a.url)); S.attach = []; S.chat = []; S.screen = ""; S.err = null; S.chatHtml = null; if (!route()) S.term = false; render(); tick(); if (S.term) loadScreen(); }
+// Arriving anywhere draws it afresh: the pull request, issue and file views share a container, and each one's "already
+// drawn" check would otherwise take what another view left there for its own.
+function routed() { S.prDrawn = S.issueDrawn = S.fileDrawn = null; if (route()?.task) markSeen(route().task); S.attach.forEach((a) => URL.revokeObjectURL(a.url)); S.attach = []; S.chat = []; S.screen = ""; S.err = null; S.chatHtml = null; if (!route()) S.term = false; render(); tick(); if (S.term) loadScreen(); }
 window.addEventListener("popstate", routed);
 // In-page links (pull requests, files) go through nav too, so they record what is behind them.
 document.addEventListener("click", (ev) => {
