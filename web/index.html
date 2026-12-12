@@ -1113,9 +1113,9 @@ document.addEventListener("paste", (ev) => {
   if (files.length) { ev.preventDefault(); files.forEach(attach); }
 });
 
-// Arriving anywhere draws it afresh: the pull request, issue and file views share a container, and each one's "already
-// drawn" check would otherwise take what another view left there for its own.
-function routed() { S.prDrawn = S.issueDrawn = S.fileDrawn = null; if (route()?.task) markSeen(route().task); S.attach.forEach((a) => URL.revokeObjectURL(a.url)); S.attach = []; S.chat = []; S.screen = ""; S.err = null; S.chatHtml = null; if (!route()) S.term = false; render(); tick(); if (S.term) loadScreen(); }
+// Arriving anywhere draws it afresh, from the top: the pull request, issue and file views share a container, and each
+// one's "already drawn" and "keep your place" checks would otherwise take what another view left there for its own.
+function routed() { S.prDrawn = S.issueDrawn = S.fileDrawn = S.prShown = S.issueShown = null; if (route()?.task) markSeen(route().task); S.attach.forEach((a) => URL.revokeObjectURL(a.url)); S.attach = []; S.chat = []; S.screen = ""; S.err = null; S.chatHtml = null; if (!route()) S.term = false; render(); tick(); if (S.term) loadScreen(); }
 window.addEventListener("popstate", routed);
 // In-page links (pull requests, files) go through nav too, so they record what is behind them.
 document.addEventListener("click", (ev) => {
