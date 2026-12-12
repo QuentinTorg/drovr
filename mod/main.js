@@ -1008,6 +1008,7 @@ export default class Tasks extends View {
             const old = this.to, same = this.agents.find((a) => a.role === this.toRole);
             this.to = (same ?? this.agents.find((a) => a.role === "author") ?? this.agents[0])?.terminal ?? null;
             if (same && old && this.held.some((h) => h.to === old)) this.held = this.held.map((h) => (h.to === old ? { ...h, to: same.terminal } : h));
+            if (same && old && this.models[old] && !this.models[same.terminal]) this.models[same.terminal] = this.models[old]; // still switching
           }
           this.toRole = this.agents.find((a) => a.terminal === this.to)?.role ?? this.toRole;
         }

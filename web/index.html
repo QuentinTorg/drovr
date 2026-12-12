@@ -504,8 +504,8 @@ function modelPick(r, agent) {
     <select data-act="model" aria-label="model" ${off}>${models}</select>
     ${efforts.length ? `<select data-act="effort" aria-label="effort" ${off}>${efforts.map((e) => `<option ${e === d.effort ? "selected" : ""}>${esc(e)}</option>`).join("")}</select>` : ""}</span>`;
 }
-async function switchModel(sel) {
-  const r = route(), agent = chatAgents(r).find((a) => a.role === shownRole(r)), key = modelKey(r, agent), m = S.models[key];
+async function switchModel(sel, r, agent) {
+  const key = modelKey(r, agent), m = S.models[key];
   if (!agent || !m?.data) return;
   const box = sel.closest(".modelpick"), model = box.querySelector('[data-act="model"]').value;
   // A new model starts on the effort it carries over (drovr keeps it when the model has it); a new effort is that.
@@ -1038,7 +1038,10 @@ document.addEventListener("click", async (ev) => {
 
 document.addEventListener("change", (ev) => {
   // A moment's wait: arrow keys on a closed picker change it once per press, and only the last is meant.
-  if (ev.target.matches?.('.modelpick select')) { clearTimeout(S.pickTimer); const sel = ev.target; S.pickTimer = setTimeout(() => switchModel(sel), 700); return; }
+  if (ev.target.matches?.('.modelpick select')) {
+    const sel = ev.target, r = route(), agent = chatAgents(r).find((a) => a.role === shownRole(r)); // the one picked for, if you move on
+    clearTimeout(S.pickTimer); S.pickTimer = setTimeout(() => switchModel(sel, r, agent), 700); return;
+  }
   if (ev.target.id === "merge-admin") { S.merge.admin = ev.target.checked; S.merge.confirm = false; renderMerge(route()); }
 });
 document.addEventListener("input", (ev) => { if (ev.target.id === "box") grow(ev.target); });

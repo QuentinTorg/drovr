@@ -437,8 +437,10 @@ def start_agent(task, role, prompt, model=None, resume=False, kind=None, effort=
     # hc allows 32 characters: shorten the task, never the role. Cut exactly, not at a word, so roles of up to 11
     # characters keep the 20 that cmd_new makes unique among tasks.
     name = f"{task['id'][:31 - len(role)].rstrip('-')}-{role}"
-    before = next((x for x in task["agents"] if x["role"] == role and x.get("log")), None) if resume else None
-    old = before and before["log"]
+    # Claude's log is known by its session id before the record has caught up with it (a first turn a moment ago).
+    log_of = lambda x: x.get("log") or (x.get("session") and claude_log(x["session"])) or None
+    before = next((x for x in task["agents"] if x["role"] == role and log_of(x)), None) if resume else None
+    old = before and log_of(before)
     kind = (before or {}).get("kind", "codex") if before else kind or settings()["agent"]
     # Back on the model and effort it was switched to, not the tool's default (after a reboot, say).
     # An effort belongs to its model: kept only when the model is too (a new one starts on its own default).
