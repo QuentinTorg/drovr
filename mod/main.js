@@ -1049,7 +1049,11 @@ export default class Tasks extends View {
       const here = on ? addr.startsWith(`${on}/`) : !addr.includes("/");
       return here && (addr.split("/").pop() === to || x.name === to);
     });
-    return t?.status ?? t?.state ?? null;
+    const state = t?.status ?? t?.state ?? null;
+    // A Claude agent whose turn has ended goes on saying "working" while a background shell it started is alive.
+    // Herdr leaves out the message that tells; drovr reads it and says idle (settled() in bin/drovr).
+    if (state === "working" && (this.agents ?? []).find((a) => a.terminal === to)?.state === "idle") return "idle";
+    return state;
   }
 
   // Enter's default: an agent gets it at once (a working one takes it in as it goes), the orchestrator once it

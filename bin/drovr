@@ -141,6 +141,20 @@ def hc_json(*args):
         return None
 
 
+# Claude Code goes on saying "working" after its turn has ended while a shell it left in the background is alive
+# (a preview server, say), with "1 shell still running" as the message. It is at its prompt, waiting, so that reads
+# as idle. Background agents are not counted: they are work under way, and their results start its next turn.
+SHELLS_ONLY = re.compile(r"\d+ shells? still running")
+
+
+def settled(status):
+    """The state in an hc status, with a Claude turn that has ended and left only background shells read as idle."""
+    st = status or {}
+    if st.get("state") == "working" and st.get("app") == "claude-code" and SHELLS_ONLY.fullmatch(st.get("msg") or ""):
+        return "idle"
+    return st.get("state")
+
+
 def cut(s, n):
     """s in at most n characters, cut at a word boundary, so a name is never left mid-word."""
     n = max(n, 1)
@@ -862,9 +876,9 @@ def agent_states(task):
         if agent.get("ended"):
             out.append(f"{agent['role']}: ended")
             continue
-        st = (hc_json("get", agent["terminal"]) or {}).get("status") or {}
-        if st.get("state"):
-            out.append(f"{agent['role']}: {st['state']}")
+        state = settled((hc_json("get", agent["terminal"]) or {}).get("status"))
+        if state:
+            out.append(f"{agent['role']}: {state}")
     return "; ".join(out)
 
 
@@ -1096,9 +1110,14 @@ def orchestrator():
 
 
 def terminals():
-    """address -> {state, turn} for each live terminal, as hc reports it ({} if hc cannot say)."""
-    return {t["address"]: {"state": t.get("status"), "turn": t.get("turn", 0)}
-            for t in (hc_json("ls") or {}).get("terminals", [])}
+    """address -> {state, turn} for each live terminal, as hc reports it ({} if hc cannot say), but see settled()."""
+    out = {}
+    for t in (hc_json("ls") or {}).get("terminals", []):
+        state = t.get("status")
+        if state == "working" and t.get("agent") == "claude-code":  # ls leaves out the message settled() needs
+            state = settled((hc_json("get", t["address"]) or {}).get("status")) or state
+        out[t["address"]] = {"state": state, "turn": t.get("turn", 0)}
+    return out
 
 
 def orchestrator_busy():

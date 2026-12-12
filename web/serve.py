@@ -57,6 +57,11 @@ def owner():
         return None
 
 
+# As drovr reads it: a Claude agent whose turn has ended says "working" while a background shell it started is alive,
+# with "1 shell still running" as the message. It is waiting at its prompt, so it is idle.
+SHELLS_ONLY = re.compile(r"\d+ shells? still running")
+
+
 def terminals():
     """hc's live terminals: address and name -> status."""
     code, out, _ = run("hc", "ls", "--json", timeout=15)
@@ -66,9 +71,18 @@ def terminals():
         return {}
     states = {}
     for t in ts:
-        states[t["address"]] = t.get("status")
+        state = t.get("status")
+        if state == "working" and t.get("agent") == "claude-code":  # ls leaves out the message
+            code, out, _ = run("hc", "get", "--json", t["address"], timeout=15)
+            try:
+                st = json.loads(out).get("status") or {}
+            except (ValueError, AttributeError):
+                st = {}
+            if SHELLS_ONLY.fullmatch(st.get("msg") or "") and st.get("state") == "working":
+                state = "idle"
+        states[t["address"]] = state
         if t.get("name"):
-            states[t["name"]] = t.get("status")
+            states[t["name"]] = state
     return states
 
 
