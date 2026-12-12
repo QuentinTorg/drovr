@@ -423,7 +423,7 @@ def launch(name, cwd, space, tab, labels, cmd, agent=True, replace=False, trust=
     return t["address"]
 
 
-def start_agent(task, role, prompt, model=None, resume=False, kind=None):
+def start_agent(task, role, prompt, model=None, resume=False, kind=None, effort=None, mode=None):
     """Start an agent on a task. With resume, it picks up the session the last agent in that role left.
 
     kind is codex or claude; unset, a resumed agent keeps what it ran and a new one gets the setting.
@@ -440,6 +440,8 @@ def start_agent(task, role, prompt, model=None, resume=False, kind=None):
     before = next((x for x in task["agents"] if x["role"] == role and x.get("log")), None) if resume else None
     old = before and before["log"]
     kind = (before or {}).get("kind", "codex") if before else kind or settings()["agent"]
+    # Back on the model and effort it was switched to, not the tool's default (after a reboot, say).
+    model, effort, mode = (x or (before or {}).get(k) for x, k in ((model, "model"), (effort, "effort"), (mode, "mode")))
     # Both name their log by session id, which is what resuming takes.
     session = re.search(r"([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$", old or "")
     if resume and not session:
@@ -456,9 +458,10 @@ def start_agent(task, role, prompt, model=None, resume=False, kind=None):
                  "when Claude asks in that repository, then start the agent again")
     if kind == "claude":  # given its session id up front, so its log is known without searching
         sid = session[1] if session else str(uuid.uuid4())
-        cmd = [*CLAUDE, *(["--resume", sid] if session else ["--session-id", sid])] + (["--model", model] if model else []) + ([prompt] if prompt else [])
+        cmd = ([*CLAUDE, *(["--resume", sid] if session else ["--session-id", sid])] + model_args(kind, model, effort)
+               + (["--permission-mode", mode] if mode else []) + ([prompt] if prompt else []))
     else:
-        cmd = [*CODEX, *(["resume", session[1]] if session else [])] + (["-m", model] if model else []) + ([prompt] if prompt else [])
+        cmd = [*CODEX, *(["resume", session[1]] if session else [])] + model_args(kind, model, effort) + ([prompt] if prompt else [])
     started = time.time()
     # One space per repo, one tab per task.
     terminal = launch(name, task["worktree"], herdr_id(Path(task["repo"]).name), herdr_id(task["id"]),
@@ -466,7 +469,8 @@ def start_agent(task, role, prompt, model=None, resume=False, kind=None):
     taken = {x.get("log") for t in all_tasks() for x in t["agents"]}
     # The first prompt is not sent through hc, so note here who gave it.
     agent = {"role": role, "terminal": terminal, "name": name, "started": started, "log": old, "kind": kind,
-             **({"session": sid} if sid else {}),
+             **({"session": sid} if sid else {}), **({"model": model} if model else {}), **({"effort": effort} if effort else {}),
+             **({"mode": mode} if mode else {}),
              "first_from": "the orchestrator" if os.environ.get("DROVR_FROM") == "orchestrator" else "the person"}
 
     def change(t):
@@ -1257,11 +1261,12 @@ def launch_orchestrator(a):
     old = read_json(ORCH / "record.json") or {}
     for t in (hc_json("ls") or {}).get("terminals", []):
         if t.get("name") == "drovr-orchestrator" and t.get("status"):  # one runs that its starter died before recording
-            write_orch_record(old, {**{k: old[k] for k in ("model", "kind", "session") if k in old},
+            write_orch_record(old, {**{k: old[k] for k in ("model", "effort", "mode", "kind", "session", "switched") if k in old},
                                     "terminal": t["address"], "started": time.time()})
             return
     kind = settings()["orchestrator"]
-    model = a.model or (old.get("model") if old.get("kind", "codex") == kind else None)  # a model name is one tool's
+    same = old.get("kind", "codex") == kind  # a model name is one tool's
+    model, effort = a.model or (old.get("model") if same else None), getattr(a, "effort", None) or (old.get("effort") if same else None)
     ORCH.mkdir(parents=True, exist_ok=True)
     if kind == "claude" and not claude_trusts(ORCH):
         sys.exit(f"drovr: Claude Code does not trust {ORCH} yet; that is the person's call: they list its folder under claude_trust in drovr's settings file, or say yes once when "
@@ -1281,7 +1286,7 @@ def launch_orchestrator(a):
         (PROMPTS / "orchestrator.md").read_text().strip() + how
         + f"- When the person asks you for something directly, first read their guidance in `{CONFIG / 'guidance.md'}` "
         "(drovr's steps already carry it): how they like work done, where their repos are, which agents to use.\n")
-    sid = None
+    sid = mode = None
     if kind == "claude":
         # The same approvals the Codex rule file gives, in this folder's own settings so nothing else gets them:
         # its drovr, and looking at and messaging terminals. Starting, killing and keys still ask.
@@ -1290,15 +1295,18 @@ def launch_orchestrator(a):
         # Back in its last session when there is one (after a reboot, say), so it keeps what it was told.
         last = None if getattr(a, "fresh", False) or old.get("kind") != "claude" else old.get("session")
         sid = last if last and claude_log(last) else str(uuid.uuid4())
-        cmd = [*CLAUDE, *(["--resume", sid] if sid == last else ["--session-id", sid])] + (["--model", model] if model else [])
+        mode = getattr(a, "mode", None) or (old.get("mode") if same else None)
+        cmd = ([*CLAUDE, *(["--resume", sid] if sid == last else ["--session-id", sid])] + model_args(kind, model, effort)
+               + (["--permission-mode", mode] if mode else []))
     else:
         last, log = (None, None) if getattr(a, "fresh", False) or old.get("kind", "codex") != "codex" else last_orchestrator_session()
-        cmd = [*CODEX, *(["resume", last] if last else [])] + (["-m", model] if model else [])
+        cmd = [*CODEX, *(["resume", last] if last else [])] + model_args(kind, model, effort)
     started = time.time()
     # Space and tab ids no repo or task can get.
     terminal = launch("drovr-orchestrator", ORCH, "drovr", "drovr", ["drovr.role=orchestrator"], cmd, replace=True, trust=kind == "codex")
     # A resumed Codex session keeps its old log, which the search by start time would never find: record it.
-    write_orch_record(old, {"terminal": terminal, "started": started, "model": model, "kind": kind,
+    write_orch_record(old, {"terminal": terminal, "started": started, "model": model, "kind": kind, **({"effort": effort} if effort else {}),
+                            **({"mode": mode} if kind == "claude" and mode else {}),
                             **({"session": sid} if sid else {}), **({"log": log} if kind == "codex" and last else {})})
     print(f"orchestrator started ({terminal})")
 
@@ -1319,6 +1327,158 @@ def asking(terminal):
         return "Enter to confirm" in sh("hc", "read", terminal, check=False, timeout=15).stdout[-800:]
     except subprocess.TimeoutExpired:
         return False
+
+
+# ---------- the model and effort an agent runs, switched in the same conversation ----------
+
+def model_args(kind, model, effort):
+    """How each tool is started on a model and effort for this session only (neither touches the person's defaults)."""
+    if kind == "claude":
+        return (["--model", model] if model else []) + (["--effort", effort] if effort else [])
+    return (["-m", model] if model else []) + (["-c", f"model_reasoning_effort={effort}"] if effort else [])
+
+
+def model_choices(kind):
+    """The models and efforts the tool offers now, from the list it keeps fresh itself (Codex's models cache, Claude
+    Code's model catalog), so a new model shows up without drovr changing. Each: id, name, efforts, default."""
+    if kind == "codex":
+        cache = read_json(HOME / ".codex/models_cache.json") or {}
+        return [{"id": m["slug"], "name": m.get("display_name") or m["slug"],
+                 "efforts": [e["effort"] for e in m.get("supported_reasoning_levels") or [] if e.get("effort")],
+                 "default": m.get("default_reasoning_level")}
+                for m in cache.get("models") or [] if m.get("slug") and m.get("visibility") == "list"]
+    # Named by account; the .badges.json beside it is not the catalog.
+    found = sorted(glob.glob(str(HOME / ".claude/cache/model-catalog/*-cc.json")), key=os.path.getmtime)
+    models = (((read_json(Path(found[-1])) or {}).get("catalog") or {}).get("config") or {}).get("models") or [] if found else []
+    main = [m for m in models if m.get("section") == "main"] + [m for m in models if m.get("section") != "main"]
+    return [{"id": m["id"], "name": m.get("name") or m["id"],
+             "efforts": (m.get("runtime") or {}).get("effort_levels") or [o["id"] for o in (m.get("thinking") or {}).get("effort_options") or [] if o.get("id")],
+             "default": (m.get("runtime") or {}).get("default_effort"), "more": m.get("section") != "main",
+             "auto": m.get("auto_permission_mode") != "unavailable"} for m in main if m.get("id")]
+
+
+# Claude Code's permission mode as its footer words it, and as --permission-mode takes it.
+MODES = {"auto mode on": "auto", "manual mode on": "manual", "accept edits on": "acceptEdits", "plan mode on": "plan",
+         "bypass permissions on": "bypassPermissions"}
+
+
+def claude_mode(terminal, rec, choices, model):
+    """The permission mode to start Claude in again: the one its screen shows, so a switch does not change it. A
+    model without auto mode shows manual whatever was chosen, so then the one drovr saw before is kept."""
+    tail = sh("hc", "read", terminal, "--lines", "8", check=False, timeout=15).stdout
+    seen = next((v for k, v in MODES.items() if k in tail), None)
+    now = next((m for m in choices if m["id"] == model), None)
+    return rec.get("mode") if now and not now.get("auto") and rec.get("mode") else seen or rec.get("mode")
+
+
+def model_in_log(kind, log):
+    """(model, effort, when) of the agent's latest turn in its log, or Nones: Codex notes both at each turn, Claude
+    Code in each request its main thread makes (not its subagents')."""
+    try:
+        with open(log, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 4_000_000))
+            lines = f.read().decode(errors="replace").splitlines()
+    except (OSError, TypeError):
+        return None, None, 0
+    for line in reversed(lines):
+        if ('"turn_context"' if kind == "codex" else '"api-request"') not in line:
+            continue
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if kind == "codex" and d.get("type") == "turn_context":
+            p = d.get("payload") or {}
+            return p.get("model"), p.get("effort"), _epoch(d.get("timestamp") or "")
+        if kind == "claude" and d.get("type") == "api-request" and d.get("querySource") == "repl_main_thread":
+            p = d.get("params") or {}
+            return p.get("model"), (p.get("output_config") or {}).get("effort"), _epoch(d.get("timestamp") or "")
+    return None, None, 0
+
+
+def model_target(a):
+    """(record, kind, terminal, log) for the agent named: a task's running role, or the orchestrator."""
+    if a.orchestrator:
+        rec = orchestrator()
+        if not rec:
+            sys.exit("drovr: no orchestrator is running")
+        kind = rec.get("kind", "codex")
+        return rec, kind, rec["terminal"], rec.get("log") or (claude_log(rec["session"]) if rec.get("session") else None)
+    if not a.task or not a.role:
+        sys.exit("drovr: name a task and role, or --orchestrator")
+    task = load(a.task)
+    # Any live terminal: one just started again on a new model shows no agent status for a few seconds. A plain shell
+    # left after a reboot is never idle or done, so it is never switched.
+    live = live_terminals() or set()
+    ag = next((x for x in reversed(task["agents"]) if x["role"] == a.role and not x.get("ended") and x["terminal"] in live), None)
+    if not ag:
+        sys.exit(f"drovr: '{a.task}' has no running {a.role}")
+    if task.get("adopted"):
+        sys.exit(f"drovr: '{a.task}' is your own session; switch its model there")
+    return ag, ag.get("kind", "codex"), ag["terminal"], ag.get("log")
+
+
+def cmd_model(a):
+    """Show or switch the model and effort of a running agent, keeping its conversation. Codex switches in place
+    with its own /model, for this session only; Claude Code's /model would save the pick as the person's default
+    for every new session, so Claude is started again on the same session with the new model instead."""
+    rec, kind, terminal, log = model_target(a)
+    choices = model_choices(kind)
+    model, effort, at = model_in_log(kind, log)
+    if rec.get("switched", 0) > at or not model:  # switched since its last turn, or it has had none yet
+        model, effort = rec.get("model") or model, rec.get("effort") or effort
+    state = (terminals().get(terminal) or {}).get("state")
+    if not a.to and not a.effort:
+        out = {"kind": kind, "model": model, "effort": effort, "state": state, "models": choices}
+        return print(json.dumps(out) if a.json else "\n".join(
+            [f"{kind}: {model or '?'} {effort or ''}".rstrip()] + [f"  {m['id']}  ({', '.join(m['efforts'])})" for m in choices]))
+    to = a.to or model
+    pick = next((m for m in choices if m["id"] == to), None)
+    if not pick:
+        sys.exit(f"drovr: {kind} does not offer {to!r} here; it offers {', '.join(m['id'] for m in choices) or 'nothing it has listed yet'}")
+    if a.effort and not pick["efforts"]:
+        sys.exit(f"drovr: {pick['name']} has no effort levels")
+    # Unnamed, the effort carries over when the new model has it, else the model's own default.
+    want = (a.effort or (effort if effort in pick["efforts"] else pick.get("default"))) if pick["efforts"] else None
+    if want and want not in pick["efforts"]:
+        sys.exit(f"drovr: {pick['name']} takes effort {', '.join(pick['efforts'])}, not {want!r}")
+    # Only between turns: a switch mid-turn would cut it off (Claude) or wait in its box as text (Codex).
+    if state not in ("idle", "done"):
+        sys.exit(f"drovr: it is {state or 'not answering'}; switch once its turn is done")
+    if kind == "codex":
+        # Typed as the person would: called from inside an hc terminal (the orchestrator's, say), hc send marks the
+        # text as from that terminal, and Codex then reads the command as a message instead of running it.
+        r = sh("env", "-u", "HC_TERMINAL_ID", "-u", "HC_TERMINAL_SOCKET", "hc", "send", terminal, "--", f"/model {pick['id']}" + (f" --reasoning={want}" if want else ""), check=False, timeout=60)
+        if r.returncode != 0:
+            sys.exit(f"drovr: hc send failed: {(r.stderr or r.stdout).strip()[-300:]}")
+        # Codex answers on screen; anything else (an unknown model, a box it would not take) is not a switch.
+        for _ in range(10):
+            time.sleep(0.5)
+            screen = sh("hc", "read", terminal, "--lines", "30", check=False, timeout=15).stdout
+            if f"Model changed to {pick['id']}" in screen:
+                break
+        else:
+            sys.exit(f"drovr: Codex did not confirm the switch; its screen ends: {screen.strip()[-300:]}")
+        note = {"model": pick["id"], "effort": want, "switched": time.time()}
+        if a.orchestrator:
+            write_json(ORCH / "record.json", {**(read_json(ORCH / "record.json") or {}), **note})
+        else:
+            update(a.task, lambda t: [x.update(note) for x in t["agents"] if x["terminal"] == terminal] or None)
+    elif a.orchestrator:
+        mode = claude_mode(terminal, rec, choices, model)
+        sh("hc", "kill", terminal, check=False)
+        sh("hc", "rm", terminal, check=False)
+        launch_orchestrator(argparse.Namespace(model=pick["id"], effort=want, mode=mode, fresh=False))
+        write_json(ORCH / "record.json", {**(read_json(ORCH / "record.json") or {}), "switched": time.time()})
+    else:
+        mode = claude_mode(terminal, rec, choices, model)
+        sh("hc", "kill", terminal, check=False)
+        sh("hc", "rm", terminal, check=False)
+        task = update(a.task, lambda t: [x.update(ended=True) for x in t["agents"] if x["terminal"] == terminal] or None)
+        start_agent(task, a.role, None, model=pick["id"], effort=want, mode=mode, resume=True)
+        update(a.task, lambda t: [x.update(switched=time.time()) for x in t["agents"] if x["role"] == a.role and not x.get("ended")] or None)
+    print(f"{'orchestrator' if a.orchestrator else a.task + ' ' + a.role}: {pick['id']}{' ' + want if want else ''}")
 
 
 def cmd_send(a):
@@ -2217,6 +2377,10 @@ def main():
     s.add_argument("--model"); s.add_argument("--ensure", action="store_true", help="start one only if none is running (same model as last time)")
     s.add_argument("--fresh", action="store_true", help="start it in a new session instead of resuming its last one")
     s.set_defaults(fn=cmd_orchestrator)
+    s = sub.add_parser("model", help="show or switch a running agent's model and effort, keeping its conversation (the choices are the tool's own, as it lists them now)")
+    s.add_argument("task", nargs="?"); s.add_argument("role", nargs="?"); s.add_argument("--orchestrator", action="store_true")
+    s.add_argument("--to", help="the model to switch to"); s.add_argument("--effort", help="the effort or reasoning level")
+    s.add_argument("--json", action="store_true"); s.set_defaults(fn=cmd_model)
     s = sub.add_parser("chat", help="what a task's agents and the messages to them said, without tool output")
     s.add_argument("task", nargs="?"); s.add_argument("--orchestrator", action="store_true", help="the orchestrator's own chat instead")
     s.add_argument("--json", action="store_true"); s.add_argument("--last", type=int, metavar="N", help="only the last N turns"); s.set_defaults(fn=cmd_chat)

@@ -373,6 +373,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(200, {"kind": "binary", "path": str(real), "size": real.stat().st_size})
                 return self.reply(200, {"kind": "text", "path": str(real), "text": data.decode(errors="replace"),
                                         "cut": real.stat().st_size > TEXT_LIMIT})
+            if url.path == "/api/model":  # what an agent runs, and what its tool offers now
+                code, out, err = run(DROVR, "model", "--json", *model_who(q.get("task"), q.get("role")), timeout=30)
+                return self.reply(200, json.loads(out)) if code == 0 else self.reply(400, {"error": err})
             if url.path == "/api/settings":
                 code, out, err = run(DROVR, "set", "--json", timeout=15)
                 return self.reply(200, json.loads(out)) if code == 0 else self.reply(400, {"error": err})
@@ -403,6 +406,12 @@ class Handler(BaseHTTPRequestHandler):
                 dest.write_bytes(data)
                 return self.reply(200, {"path": str(dest)})
             body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 200_000)) or b"{}")
+            if path == "/api/model":  # switch it, keeping its conversation; drovr checks the choice
+                if not body.get("model"):
+                    raise ValueError("pick a model")
+                pick = [f"--to={body['model']}"] + ([f"--effort={body['effort']}"] if body.get("effort") else [])
+                code, out, err = run(DROVR, "model", *pick, *model_who(body.get("task"), body.get("role")), timeout=120)
+                return self.reply(200, {"ok": out.strip()}) if code == 0 else self.reply(400, {"error": err})
             if path == "/api/send":
                 to = self.target(body.get("task"), body.get("to"))
                 text = str(body.get("text") or "").strip()
@@ -531,6 +540,15 @@ class Handler(BaseHTTPRequestHandler):
         if not t or not any(a["terminal"] == to and not a.get("ended") for a in t["agents"]):
             raise ValueError("not one of this task's running agents")
         return to
+
+
+def model_who(tid, role):
+    """drovr model's agent arguments: the orchestrator, or a task's role. After --, so a name is never an option."""
+    if role == "orchestrator" or tid == "orchestrator":
+        return ["--orchestrator"]
+    if not tid or not role:
+        raise ValueError("name a task and role")
+    return ["--", str(tid), str(role)]
 
 
 def main():
