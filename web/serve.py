@@ -166,6 +166,58 @@ def pull_request(url):
     return pr
 
 
+# An issue as the page draws it, with its comments, fetched like a pull request and kept a minute. Only in a repo a
+# task works in (its checkout's origin, or one of its pull requests'), so this page is not a way to read any URL.
+issue_cache, origins = {}, {}
+ISSUE_URL = re.compile(r"^https?://([^/]+)/([^/]+)/([^/]+)/issues/(\d+)/?$")
+
+
+def origin_repo(path):
+    """A checkout's origin as host/owner/name (from https, ssh:// or git@host: remotes), or None."""
+    if path not in origins:
+        code, out, _ = run("git", "-C", path, "remote", "get-url", "origin", timeout=15)
+        if code:
+            return None  # not kept: the checkout may be on another computer, or not there yet
+        m = re.match(r"^(?:[a-z+]+://)?(?:[^@/]+@)?([^/:]+)(?::\d+/|[:/])([^/]+)/([^/]+?)(?:\.git)?/?$", out.strip())
+        origins[path] = "/".join(m.groups()) if m else None
+    return origins[path]
+
+
+def task_repos(tid):
+    """The repos whose issues a chat may open, home repo first: the task's own, or every task's for the orchestrator."""
+    ts = tasks() if tid == "orchestrator" else [t for t in [task(tid)] if t]
+    repos = [r for t in ts for r in [origin_repo(t["repo"])] if r]
+    repos += [repo_of(p["url"]) for t in ts for p in t.get("prs") or []]
+    return list(dict.fromkeys(repos))
+
+
+def issue(repo, n):
+    key = f"{repo}#{n}"
+    with pr_lock:
+        hit = issue_cache.get(key)
+    if hit and time.time() - hit[0] < 60:
+        return hit[1]
+    url = f"https://{repo}"
+    code, out, err = gh_api(url, f"issues/{n}")
+    if code:
+        raise RuntimeError(err.splitlines()[0] if err else "gh api failed")
+    i = json.loads(out)
+    code, out, _ = gh_api(url, f"issues/{n}/comments?per_page=100") if i.get("comments") else (0, "[]", "")
+    comments = json.loads(out) if code == 0 else []
+    # Only what the page draws: the raw issue carries every user's avatar and API links.
+    who = lambda u: (u or {}).get("login") or "someone"
+    got = {"repo": repo, "number": i["number"], "title": i.get("title") or "", "state": i.get("state"),
+           "reason": i.get("state_reason"), "author": who(i.get("user")), "created": i.get("created_at"),
+           "closed": i.get("closed_at"), "body": i.get("body") or "", "url": i.get("html_url"),
+           "pull": bool(i.get("pull_request")), "labels": [{"name": l.get("name"), "color": l.get("color")} for l in i.get("labels") or []],
+           "assignees": [who(a) for a in i.get("assignees") or []], "milestone": (i.get("milestone") or {}).get("title"),
+           "count": i.get("comments", 0),
+           "comments": [{"author": who(c.get("user")), "at": c.get("created_at"), "body": c.get("body") or ""} for c in comments]}
+    with pr_lock:
+        issue_cache[key] = (time.time(), got)
+    return got
+
+
 # Files the page may show: anything in the task's worktree, and outside it only images its chat names
 # (an agent's screenshot in /tmp, say). Never a path nobody mentioned.
 IMAGES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".svg": "image/svg+xml"}
@@ -286,6 +338,17 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(200, {"pr": pull_request(known["url"]), "known": known})
                 except (RuntimeError, ValueError) as e:  # GitHub out of reach: what drovr last saw still helps
                     return self.reply(200, {"pr": None, "known": known, "error": str(e)})
+            if url.path == "/api/issue":
+                # ref: a number, in the task's home repo, or an issue's full address in any of the task's repos.
+                ref, repos = q.get("ref", ""), task_repos(q.get("task", ""))
+                m = ISSUE_URL.match(ref)
+                repo, n = ("/".join(m.groups()[:3]), m[4]) if m else (repos[0] if repos else None, ref)
+                if not n.isdigit() or not repo or repo.lower() not in [r.lower() for r in repos]:
+                    return self.reply(404, {"error": "not an issue in this task's repos"})
+                try:
+                    return self.reply(200, {"issue": issue(repo, n)})
+                except (RuntimeError, ValueError) as e:
+                    return self.reply(200, {"issue": None, "repo": repo, "number": int(n), "error": str(e)})
             if url.path in ("/api/file", "/api/raw"):
                 real = upload_file(q.get("path", ""))  # your own uploads show in any chat, the orchestrator's too
                 if not real:
