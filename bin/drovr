@@ -1368,10 +1368,17 @@ MODES = {"auto mode on": "auto", "manual mode on": "manual", "accept edits on": 
          "bypass permissions on": "bypassPermissions"}
 
 
+def footer(terminal, n=3):
+    """The last n lines with anything on them of a terminal's screen: an agent's footer and the box above it. hc read
+    always gives the whole screen (--lines adds history above it), where earlier output could say anything."""
+    screen = sh("hc", "read", terminal, check=False, timeout=15).stdout
+    return "\n".join([x for x in screen.splitlines() if x.strip()][-n:])
+
+
 def claude_mode(terminal, rec, choices, model):
-    """The permission mode to start Claude in again: the one its screen shows, so a switch does not change it. A
+    """The permission mode to start Claude in again: the one its footer shows, so a switch does not change it. A
     model without auto mode shows manual whatever was chosen, so then the one drovr saw before is kept."""
-    tail = sh("hc", "read", terminal, "--lines", "8", check=False, timeout=15).stdout
+    tail = footer(terminal)
     seen = next((v for k, v in MODES.items() if k in tail), None)
     now = next((m for m in choices if m["id"] == model), None)
     return rec.get("mode") if now and not now.get("auto") and rec.get("mode") else seen or rec.get("mode")
