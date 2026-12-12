@@ -162,7 +162,7 @@ def pull_request(url):
     # A diff that could not be fetched is said so (an empty one reads as "no changes"), and not kept, so the next look
     # tries again; unless GitHub refused it for its size (HTTP 406), which no retry changes.
     pr["diff_error"] = None if code == 0 else (err.splitlines()[0] if err.strip() else "gh pr diff failed")
-    pr["diff_final"] = bool(code) and ("406" in err or "maximum number" in err)
+    pr["diff_final"] = bool(code) and ("HTTP 406" in err or "maximum number" in err)
     pr["defaultBranch"] = default_branch(repo_of(url))
     pr["behind"] = behind(url, pr)
     if not pr["diff_error"] or pr["diff_final"]:
