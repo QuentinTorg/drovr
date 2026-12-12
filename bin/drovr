@@ -1368,11 +1368,15 @@ MODES = {"auto mode on": "auto", "manual mode on": "manual", "accept edits on": 
          "bypass permissions on": "bypassPermissions"}
 
 
-def footer(terminal, n=3):
-    """The last n lines with anything on them of a terminal's screen: an agent's footer and the box above it. hc read
-    always gives the whole screen (--lines adds history above it), where earlier output could say anything."""
-    screen = sh("hc", "read", terminal, check=False, timeout=15).stdout
-    return "\n".join([x for x in screen.splitlines() if x.strip()][-n:])
+def footer(terminal):
+    """What Claude shows under its prompt box: the line with its mode and background shells, then any background tasks
+    it lists. Only that: hc read always gives the whole screen (--lines adds history above it), where earlier output
+    could say anything. "" when there is no prompt box on screen (a question it is asking, say)."""
+    lines = sh("hc", "read", terminal, check=False, timeout=15).stdout.splitlines()
+    box = max((i for i, x in enumerate(lines) if x.lstrip().startswith("❯")), default=None)
+    rule = next((i for i in range(box + 1, len(lines)) if lines[i].strip() and not lines[i].strip().strip("─")), None) \
+        if box is not None else None
+    return "\n".join(x for x in lines[rule + 1:] if x.strip()) if rule is not None else ""
 
 
 def claude_mode(terminal, rec, choices, model):
