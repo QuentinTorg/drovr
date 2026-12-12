@@ -23,9 +23,23 @@ const working = (t) => /( working| finished)$/.test(t.doing ?? ""); // finished:
 const spinning = (t) => (t.doing ?? "").endsWith(" working");
 // The orchestrators, one per machine, with what each is doing as Herdr sees it (working, blocked, idle, done).
 const orchestrators = () => terminals().filter((x) => x.name === "drovr-orchestrator").map((x) => {
-  const addr = String(x.address ?? "");
-  return { on: addr.includes("/") ? addr.split("/")[0] : null, state: x.status ?? x.state ?? null };
+  const addr = String(x.address ?? ""), on = addr.includes("/") ? addr.split("/")[0] : null, state = x.status ?? x.state ?? null;
+  return { on, state: state === "working" && ORCH_SHELLS[on ?? ""] ? "idle" : state };
 }).sort((a, b) => (a.on ?? "").localeCompare(b.on ?? ""));
+// A Claude agent goes on saying "working" after the turn that started a background shell has ended, for as long as the
+// shell is alive (a preview server, say), with "1 shell still running" as the message. It is waiting at its prompt.
+// Herdr's list leaves the message out, so hc is asked, when the list says working (settled() in bin/drovr).
+const SHELLS_ONLY = /^\d+ shells? still running$/;
+async function shellsOnly(on, to) {
+  try {
+    const r = await exec("hc", ["get", "--json", to], { on, timeout: 5000 });
+    const st = r.code === 0 ? JSON.parse(r.stdout)?.status : null;
+    return st?.state === "working" && st?.app === "claude-code" && SHELLS_ONLY.test(st?.msg ?? "");
+  } catch {
+    return false;
+  }
+}
+const ORCH_SHELLS = {}; // machine -> its orchestrator reads working only because of shellsOnly; kept by releaseOrchHeld
 const blocked = (t) => (t.doing ?? "").endsWith(" blocked");
 // Where a task stands, for sorting by status: it needs you, it is under way, or nothing is left but closing it.
 // A working agent's task is under way even if its last summary asked you something: that summary is a turn behind.
@@ -306,7 +320,10 @@ export default class Tasks extends View {
       const addr = String(t.address ?? ""), on = addr.includes("/") ? addr.split("/")[0] : null;
       // Not one that failed to send: it may have gone in before hc gave up, so it goes again only when you say.
       const all = shared(orchHeld(on)) ?? [], list = all.filter((h) => !h.failed);
-      const state = t.status ?? t.state;
+      let state = t.status ?? t.state;
+      // Asked on every look while it says working, as the task list's spinner goes by it too.
+      if (state === "working") ORCH_SHELLS[on ?? ""] = await shellsOnly(on, "drovr-orchestrator");
+      if (state === "working" && ORCH_SHELLS[on ?? ""]) state = "idle";
       if (!list.length || (state !== "idle" && state !== "done")) continue;
       setShared(orchHeld(on), all.filter((h) => h.failed));
       // Said at once, and gone once a later one goes through: it stood until something else replaced it.
@@ -1016,6 +1033,10 @@ export default class Tasks extends View {
           this.toRole = this.agents.find((a) => a.terminal === this.to)?.role ?? this.toRole;
         }
         if (orch) this.agents = [{ role: "orchestrator", terminal: "drovr-orchestrator" }];
+        // Read now, just before held messages go, so one is not let into a turn that has started since (see shellsOnly).
+        const asked = (this.agents ?? []).filter((a) => this.herdrState(a.terminal) === "working");
+        const only = await Promise.all(asked.map((a) => shellsOnly(on, a.terminal)));
+        this.shellsIdle = Object.fromEntries(asked.map((a, i) => [a.terminal, only[i]]));
         // Held messages go to the agent they were written for, once it is idle; not into a question it is asking.
         // The orchestrator window's go out from the task list instead (see releaseOrchHeld).
         if (!this.view.popout) for (const to of [...new Set(this.held.map((h) => h.to))]) {
@@ -1041,19 +1062,21 @@ export default class Tasks extends View {
     });
   }
 
-  // What the agent behind a terminal (or a name, like the orchestrator's) is doing, as Herdr sees it now.
+  // What the agent behind a terminal (or a name, like the orchestrator's) is doing: as Herdr sees it now, except one
+  // that only has background shells left (see shellsOnly), as read at the last look.
   state(to) {
+    const state = this.herdrState(to);
+    return state === "working" && this.shellsIdle?.[to] ? "idle" : state;
+  }
+
+  herdrState(to) {
     const on = this.view.on ?? null;
     const t = terminals().find((x) => {
       const addr = String(x.address ?? "");
       const here = on ? addr.startsWith(`${on}/`) : !addr.includes("/");
       return here && (addr.split("/").pop() === to || x.name === to);
     });
-    const state = t?.status ?? t?.state ?? null;
-    // A Claude agent whose turn has ended goes on saying "working" while a background shell it started is alive.
-    // Herdr leaves out the message that tells; drovr reads it and says idle (settled() in bin/drovr).
-    if (state === "working" && (this.agents ?? []).find((a) => a.terminal === to)?.state === "idle") return "idle";
-    return state;
+    return t?.status ?? t?.state ?? null;
   }
 
   // Enter's default: an agent gets it at once (a working one takes it in as it goes), the orchestrator once it

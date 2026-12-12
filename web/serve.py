@@ -75,9 +75,10 @@ def terminals():
         if state == "working" and t.get("agent") == "claude-code":  # ls leaves out the message
             code, out, _ = run("hc", "get", "--json", t["address"], timeout=15)
             try:
-                st = json.loads(out).get("status") or {}
+                st = json.loads(out).get("status")
             except (ValueError, AttributeError):
-                st = {}
+                st = None
+            st = st if isinstance(st, dict) else {}
             if SHELLS_ONLY.fullmatch(st.get("msg") or "") and st.get("state") == "working":
                 state = "idle"
         states[t["address"]] = state
