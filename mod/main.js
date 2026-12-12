@@ -933,14 +933,15 @@ export default class Tasks extends View {
 
   async switchModel(model, effort, cx) {
     const to = this.to, who = this.modelWho(to), m = this.models[to];
+    let said = null;
     if (!who || m?.busy) return;
-    this.pickOpen = false; this.models[to] = { ...m, busy: true }; this.modelSaid = null; cx.notify();
+    this.pickOpen = false; this.models[to] = { ...m, busy: true, said: null }; cx.notify();
     try {
       const r = await exec("drovr", ["model", `--to=${model}`, ...(effort ? [`--effort=${effort}`] : []), ...who], { on: this.view.on, timeout: 120000 });
-      // Its own line: the chat's refresh clears the one sends use.
-      if (r.code !== 0) this.modelSaid = (r.stderr || r.stdout || "").trim().replace(/^drovr: /, "") || "could not switch";
-    } catch (e) { this.modelSaid = String(e?.message ?? e); }
-    this.models[to] = { ...this.models[to], busy: false };
+      // Its own line, by agent: the chat's refresh clears the one sends use.
+      if (r.code !== 0) said = (r.stderr || r.stdout || "").trim().replace(/^drovr: /, "") || "could not switch";
+    } catch (e) { said = String(e?.message ?? e); }
+    this.models[to] = { ...this.models[to], busy: false, said };
     this.screen = ""; // its status line shows the new model once read again
     await this.loadModels(cx, true);
     this.loadView(cx);
@@ -1002,7 +1003,12 @@ export default class Tasks extends View {
           // The orchestrator too, so you can tell it about this task (for example "carry on").
           this.agents = [...(t.agents ?? []).filter((a) => !a.ended), { role: "orchestrator", terminal: "drovr-orchestrator" }];
           // Gone: the same role in its new terminal (a Claude agent switched model is started again), else the author.
-          if (!this.agents.some((a) => a.terminal === this.to)) this.to = (this.agents.find((a) => a.role === this.toRole) ?? this.agents.find((a) => a.role === "author") ?? this.agents[0])?.terminal ?? null;
+          // Messages held for the old terminal go to the new one, which is the same agent.
+          if (!this.agents.some((a) => a.terminal === this.to)) {
+            const old = this.to, same = this.agents.find((a) => a.role === this.toRole);
+            this.to = (same ?? this.agents.find((a) => a.role === "author") ?? this.agents[0])?.terminal ?? null;
+            if (same && old && this.held.some((h) => h.to === old)) this.held = this.held.map((h) => (h.to === old ? { ...h, to: same.terminal } : h));
+          }
           this.toRole = this.agents.find((a) => a.terminal === this.to)?.role ?? this.toRole;
         }
         if (orch) this.agents = [{ role: "orchestrator", terminal: "drovr-orchestrator" }];
@@ -1171,7 +1177,7 @@ export default class Tasks extends View {
     const can = !!d?.models?.length && !m.busy && ["idle", "done"].includes(state);
     const trigger = div().id("model-trigger").text_color(m.busy ? c.accent : c.muted)
       .when(can, (el) => el.cursor_pointer().hover((x) => x.text_color(c.foreground))).child(label + (can ? " ▾" : ""));
-    if (!can) return trigger;
+    if (!can) { this.pickOpen = false; return trigger; } // shut, so it does not open by itself once the turn ends
     const row = (id, text, on, fn) => div().id(id).px(sz(8)).py(sz(3)).rounded(4).cursor_pointer()
       .text_color(on ? c.accent : c.foreground).when(on, (el) => el.bg(c.selected)).hover((el) => el.bg(c.hover))
       .on_click((_e, cx) => fn(cx)).child(text);
@@ -1185,7 +1191,7 @@ export default class Tasks extends View {
         .children(list(main))
         .when(more.length > 0, (el) => el.child(div().px(sz(8)).pt(sz(6)).pb(sz(2)).text_size(sz(10.5)).text_color(c.dim).child("more")).children(list(more))));
     return Popover.new("model-pick").anchor("bottom_left").open(this.pickOpen)
-      .on_open_change((open, cx) => { this.pickOpen = open; if (open) { this.modelSaid = null; this.loadModels(cx, true); } cx.notify(); })
+      .on_open_change((open, cx) => { this.pickOpen = open; if (open) this.loadModels(cx, true); cx.notify(); })
       .trigger(trigger).content(content);
   }
 
@@ -1337,7 +1343,7 @@ export default class Tasks extends View {
           .children(["1", "2", "3", "y", "n", "enter", "esc", "up", "down"].map((k) => small(`key-${k}`, k, (cx) => this.keys(k, cx)))))))
       .when(!!this.said, (el) => el.child(div().px(12).py(4).text_size(sz(12)).text_color(c.blocked).child(this.said)))
       .when(!!this.paneSaid, (el) => el.child(div().px(12).py(4).text_size(sz(12)).text_color(c.blocked).child(this.paneSaid)))
-      .when(!!this.modelSaid, (el) => el.child(div().px(12).py(4).text_size(sz(12)).text_color(c.blocked).child(this.modelSaid)))
+      .when(!!this.models[this.to]?.said, (el) => el.child(div().px(12).py(4).text_size(sz(12)).text_color(c.blocked).child(this.models[this.to].said)))
       // The box, as the agent's own prompt: a shaded bar that grows, and a status line under it with who it goes to
       // (click to change), what that agent is doing, and its model.
       .child(v_flex().px(sz(10)).pt(sz(8)).pb(sz(8)).gap(sz(4)).border_t_1().border_color(c.input)

@@ -410,7 +410,15 @@ class Handler(BaseHTTPRequestHandler):
                 if not body.get("model"):
                     raise ValueError("pick a model")
                 pick = [f"--to={body['model']}"] + ([f"--effort={body['effort']}"] if body.get("effort") else [])
-                code, out, err = run(DROVR, "model", *pick, *model_who(body.get("task"), body.get("role")), timeout=120)
+                who = model_who(body.get("task"), body.get("role"))
+                old = role_terminal(body.get("task"), body.get("role"))
+                code, out, err = run(DROVR, "model", *pick, *who, timeout=120)
+                # Claude is started again in a new terminal: messages held for the old one go to it.
+                new = role_terminal(body.get("task"), body.get("role"))
+                if old and new and old != new:
+                    with held_lock:
+                        if held.get(old):
+                            held[new] = held.pop(old) + held.get(new, [])
                 return self.reply(200, {"ok": out.strip()}) if code == 0 else self.reply(400, {"error": err})
             if path == "/api/send":
                 to = self.target(body.get("task"), body.get("to"))
@@ -540,6 +548,14 @@ class Handler(BaseHTTPRequestHandler):
         if not t or not any(a["terminal"] == to and not a.get("ended") for a in t["agents"]):
             raise ValueError("not one of this task's running agents")
         return to
+
+
+def role_terminal(tid, role):
+    """The terminal a task's running role is in, or the orchestrator's name, which stays the same."""
+    if role == "orchestrator" or tid == "orchestrator":
+        return ORCH
+    t = task(str(tid)) if tid else None
+    return next((a["terminal"] for a in reversed((t or {}).get("agents") or []) if a["role"] == role and not a.get("ended")), None)
 
 
 def model_who(tid, role):

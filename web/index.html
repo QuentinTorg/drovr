@@ -928,9 +928,11 @@ async function loadChat() {
 }
 
 // Not while typing in the box or the add form, so a redraw never eats what you wrote or your cursor.
-// Also while a model picker is open: redrawing it would shut the phone's wheel under your finger.
+// Also while a model picker is open: redrawing it would shut the phone's wheel under your finger. Only for a while: a
+// desktop browser keeps the focus on a picker closed with Esc, and the chat would stop updating.
 const typing = () => ["box", "addform"].some((id) => document.activeElement?.closest?.(`#${id}`) || document.activeElement?.id === id)
-  || !!document.activeElement?.closest?.(".modelpick");
+  || (!!document.activeElement?.closest?.(".modelpick") && Date.now() - (S.pickAt ?? 0) < 20000);
+document.addEventListener("focusin", (ev) => { if (ev.target.closest?.(".modelpick")) S.pickAt = Date.now(); });
 function render() { document.body.classList.toggle("chatting", !!route()); renderList(); fitPRs(); if (!typing()) renderChat(); }
 // A folded task's numbers when they fit on one line; when they would wrap, its dots instead.
 function fitPRs() {
@@ -1035,7 +1037,8 @@ document.addEventListener("click", async (ev) => {
 });
 
 document.addEventListener("change", (ev) => {
-  if (ev.target.matches?.('.modelpick select')) return switchModel(ev.target);
+  // A moment's wait: arrow keys on a closed picker change it once per press, and only the last is meant.
+  if (ev.target.matches?.('.modelpick select')) { clearTimeout(S.pickTimer); const sel = ev.target; S.pickTimer = setTimeout(() => switchModel(sel), 700); return; }
   if (ev.target.id === "merge-admin") { S.merge.admin = ev.target.checked; S.merge.confirm = false; renderMerge(route()); }
 });
 document.addEventListener("input", (ev) => { if (ev.target.id === "box") grow(ev.target); });
