@@ -71,6 +71,8 @@ def terminals():
         return {}
     states = {}
     for t in ts:
+        if "/" in str(t.get("address", "")):  # another machine's ("qt-desktop/t74"): its names are this one's too
+            continue
         state = t.get("status")
         if state == "working" and t.get("agent") == "claude-code":  # ls leaves out the message
             code, out, _ = run("hc", "get", "--json", t["address"], timeout=15)

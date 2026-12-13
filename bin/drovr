@@ -231,6 +231,12 @@ def all_tasks():
     return [t for t in (read_json(p) for p in sorted(TASKS.glob("*.json"))) if t]
 
 
+def here_terminals():
+    """hc's live terminals on this machine. hc also lists other machines' (as "qt-desktop/t74"), which share the names
+    drovr gives its own, such as drovr-orchestrator: taking one for this machine's adopted or killed the other's."""
+    return [t for t in (hc_json("ls") or {}).get("terminals", []) if "/" not in str(t.get("address", ""))]
+
+
 def live_terminals(agents=False):
     """Addresses of live terminals, or None when hc cannot say (never treat that as 'none').
 
@@ -239,7 +245,7 @@ def live_terminals(agents=False):
     r = hc_json("ls")
     if not isinstance(r, dict) or "terminals" not in r:
         return None
-    return {t["address"] for t in r["terminals"] if not agents or t.get("status")}
+    return {t["address"] for t in r["terminals"] if "/" not in t["address"] and (not agents or t.get("status"))}
 
 
 def guidance(task, everything=True):
@@ -415,7 +421,7 @@ def watching():
 
 def launch(name, cwd, space, tab, labels, cmd, agent=True, replace=False, trust=True):
     """Start a program in a new hc terminal. The Herdr app shows it in the space and tab with these ids."""
-    for t in (hc_json("ls") or {}).get("terminals", []) if replace else []:
+    for t in here_terminals() if replace else []:
         if t.get("name") == name and not t.get("status"):  # the shell hc left where an earlier one was, for example after a reboot
             sh("hc", "kill", t["address"], check=False)
             sh("hc", "rm", t["address"], check=False)
@@ -1114,7 +1120,7 @@ def terminals():
     """address -> {state, turn, shells} for each live terminal, as hc reports it ({} if hc cannot say), but see
     settled(). shells: it reads idle only because of that, so the turn that ended is not in its turn count."""
     out = {}
-    for t in (hc_json("ls") or {}).get("terminals", []):
+    for t in here_terminals():
         state = t.get("status")
         if state == "working" and t.get("agent") == "claude-code":  # ls leaves out the message settled() needs
             state = settled((hc_json("get", t["address"]) or {}).get("status")) or state
@@ -1307,7 +1313,7 @@ def last_orchestrator_session():
 
 def launch_orchestrator(a):
     old = read_json(ORCH / "record.json") or {}
-    for t in (hc_json("ls") or {}).get("terminals", []):
+    for t in here_terminals():
         if t.get("name") == "drovr-orchestrator" and t.get("status"):  # one runs that its starter died before recording
             write_orch_record(old, {**{k: old[k] for k in ("model", "effort", "mode", "kind", "session", "switched") if k in old},
                                     "terminal": t["address"], "started": time.time()})
