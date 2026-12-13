@@ -1,7 +1,7 @@
 // drovr's task list: tasks by repo, each with one short ask and its pull requests. What
-// needs you is on top and marked; parked tasks are folded at the bottom. Click a task to
-// open it: its tab shows its chat, and the row unfolds its summary. Click it again to fold it: a blank page shows,
-// so no task looks picked. Each chat is a pane in its tab, with a Chat / Terminal switch and one box to write.
+// needs you is on top and marked; parked tasks are folded at the bottom. A click on a task always shows its
+// chat in its tab, and unfolds its summary on the row. Each chat is a pane in its tab, with a Chat / Terminal
+// switch and one box to write.
 // The orchestrator shows only when you click it, in a window of its own over everything, named with its machine.
 // The data is `drovr ls --json`, asked of this computer and every connected machine.
 
@@ -121,7 +121,9 @@ const HOME = "drovr";
 function showHome() {
   const all = spaces();
   for (const s of all) for (const x of s.tabs) {
-    if (x.named && x.name === HOME && panes().some((p) => p.tab === x.id && p.mod === "drovr")) {
+    // Only drovr's panes in it: the orchestrator's tab is called drovr too, and may hold a chat of its own.
+    const its = panes().filter((p) => p.tab === x.id);
+    if (x.named && x.name === HOME && its.length && its.every((p) => p.mod === "drovr" && !p.terminal)) {
       try { run("space.select", { id: s.id }); run("tab.select", { id: x.id }); } catch {}
       return;
     }
@@ -365,18 +367,10 @@ export default class Tasks extends View {
     }
   }
 
-  // Click a task: its row unfolds and its tab shows its chat, whatever was shown before. Only while you're already
-  // looking at that open task's chat does a click fold it, and then a blank page shows, so no task looks picked.
+  // Click a task: its row unfolds and its tab shows its chat, whatever was shown before and however often it's
+  // clicked. (A second click once folded it to a blank page, so what a click showed depended on what showed before.)
   show(t) {
-    const at = place(t);
-    const mine = this.open === t.key;
-    const looking = mine && !!at && focused()?.tab === at.tab;
-    // Its terminal fills the tab: back to its chat.
-    const chat = looking && panes().find((p) => p.tab === at.tab && p.mod === "drovr");
-    if (chat && !chat.zoomed) return this.openTask(t);
     this.confirming = this.forceFor = this.refusal = null; // a close question belongs to the moment it was asked
-    // Folded where there is nothing to show (its tab isn't open here): just the row, the page stays.
-    if (mine && (looking || !at)) { this.open = null; this.said = null; if (looking) showHome(); return; }
     this.open = t.key;
     this.openTask(t);
   }
