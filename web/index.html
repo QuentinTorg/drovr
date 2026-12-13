@@ -1083,6 +1083,33 @@ document.addEventListener("keydown", (ev) => {
   }
 });
 
+// The send buttons on a phone act when the finger lifts, not on iOS's click. With the keyboard up, iOS drops a tap
+// whose button moved or was redrawn under the finger, and that happens there: the tap commits the word being typed,
+// which can wrap the box onto a new line and push the buttons down; the page scrolls back after iOS scrolls to the
+// caret; and a working agent's chat is redrawn every few seconds. So the button is the one the finger went down on,
+// found again by its value if it was redrawn since, and only a finger that slid is not a tap. Pointer events, not
+// touch ones: a touch's events keep going to where it started, which a redraw takes out of the page.
+let sendTouch = null, sentByTouch = 0;
+document.addEventListener("pointerdown", (ev) => {
+  const b = ev.pointerType === "touch" && ev.isPrimary && ev.target.closest?.("#sendform button[type=submit]");
+  sendTouch = b ? { b, value: b.value, x: ev.clientX, y: ev.clientY, id: ev.pointerId } : null;
+});
+document.addEventListener("pointerup", (ev) => {
+  const s = sendTouch;
+  if (!s || ev.pointerId !== s.id) return;
+  sendTouch = null;
+  if (Math.hypot(ev.clientX - s.x, ev.clientY - s.y) > 12) return;
+  const form = $("#sendform"), b = s.b.isConnected ? s.b : [...(form?.querySelectorAll("button[type=submit]") ?? [])].find((x) => x.value === s.value);
+  if (!form || !b || b.disabled) return;
+  sentByTouch = Date.now();
+  form.requestSubmit(b);
+});
+document.addEventListener("pointercancel", (ev) => { if (ev.pointerId === sendTouch?.id) sendTouch = null; });
+// The click that may still follow that tap would send it a second time.
+document.addEventListener("click", (ev) => {
+  if (Date.now() - sentByTouch < 800 && ev.target.closest?.("#sendform button[type=submit]")) { ev.preventDefault(); ev.stopImmediatePropagation(); }
+}, true);
+
 document.addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const r = route();
