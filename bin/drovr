@@ -1622,36 +1622,72 @@ def cmd_chat(a):
 WEB_SOCKET = STATE / "web.sock"
 
 
+# Its own port, not a path beside other things on this machine's tailnet address: a port is a browser origin of its
+# own, so no page served elsewhere on the address can call drovr's API as the person.
+WEB_PORT = 8443
+
+
+def tailnet_name():
+    """This machine's name on its tailnet, or None."""
+    me = sh("tailscale", "status", "--json", check=False).stdout if shutil.which("tailscale") else ""
+    try:
+        return json.loads(me)["Self"]["DNSName"].rstrip(".")
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def web_mounts():
+    """Where Tailscale Serve points at drovr's page on this machine's name, as (port, path). An entry under a name the
+    machine no longer has serves nothing and cannot be removed by port and path, so it is left out."""
+    name = tailnet_name()
+    out = sh("tailscale", "serve", "status", "--json", check=False).stdout if shutil.which("tailscale") else ""
+    try:
+        conf = json.loads(out or "null")  # null when nothing is served
+    except ValueError:
+        conf = None
+    web = (conf.get("Web") if isinstance(conf, dict) else None) or {}
+    return {(host.rpartition(":")[2], path) for host, h in web.items() if isinstance(h, dict) and host.rpartition(":")[0] == name
+            for path, x in (h.get("Handlers") or {}).items() if isinstance(x, dict) and x.get("Proxy") == f"unix:{WEB_SOCKET}"}
+
+
 def web_status():
     """Whether the page runs, whether Tailscale Serve points at it, and its address."""
     running = sh("systemctl", "--user", "is-active", "drovr-web", check=False).stdout.strip() == "active"
-    serve = sh("tailscale", "serve", "status", "--json", check=False).stdout if shutil.which("tailscale") else ""
-    me = sh("tailscale", "status", "--json", check=False).stdout if shutil.which("tailscale") else ""
-    try:
-        name = json.loads(me)["Self"]["DNSName"].rstrip(".")
-    except (ValueError, KeyError, TypeError):
-        name = None
-    return {"running": running, "serving": str(WEB_SOCKET) in serve, "url": f"https://{name}/" if name else None,
-            "tailscale": bool(shutil.which("tailscale"))}
+    name = tailnet_name()
+    return {"running": running, "serving": (str(WEB_PORT), "/") in web_mounts(),
+            "url": f"https://{name}:{WEB_PORT}/" if name else None, "tailscale": bool(shutil.which("tailscale"))}
 
 
 def cmd_web(a):
     here = Path(__file__).resolve().parent.parent
     if a.action == "serve":
         os.execv(sys.executable, [sys.executable, str(here / "web" / "serve.py")])
+    if a.action in ("on", "off") and not shutil.which("tailscale"):
+        sys.exit("drovr: the phone page needs Tailscale on this computer")
     if a.action == "on":
-        if not shutil.which("tailscale"):
-            sys.exit("drovr: the phone page needs Tailscale on this computer")
         sh(str(here / "install"), "web")
-        r = sh("tailscale", "serve", "--bg", "--yes", f"unix:{WEB_SOCKET}", check=False)
+    # Only what points at drovr's page is touched; anything else the person serves is theirs. Turning it on also takes
+    # away where earlier versions put it (the address's root), after the new one is up.
+    mounts, want = web_mounts(), (str(WEB_PORT), "/")
+    steps = ([] if a.action != "on" or want in mounts else [["tailscale", "serve", "--bg", "--yes", f"--https={WEB_PORT}", f"unix:{WEB_SOCKET}"]]) + (
+        [["tailscale", "serve", f"--https={port}", f"--set-path={path}", "off"] for port, path in sorted(mounts - {want} if a.action == "on" else mounts)]
+        if a.action in ("on", "off") else [])
+    root = None
+    for n, step in enumerate(steps):
+        r = sh(*step, check=False)
         if r.returncode:
-            if "denied" in (r.stderr + r.stdout).lower() or "must be root" in (r.stderr + r.stdout).lower():
-                # Tailscale shares a socket file only for root, even for an operator: one sudo, and it stays on.
-                sys.exit(f"drovr: Tailscale wants root to share it; run this once on this computer: sudo tailscale serve --bg --yes unix:{WEB_SOCKET}")
-            sys.exit(f"drovr: tailscale serve failed: {(r.stderr or r.stdout).strip()[-300:]}")
+            said = (r.stderr + r.stdout).lower()
+            if "denied" not in said and "must be root" not in said:
+                sys.exit(f"drovr: tailscale serve failed: {(r.stderr or r.stdout).strip()[-300:]}")
+            # Tailscale lets only root change a serve setup that shares a socket file, even for an operator, so the
+            # rest goes into one command for the person: one sudo, and it stays that way.
+            rest = [shlex.join(x) for x in steps[n:]]
+            root = "sudo " + rest[0] if len(rest) == 1 else "sudo sh -c " + shlex.quote(" && ".join(rest))
+            break
     if a.action == "off":
-        sh("tailscale", "serve", "--https=443", "off", check=False)
         sh("systemctl", "--user", "disable", "--now", "drovr-web", check=False)
+    if root:
+        sys.exit(f"drovr: Tailscale wants root for this; run this once on this computer: {root}")
     st = web_status()
     if a.json:
         print(json.dumps(st))
