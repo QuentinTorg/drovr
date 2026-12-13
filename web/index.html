@@ -7,7 +7,9 @@
 <!-- Added to the Home Screen it opens full screen, without Safari's address bar. -->
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<!-- An opaque status bar, so nothing of the page sits under it: iOS blurs whatever is under the status bar, and
+     with the keyboard up that blur reached down over the header. -->
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
 <meta name="apple-mobile-web-app-title" content="drovr">
 <title>drovr</title>
 <style>
