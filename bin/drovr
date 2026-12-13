@@ -1627,26 +1627,33 @@ WEB_SOCKET = STATE / "web.sock"
 WEB_PORT = 8443
 
 
+def tailnet_name():
+    """This machine's name on its tailnet, or None."""
+    me = sh("tailscale", "status", "--json", check=False).stdout if shutil.which("tailscale") else ""
+    try:
+        return json.loads(me)["Self"]["DNSName"].rstrip(".")
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
 def web_mounts():
-    """Where Tailscale Serve points at drovr's page, as (port, path)."""
+    """Where Tailscale Serve points at drovr's page on this machine's name, as (port, path). An entry under a name the
+    machine no longer has serves nothing and cannot be removed by port and path, so it is left out."""
+    name = tailnet_name()
     out = sh("tailscale", "serve", "status", "--json", check=False).stdout if shutil.which("tailscale") else ""
     try:
         conf = json.loads(out or "null")  # null when nothing is served
     except ValueError:
         conf = None
     web = (conf.get("Web") if isinstance(conf, dict) else None) or {}
-    return {(host.rpartition(":")[2], path) for host, h in web.items() if isinstance(h, dict)
+    return {(host.rpartition(":")[2], path) for host, h in web.items() if isinstance(h, dict) and host.rpartition(":")[0] == name
             for path, x in (h.get("Handlers") or {}).items() if isinstance(x, dict) and x.get("Proxy") == f"unix:{WEB_SOCKET}"}
 
 
 def web_status():
     """Whether the page runs, whether Tailscale Serve points at it, and its address."""
     running = sh("systemctl", "--user", "is-active", "drovr-web", check=False).stdout.strip() == "active"
-    me = sh("tailscale", "status", "--json", check=False).stdout if shutil.which("tailscale") else ""
-    try:
-        name = json.loads(me)["Self"]["DNSName"].rstrip(".")
-    except (ValueError, KeyError, TypeError):
-        name = None
+    name = tailnet_name()
     return {"running": running, "serving": (str(WEB_PORT), "/") in web_mounts(),
             "url": f"https://{name}:{WEB_PORT}/" if name else None, "tailscale": bool(shutil.which("tailscale"))}
 
