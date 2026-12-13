@@ -1090,7 +1090,7 @@ document.addEventListener("keydown", (ev) => {
 // the finger went down on, found again by its value if it was redrawn since, and only a finger that slid is not a
 // tap, measured on the screen as seen (iOS panning the view to the caret moves the page, not the finger).
 let sendTouch = null, sentByTouch = 0;
-const seen = (ev) => [ev.clientX - (visualViewport?.offsetLeft ?? 0), ev.clientY - (visualViewport?.offsetTop ?? 0)];
+const seen = (ev) => [ev.clientX - (window.visualViewport?.offsetLeft ?? 0), ev.clientY - (window.visualViewport?.offsetTop ?? 0)];
 function sendLift(ev) {
   const s = sendTouch;
   if (!s || ev.pointerId !== s.id) return;
