@@ -224,6 +224,8 @@ const prKey = (p) => `${p.url.split("/")[4]}:${p.number}`;
 const prHref = (task, p) => `#pr/${encodeURIComponent(task)}/${encodeURIComponent(prKey(p))}`;
 // Issues open here too, by number (the task's own repo) or by address; the computer fetches them, so no VPN.
 const ISSUE = /^https?:\/\/[^/]+\/[^/]+\/[^/]+\/issues\/\d+\/?$/;
+// A pull request's or issue's page: its repository and number first, as GitHub names it, then the task it is for.
+const viewTitle = (repo, n, task) => `<h1>${repo && !/^\d+$/.test(repo) ? `${esc(repo)} ` : ""}#${esc(n)} <span class="dim" style="font-weight:400">· ${esc(task)}</span></h1>`;
 const issueHref = (task, ref) => `#issue/${encodeURIComponent(task)}/${encodeURIComponent(ref)}`;
 // Paths in what agents write open in the page; images also show inline, so a screenshot appears where it is named.
 const IMG = /\.(png|jpe?g|gif|webp|svg)$/i;
@@ -686,7 +688,7 @@ function renderPR(r) {
   // Found by mistake (another task's, or only related): taken off this task, asked once more before it goes.
   const sure = S.detach === `${r.task}/${r.pr}`;
   const drop = known ? `<button class="pill ${sure ? "on" : ""}" data-act="detach" data-url="${esc(known.url)}">${sure ? "Remove from task" : "Not this task's"}</button>` : "";
-  const head = `<header><button class="pill back" data-act="tochat" data-task="${esc(r.task)}">‹ Chat</button><h1>${esc(t?.name ?? r.task)} · #${esc(known?.number ?? r.pr)}</h1>${drop}</header>`;
+  const head = `<header><button class="pill back" data-act="tochat" data-task="${esc(r.task)}">‹ Chat</button>${viewTitle(r.pr.split(":")[0], known?.number ?? r.pr.split(":").pop(), t?.name ?? r.task)}${drop}</header>`;
   if (!d) { $("#chat").innerHTML = head + `<div class="empty">Fetching it…</div>`; return; }
   // Drawn again only when it was fetched again, so folds you opened or shut stay as they are.
   const drawn = `${r.task}/${r.pr}@${S.prAt}`;
@@ -807,7 +809,8 @@ function renderIssue(r) {
   const d = S.issueKey === `${r.task}/${r.issue}` ? S.issueData : null;
   const i = d?.issue;
   const n = i?.number ?? d?.number ?? (r.issue.match(/(\d+)\/?$/)?.[1] ?? r.issue);
-  const head = `<header><button class="pill back" data-act="tochat" data-task="${esc(r.task)}">‹ Chat</button><h1>${esc(t?.name ?? (r.task === "orchestrator" ? "Orchestrator" : r.task))} · #${esc(n)}</h1></header>`;
+  const repo = (i?.repo ?? d?.repo ?? r.issue.replace(/^https?:\/\//, "").replace(/(\/(issues|pull)\/\d+|#\d+)\/?$/, "")).split("/").filter(Boolean).pop();
+  const head = `<header><button class="pill back" data-act="tochat" data-task="${esc(r.task)}">‹ Chat</button>${viewTitle(repo, n, t?.name ?? (r.task === "orchestrator" ? "Orchestrator" : r.task))}</header>`;
   if (!d) { $("#chat").innerHTML = head + `<div class="empty">Fetching it…</div>`; return; }
   const drawn = `${r.task}/${r.issue}@${S.issueAt}`;
   if (S.issueDrawn === drawn && $("#chat .prview")) return;
