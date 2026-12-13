@@ -121,9 +121,10 @@ const HOME = "drovr";
 function showHome() {
   const all = spaces();
   for (const s of all) for (const x of s.tabs) {
-    // Only drovr's panes in it: the orchestrator's tab is called drovr too, and may hold a chat of its own.
+    // Never the orchestrator's tab (id drovr, on any machine), which may hold an old chat of its own; and only
+    // drovr's panes in it.
     const its = panes().filter((p) => p.tab === x.id);
-    if (x.named && x.name === HOME && its.length && its.every((p) => p.mod === "drovr" && !p.terminal)) {
+    if (x.named && x.name === HOME && x.id.split("/").pop() !== "drovr" && its.length && its.every((p) => p.mod === "drovr" && !p.terminal)) {
       try { run("space.select", { id: s.id }); run("tab.select", { id: x.id }); } catch {}
       return;
     }
@@ -545,7 +546,7 @@ export default class Tasks extends View {
         .when(shown, (el) => el.bg(c.selected))
         .hover((el) => el.bg(c.hover))
         // A click on a link inside the row also reaches the row. Decide a moment later, once the link has
-        // said so: a link never folds the task, though it may unfold it.
+        // said so: a link or button in the open task's row leaves the tab as it is (its terminal, say).
         .on_click((_e, cx) => cx.timer.after(40, (cx) => {
           const link = Date.now() - (this.linked ?? 0) < 400;
           if (!link || this.open !== t.key) this.show(t);
@@ -680,7 +681,7 @@ export default class Tasks extends View {
         .child(div().flex_1().font_semibold().text_color(c.foreground).child("Tasks"))
         .when(!!next, (el) => el.child(div().id("drovr-next").flex_none().px(6).rounded(6).cursor_pointer()
           .text_size(12).text_color(c.accent).hover((x) => x.bg(c.hover))
-          .on_click((_e, cx) => { this.open = null; this.show({ ...next }); cx.notify(); })
+          .on_click((_e, cx) => { this.show({ ...next }); cx.notify(); })
           .child(`${need.length} need you →`))))
       // One row per machine that runs an orchestrator, named with its machine when there are several.
       .children(orchs.map((o) => h_flex().id(`drovr-orchestrator-${o.on ?? "here"}`).mx(4).px(6).py(4).gap(6).rounded(6).cursor_pointer().text_size(12)
