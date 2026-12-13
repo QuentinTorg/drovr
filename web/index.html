@@ -1083,6 +1083,40 @@ document.addEventListener("keydown", (ev) => {
   }
 });
 
+// The send buttons on a phone act when the finger lifts, not on iOS's click. With the keyboard up, iOS drops a tap
+// whose button moved or changed under the finger, and that happens there: the tap commits the word being typed, which
+// can wrap the box onto a new line and push the buttons down; iOS scrolls to the caret and the page scrolls back; and
+// the chat can be redrawn mid-tap (an attached image finishing its upload, a model switch). So the button is the one
+// the finger went down on, found again by its value if it was redrawn since, and only a finger that slid is not a
+// tap, measured on the screen as seen (iOS panning the view to the caret moves the page, not the finger).
+let sendTouch = null, sentByTouch = 0;
+const seen = (ev) => [ev.clientX - (window.visualViewport?.offsetLeft ?? 0), ev.clientY - (window.visualViewport?.offsetTop ?? 0)];
+function sendLift(ev) {
+  const s = sendTouch;
+  if (!s || ev.pointerId !== s.id) return;
+  sendTouch = null; // once, whichever of the two listeners hears it first
+  const [x, y] = seen(ev);
+  if (Math.hypot(x - s.x, y - s.y) > 12) return;
+  const form = $("#sendform"), b = s.b.isConnected ? s.b : [...(form?.querySelectorAll("button[type=submit]") ?? [])].find((x) => x.value === s.value);
+  if (!form || !b || b.disabled) return;
+  sentByTouch = Date.now();
+  form.requestSubmit(b);
+}
+document.addEventListener("pointerdown", (ev) => {
+  const b = ev.pointerType === "touch" && ev.isPrimary && ev.target.closest?.("#sendform button[type=submit]");
+  const [x, y] = seen(ev);
+  sendTouch = b ? { b, value: b.value, x, y, id: ev.pointerId } : null;
+  // On the button too: Safari may keep sending a touch's events to a button a redraw took out of the page, where they
+  // never reach the document.
+  if (b) b.addEventListener("pointerup", sendLift, { once: true });
+});
+document.addEventListener("pointerup", sendLift);
+document.addEventListener("pointercancel", (ev) => { if (ev.pointerId === sendTouch?.id) sendTouch = null; });
+// The click that may still follow that tap would send it a second time.
+document.addEventListener("click", (ev) => {
+  if (Date.now() - sentByTouch < 800 && ev.target.closest?.("#sendform button[type=submit]")) { ev.preventDefault(); ev.stopImmediatePropagation(); }
+}, true);
+
 document.addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const r = route();
