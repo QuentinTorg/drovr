@@ -6,7 +6,7 @@
 // The data is `drovr ls --json`, asked of this computer and every connected machine.
 
 import { View, div } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, ScrollHandle } from "gpui-base";
+import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, ScrollHandle, Popover } from "gpui-base";
 import { exec, spaces, machines, focused, run, theme, window, checking, props, panes, terminals, shared, setShared, settings, layout, openOverlay, closeOverlay } from "herdr";
 
 const EVERY = 4000; // ms between looks; reading the records costs no model call
@@ -758,6 +758,7 @@ export default class Tasks extends View {
     this.screen = ""; // the end of the picked agent's terminal: its model, and any question it is stuck on
     this.notes = false; // the agents' working notes, hidden unless asked for
     this.scroll = ScrollHandle.new();
+    this.models = {}; this.pickOpen = false; // by terminal: what it runs and what its tool offers (see loadModels)
     // A box that grows with what you write and wraps it. Enter sends; Shift+Enter is a new line.
     this.input = TextareaState.new({ placeholder: "Message", rows: 1 });
     this.input.set_auto_grow(1, 8);
@@ -910,10 +911,50 @@ export default class Tasks extends View {
     return t ? String(t.address).split("/").pop() : null;
   }
 
+  // ---------- the agent's model and effort, switched in the same conversation ----------
+  // The choices are what the agent's own tool lists now, read by drovr on the agent's computer, so a new model shows
+  // up without this changing. drovr switches Codex in place and starts Claude again on the same session.
+  modelWho(to = this.to) {
+    if (to === "drovr-orchestrator") return ["--orchestrator"];
+    const a = this.agents.find((x) => x.terminal === to);
+    return a && this.view.kind === "task" ? ["--", this.view.id, a.role] : null; // after --, a name is never an option
+  }
+
+  async loadModels(cx, force = false) {
+    const to = this.to, who = to && this.modelWho(to), had = this.models[to];
+    if (!who || (!force && had && (had.busy || Date.now() - had.at < 30000))) return;
+    this.models[to] = { ...had, at: Date.now() };
+    try {
+      const r = await exec("drovr", ["model", "--json", ...who], { on: this.view.on, timeout: 20000 });
+      if (r.code === 0) this.models[to] = { ...this.models[to], data: JSON.parse(r.stdout) };
+    } catch {} // the screen's model still shows
+    cx.notify();
+  }
+
+  async switchModel(model, effort, cx) {
+    const to = this.to, who = this.modelWho(to), m = this.models[to], role = this.agents.find((a) => a.terminal === to)?.role;
+    let said = null;
+    if (!who || m?.busy) return;
+    this.pickOpen = false; this.models[to] = { ...m, busy: true, said: null }; cx.notify();
+    try {
+      const r = await exec("drovr", ["model", `--to=${model}`, ...(effort ? [`--effort=${effort}`] : []), ...who], { on: this.view.on, timeout: 120000 });
+      // Its own line, by agent: the chat's refresh clears the one sends use.
+      if (r.code !== 0) said = (r.stderr || r.stdout || "").trim().replace(/^drovr: /, "") || "could not switch";
+    } catch (e) { said = String(e?.message ?? e); }
+    // Done on the terminal it started on and, if Claude came back in a new one meanwhile, on that one (loadView
+    // carried the switch over to it).
+    const same = this.to !== to && this.agents.find((a) => a.terminal === this.to)?.role === role ? [this.to] : [];
+    for (const t of [to, ...same]) if (this.models[t]) this.models[t] = { ...this.models[t], busy: false, said };
+    this.screen = ""; // its status line shows the new model once read again
+    await this.loadModels(cx, true);
+    this.loadView(cx);
+  }
+
   loadView(cx) {
     // A pick made in the task list (an agent's name) wins once.
     const pick = shared(`drovr-pick:${this.view.on ?? ""}:${this.view.id}`);
     if (pick && pick.at !== this.picked) { this.picked = pick.at; if (pick.to) { this.to = pick.to; this.screen = ""; } cx.notify(); }
+    this.loadModels(cx);
     if (this.loading) { this.again = true; return; } // once this one is done: it may have started before a send or a switch
     this.loading = true;
     const { id, on, kind } = this.view;
@@ -964,7 +1005,15 @@ export default class Tasks extends View {
           if (this.inSight() && latest(t) > ((shared("drovr-seen") ?? {})[seenKey(on, id)] ?? 0)) markSeen(on, id);
           // The orchestrator too, so you can tell it about this task (for example "carry on").
           this.agents = [...(t.agents ?? []).filter((a) => !a.ended), { role: "orchestrator", terminal: "drovr-orchestrator" }];
-          if (!this.agents.some((a) => a.terminal === this.to)) this.to = (this.agents.find((a) => a.role === "author") ?? this.agents[0])?.terminal ?? null;
+          // Gone: the same role in its new terminal (a Claude agent switched model is started again), else the author.
+          // Messages held for the old terminal go to the new one, which is the same agent.
+          if (!this.agents.some((a) => a.terminal === this.to)) {
+            const old = this.to, same = this.agents.find((a) => a.role === this.toRole);
+            this.to = (same ?? this.agents.find((a) => a.role === "author") ?? this.agents[0])?.terminal ?? null;
+            if (same && old && this.held.some((h) => h.to === old)) this.held = this.held.map((h) => (h.to === old ? { ...h, to: same.terminal } : h));
+            if (same && old && this.models[old] && !this.models[same.terminal]) this.models[same.terminal] = this.models[old]; // still switching
+          }
+          this.toRole = this.agents.find((a) => a.terminal === this.to)?.role ?? this.toRole;
         }
         if (orch) this.agents = [{ role: "orchestrator", terminal: "drovr-orchestrator" }];
         // Held messages go to the agent they were written for, once it is idle; not into a question it is asking.
@@ -1123,6 +1172,33 @@ export default class Tasks extends View {
     exec("hc", ["keys", this.to, key], { on: this.view.on, timeout: 10000 }).then(() => this.loadView(cx)).catch(() => {});
   }
 
+  // The model under the box, as the agent's own status line shows it; click it for the others its tool offers and
+  // the efforts this one takes. Only between turns: a switch mid-turn would cut the turn off.
+  modelPicker(c, sz, shownModel, state) {
+    const m = this.models[this.to] ?? {}, d = m.data;
+    const cur = d?.models?.find((x) => x.id === d.model);
+    const label = m.busy ? "switching…" : cur ? `${cur.name}${d.effort ? ` ${d.effort}` : ""}` : shownModel ?? d?.model ?? "";
+    const can = !!d?.models?.length && !m.busy && ["idle", "done"].includes(state);
+    const trigger = div().id("model-trigger").text_color(m.busy ? c.accent : c.muted)
+      .when(can, (el) => el.cursor_pointer().hover((x) => x.text_color(c.foreground))).child(label + (can ? " ▾" : ""));
+    if (!can) { this.pickOpen = false; return trigger; } // shut, so it does not open by itself once the turn ends
+    const row = (id, text, on, fn) => div().id(id).px(sz(8)).py(sz(3)).rounded(4).cursor_pointer()
+      .text_color(on ? c.accent : c.foreground).when(on, (el) => el.bg(c.selected)).hover((el) => el.bg(c.hover))
+      .on_click((_e, cx) => fn(cx)).child(text);
+    const main = d.models.filter((x) => !x.more), more = d.models.filter((x) => x.more);
+    const list = (xs) => xs.map((x) => row(`model-${x.id}`, x.name, x.id === d.model, (cx) => this.switchModel(x.id, undefined, cx)));
+    const content = v_flex().p(sz(4)).gap(sz(1)).min_w(sz(180)).bg(c.background).border_1().border_color(c.border).rounded(6).shadow_md()
+      .text_size(sz(12))
+      .when(!!cur?.efforts?.length, (el) => el.child(h_flex().gap(sz(2)).flex_wrap().pb(sz(4)).mb(sz(2)).border_b_1().border_color(c.border)
+        .children(cur.efforts.map((e) => row(`effort-${e}`, e, e === d.effort, (cx) => this.switchModel(d.model, e, cx))))))
+      .child(v_flex().id("model-list").max_h(sz(300)).overflow_y_scroll().gap(sz(1))
+        .children(list(main))
+        .when(more.length > 0, (el) => el.child(div().px(sz(8)).pt(sz(6)).pb(sz(2)).text_size(sz(10.5)).text_color(c.dim).child("more")).children(list(more))));
+    return Popover.new("model-pick").anchor("bottom_left").open(this.pickOpen)
+      .on_open_change((open, cx) => { this.pickOpen = open; if (open) this.loadModels(cx, true); cx.notify(); })
+      .trigger(trigger).content(content);
+  }
+
   renderView(cx) {
     const c = theme();
     // Mods size their own text; the chat follows Herdr's text size (14 by default) so it reads like the terminals.
@@ -1271,6 +1347,7 @@ export default class Tasks extends View {
           .children(["1", "2", "3", "y", "n", "enter", "esc", "up", "down"].map((k) => small(`key-${k}`, k, (cx) => this.keys(k, cx)))))))
       .when(!!this.said, (el) => el.child(div().px(12).py(4).text_size(sz(12)).text_color(c.blocked).child(this.said)))
       .when(!!this.paneSaid, (el) => el.child(div().px(12).py(4).text_size(sz(12)).text_color(c.blocked).child(this.paneSaid)))
+      .when(!!this.models[this.to]?.said, (el) => el.child(div().px(12).py(4).text_size(sz(12)).text_color(c.blocked).child(this.models[this.to].said)))
       // The box, as the agent's own prompt: a shaded bar that grows, and a status line under it with who it goes to
       // (click to change), what that agent is doing, and its model.
       .child(v_flex().px(sz(10)).pt(sz(8)).pb(sz(8)).gap(sz(4)).border_t_1().border_color(c.input)
@@ -1288,9 +1365,9 @@ export default class Tasks extends View {
             .on_click((_e, cx) => { this.to = a.terminal; this.screen = ""; this.loadView(cx); cx.notify(); }).child(a.role)))
           // From a task, the orchestrator gets the message about that task: shown as "▸ task" beside it.
           .when(this.to === "drovr-orchestrator" && this.view.kind === "task", (el) => el.child(div().text_color(c.muted).child(`▸ ${this.view.name}`)))
-          .when(!!(state || model), (el) => el.child(div().text_color(c.dim).child("·")))
+          .when(!!(state || model || this.models[this.to]?.data), (el) => el.child(div().text_color(c.dim).child("·")))
           .when(!!state, (el) => el.child(div().text_color(state === "working" ? c.accent : state === "blocked" ? c.blocked : c.dim).child(state)))
-          .when(!!model, (el) => el.child(div().text_color(c.muted).child(model)))
+          .when(!!(model || this.models[this.to]?.data), (el) => el.child(this.modelPicker(c, sz, model, state)))
           .child(div().flex_1())
           // Mid-turn, Enter sends now to an agent and waits for the orchestrator; this button is the other choice.
           .when(state === "working", (el) => el
