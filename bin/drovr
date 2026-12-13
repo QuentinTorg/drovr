@@ -70,20 +70,6 @@ AGENTS = ("codex", "claude")
 # Codex started by drovr. Its update offer is a question on screen at start, which nobody is there to answer when
 # drovr brings agents back after a reboot; updating stays the person's, done outside drovr.
 CODEX = ["codex", "-c", "check_for_update_on_startup=false"]
-
-
-def codex_resume(session):
-    """Codex's arguments to pick a session up again. A resumed session keeps the approval policy it was started with,
-    not what config.toml says now, so an agent started before the person changed it would never get the change. The
-    policy set in config.toml goes with it, when it is one the flag takes: config.toml also accepts "on-failure" and a
-    granular table, which `-a` refuses, so those leave the session's own policy as it was."""
-    try:
-        import tomllib
-        with open(HOME / ".codex/config.toml", "rb") as f:
-            policy = tomllib.load(f).get("approval_policy")
-    except (ImportError, OSError, ValueError):  # tomllib is Python 3.11 and later
-        policy = None
-    return ["resume", session] + (["-a", policy] if policy in ("on-request", "never") else [])
 # Claude Code started by drovr, with its one-off extras off (surveys, prompt suggestions, tips, the away recap),
 # since typing into a terminal that shows one answers it. Only documented switches, for drovr's agents only;
 # its auto-mode setup question has none, which is why drovr send also looks for a question first.
@@ -501,7 +487,7 @@ def start_agent(task, role, prompt, model=None, resume=False, kind=None, effort=
         cmd = ([*CLAUDE, *(["--resume", sid] if session else ["--session-id", sid])] + model_args(kind, model, effort)
                + (["--permission-mode", mode] if mode else []) + ([prompt] if prompt else []))
     else:
-        cmd = [*CODEX, *(codex_resume(session[1]) if session else [])] + model_args(kind, model, effort) + ([prompt] if prompt else [])
+        cmd = [*CODEX, *(["resume", session[1]] if session else [])] + model_args(kind, model, effort) + ([prompt] if prompt else [])
     started = time.time()
     # One space per repo, one tab per task.
     terminal = launch(name, task["worktree"], herdr_id(Path(task["repo"]).name), herdr_id(task["id"]),
@@ -1369,7 +1355,7 @@ def launch_orchestrator(a):
                + (["--permission-mode", mode] if mode else []))
     else:
         last, log = (None, None) if getattr(a, "fresh", False) or old.get("kind", "codex") != "codex" else last_orchestrator_session()
-        cmd = [*CODEX, *(codex_resume(last) if last else [])] + model_args(kind, model, effort)
+        cmd = [*CODEX, *(["resume", last] if last else [])] + model_args(kind, model, effort)
     started = time.time()
     # Space and tab ids no repo or task can get.
     terminal = launch("drovr-orchestrator", ORCH, "drovr", "drovr", ["drovr.role=orchestrator"], cmd, replace=True, trust=kind == "codex")
