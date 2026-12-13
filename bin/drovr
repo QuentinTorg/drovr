@@ -294,29 +294,33 @@ def find_session_log(cwd, started, taken, wait=0):
         time.sleep(2)
 
 
-def claude_trusts(path):
+def claude_trusts(path, own=False):
     """Make sure Claude Code trusts this folder's repository, as drovr does for Codex by answering its question.
     Asking drovr to work in a repository is the person's yes; Claude asks once per repository, defaulting to no, and
-    the answer lets the repository's own settings run commands. False only when the yes could not be recorded."""
-    top = sh("git", "rev-parse", "--path-format=absolute", "--git-common-dir", cwd=path, check=False).stdout.strip()
-    repo = os.path.dirname(top) if top.endswith("/.git") else path
+    the answer lets the repository's own settings run commands. With own, the folder is drovr's own and only it is
+    trusted: it can sit inside a repository nobody asked drovr to work in (a home folder kept in git, say), and
+    Claude's trust covers every folder below the one it is given. Returns why it could not, or None."""
+    top = "" if own else sh("git", "rev-parse", "--path-format=absolute", "--git-common-dir", cwd=path, check=False).stdout.strip()
+    repo = os.path.dirname(top) if top.endswith("/.git") else str(path)
     projects = (read_json(HOME / ".claude.json") or {}).get("projects") or {}
     # Claude also takes trust from a folder above ("a folder above it is already trusted"), so walk up from both.
     seen = {str(q) for x in (str(path), repo) for q in [Path(x), *Path(x).parents] if str(q) != "/"}
     if any((projects.get(os.path.realpath(x)) or projects.get(x) or {}).get("hasTrustDialogAccepted") for x in seen):
-        return True
+        return None
     return record_trust(os.path.realpath(repo))
 
 
 def record_trust(repo):
     """Say yes for the person, recorded the way Claude Code records its own, at the repository's top, which covers
-    its worktrees. It stays in Claude's settings after the task, as Codex's does in its config."""
+    its worktrees. It stays in Claude's settings after the task, as Codex's does in its config. Returns why it could
+    not, or None."""
     path = HOME / ".claude.json"
     # Claude Code rewrites this file while it runs, so a write can be lost to one of its own; check, and try again.
     for _ in range(5):
         conf = read_json(path)
-        if not isinstance(conf, dict):
-            return False  # unreadable mid-write by Claude, or not there: leave it to the person
+        if not isinstance(conf, dict):  # not there before Claude's first run, or caught mid-write by it
+            time.sleep(0.3)
+            continue
         entry = conf.setdefault("projects", {}).setdefault(repo, {})
         for k, v in (("allowedTools", []), ("mcpContextUris", []), ("mcpServers", {}),
                      ("enabledMcpjsonServers", []), ("disabledMcpjsonServers", [])):
@@ -328,13 +332,20 @@ def record_trust(repo):
         tmp = real.with_name(f".claude.json.drovr{os.getpid()}")
         with contextlib.suppress(FileNotFoundError):
             tmp.unlink()
-        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
-            f.write(json.dumps(conf, indent=2))
-        tmp.replace(real)
+        try:
+            with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+                f.write(json.dumps(conf, indent=2))
+            tmp.replace(real)
+        except OSError as e:
+            with contextlib.suppress(OSError):
+                tmp.unlink()
+            return f"it could not write {real} ({e.strerror})"
         time.sleep(0.3)
         if (((read_json(path) or {}).get("projects") or {}).get(repo) or {}).get("hasTrustDialogAccepted"):
-            return True
-    return False
+            return None
+    if not path.exists():
+        return f"{path} is not there yet; Claude Code makes it the first time it runs on this computer"
+    return f"{path} kept changing or could not be read"
 
 
 def claude_session(pid, since=None):
@@ -473,8 +484,8 @@ def start_agent(task, role, prompt, model=None, resume=False, kind=None, effort=
             sh("hc", "kill", x["terminal"], check=False)
             sh("hc", "rm", x["terminal"], check=False)
     sid = None
-    if kind == "claude" and not claude_trusts(task["worktree"]):
-        sys.exit(f"drovr: could not record in ~/.claude.json that Claude Code trusts {task['repo']}; start the agent again")
+    if kind == "claude" and (why := claude_trusts(task["worktree"])):
+        sys.exit(f"drovr: could not record that Claude Code trusts {task['repo']}: {why}")
     if kind == "claude":  # given its session id up front, so its log is known without searching
         sid = session[1] if session else str(uuid.uuid4())
         cmd = ([*CLAUDE, *(["--resume", sid] if session else ["--session-id", sid])] + model_args(kind, model, effort)
@@ -530,8 +541,8 @@ def cmd_new(a):
     base, n = task_id, 2
     while task_id[:20] in others:
         task_id, n = f"{base[:17].rstrip('-')}-{n}", n + 1
-    if (a.agent or settings()["agent"]) == "claude" and not claude_trusts(top):  # before any worktree is made
-        sys.exit(f"drovr: could not record in ~/.claude.json that Claude Code trusts {top}; start the task again")
+    if (a.agent or settings()["agent"]) == "claude" and (why := claude_trusts(top)):  # before any worktree is made
+        sys.exit(f"drovr: could not record that Claude Code trusts {top}: {why}")
     wt = WORKTREES / Path(top).name / task_id
     wt.parent.mkdir(parents=True, exist_ok=True)
     sh("git", "worktree", "add", "-q", "-b", a.branch or settings()["prefix"] + task_id, str(wt), cwd=top)
@@ -1315,8 +1326,8 @@ def launch_orchestrator(a):
     same = old.get("kind", "codex") == kind  # a model name is one tool's, and an effort its model's
     model, effort = (a.model, getattr(a, "effort", None)) if a.model else (old.get("model") if same else None, getattr(a, "effort", None) or (old.get("effort") if same else None))
     ORCH.mkdir(parents=True, exist_ok=True)
-    if kind == "claude" and not claude_trusts(ORCH):
-        sys.exit(f"drovr: could not record in ~/.claude.json that Claude Code trusts {ORCH}; start the orchestrator again")
+    if kind == "claude" and (why := claude_trusts(ORCH, own=True)):
+        sys.exit(f"drovr: could not record that Claude Code trusts {ORCH}: {why}")
     # Codex gives its shell a fresh environment, so the orchestrator gets its own way to call this
     # drovr: same state folders, and marked as the orchestrator so what it starts is recorded as its.
     env = {k: v for k, v in os.environ.items() if k.startswith("DROVR_")} | {"DROVR_FROM": "orchestrator"}
@@ -1533,8 +1544,8 @@ def cmd_model(a):
         else:
             update(a.task, lambda t: [x.update(note) for x in t["agents"] if x["terminal"] == terminal] or None)
     elif a.orchestrator:
-        if not claude_trusts(ORCH):
-            sys.exit(f"drovr: could not record in ~/.claude.json that Claude Code trusts {ORCH}; it would not start again")
+        if why := claude_trusts(ORCH, own=True):
+            sys.exit(f"drovr: could not record that Claude Code trusts {ORCH}, so it would not start again: {why}")
         mode = claude_mode(terminal, rec, choices, model)
         # Under the lock the watcher's restart takes, so it cannot start one on the old model in between; and on the
         # tool it runs now, which the orchestrator setting may no longer name.
@@ -1550,8 +1561,8 @@ def cmd_model(a):
         # stop it starting again.
         talked = bool(rec.get("log") or (rec.get("session") and claude_log(rec["session"])))
         task = load(a.task)
-        if not claude_trusts(task["worktree"]):
-            sys.exit(f"drovr: could not record in ~/.claude.json that Claude Code trusts {task['repo']}; it would not start again")
+        if why := claude_trusts(task["worktree"]):
+            sys.exit(f"drovr: could not record that Claude Code trusts {task['repo']}, so it would not start again: {why}")
         mode = claude_mode(terminal, rec, choices, model)
         sh("hc", "kill", terminal, check=False)
         sh("hc", "rm", terminal, check=False)
