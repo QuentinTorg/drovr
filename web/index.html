@@ -1124,11 +1124,12 @@ document.addEventListener("click", async (ev) => {
     case "term": {
       // The terminal view has a box of its own: the message you were writing, and its images, wait for you in the chat
       // rather than going into the terminal, and what you typed at the terminal waits there.
-      const box = $("#box");
-      S.boxes[S.term ? "term" : "chat"] = box?.value ?? "";
+      // Kept by chat, so one task's waiting message never turns up in another's box.
+      const box = $("#box"), at = `${r.task}/${shownRole(r)}:`;
+      S.boxes[at + (S.term ? "term" : "chat")] = box?.value ?? "";
       S.term = !S.term; S.mod = null; S.screen = ""; S.jump = true; renderChat();
       const now = $("#box");
-      if (now && !(S.term && S.direct)) { now.value = (S.boxes[S.term ? "term" : "chat"] ?? "").replaceAll(ZW, ""); grow(now); }
+      if (now && !(S.term && S.direct)) { now.value = (S.boxes[at + (S.term ? "term" : "chat")] ?? "").replaceAll(ZW, ""); grow(now); }
       loadScreen(); break;
     }
     case "mod": S.mod = S.mod === d.key ? null : d.key; renderChat(); break;
@@ -1404,6 +1405,7 @@ function attach(file) {
     if (!S.attach.includes(a)) return; // already dropped by leaving the chat: its marker went then, and this is another chat
     S.attach = S.attach.filter((x) => x !== a); S.err = e.message;
     const box = $("#box"); if (box) { box.value = unmark(box.value, a.mark); grow(box); } // not left to go out as text
+    unmarkSaved(a.mark); // nor in the chat's message kept while the terminal is shown
     renderChat();
   });
   S.attach.push(a); renderChat();
@@ -1433,11 +1435,19 @@ document.addEventListener("paste", (ev) => {
 
 // Arriving anywhere draws it afresh, from the top: the pull request, issue and file views share a container, and each
 // one's "already drawn" and "keep your place" checks would otherwise take what another view left there for its own.
+// A marker taken out of every message kept aside while a terminal was shown (see "term"), whichever chat it was for.
+function unmarkSaved(mark) { for (const k of Object.keys(S.boxes)) if (k.endsWith(":chat")) S.boxes[k] = unmark(S.boxes[k], mark); }
 function routed() {
   // The box's text carries over to where you go, but its images don't: their markers stay behind with them.
   const box = $("#box");
-  for (const a of S.attach) { if (box) box.value = unmark(box.value, a.mark); S.boxes.chat = unmark(S.boxes.chat ?? "", a.mark); }
-  S.prDrawn = S.issueDrawn = S.fileDrawn = S.prShown = S.issueShown = null; if (route()?.task) markSeen(route().task); S.attach.forEach((a) => URL.revokeObjectURL(a.url)); S.attach = []; S.chat = []; S.screen = ""; S.err = null; S.chatHtml = null; if (!route()) S.term = false; render(); tick(); if (S.term) loadScreen(); }
+  for (const a of S.attach) { if (box) box.value = unmark(box.value, a.mark); unmarkSaved(a.mark); }
+  S.prDrawn = S.issueDrawn = S.fileDrawn = S.prShown = S.issueShown = null; if (route()?.task) markSeen(route().task); S.attach.forEach((a) => URL.revokeObjectURL(a.url)); S.attach = []; S.chat = []; S.screen = ""; S.err = null; S.chatHtml = null; if (!route()) S.term = false; render();
+  // Back at a chat whose message was set aside while its terminal showed (see "term"): it is put back, if the box is
+  // empty, so it isn't left behind where only that chat's terminal switch would find it.
+  const now = route(), box2 = $("#box"), k = now?.task && `${now.task}/${shownRole(now)}:chat`;
+  if (k && !S.term && box2 && !box2.value && S.boxes[k]) { box2.value = S.boxes[k].replaceAll(ZW, ""); grow(box2); }
+  if (k && !S.term) delete S.boxes[k];
+  tick(); if (S.term) loadScreen(); }
 window.addEventListener("popstate", routed);
 // In-page links (pull requests, files) go through nav too, so they record what is behind them.
 document.addEventListener("click", (ev) => {
