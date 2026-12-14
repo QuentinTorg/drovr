@@ -286,7 +286,8 @@ function tabled(p) {
   const lines = p.split("\n"), out = [];
   const cells = (l) => l.trim().replace(/^\|/, "").replace(/(?<!\\)\|$/, "").split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|"));
   const isRow = (l) => /^\s*\|.*\|\s*$/.test(l) || /(?<!\\)\|/.test(l ?? "") && !/^\s*$/.test(l);
-  const isRule = (l) => /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(l ?? "") && l.includes("-");
+  // Its row of dashes has a pipe too, as GitHub asks: a bare --- under a line ending in one is a rule, not a table.
+  const isRule = (l) => (l ?? "").includes("|") && (l ?? "").trim().replace(/^\|/, "").replace(/\|$/, "").split("|").every((c) => /^ *:?-+:? *$/.test(c));
   let text = [];
   for (let i = 0; i < lines.length; i++) {
     const head = lines[i];
