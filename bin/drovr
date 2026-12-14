@@ -1104,6 +1104,41 @@ def cmd_set(a):
     print(json.dumps(mine) if a.json else "\n".join(f"{k}: {'on' if v is True else 'off' if v is False else v}" for k, v in mine.items()))
 
 
+# drovr's own services (see ./install): the watcher with its orchestrator, and the phone page.
+SERVICES = ("drovr.service", "drovr-web.service")
+
+
+def startup():
+    """Whether drovr starts when the person logs in, and whether it starts at boot without anyone logging in."""
+    have = [u for u in SERVICES if sh("systemctl", "--user", "cat", u, check=False).returncode == 0]
+    login = bool(have) and all(sh("systemctl", "--user", "is-enabled", u, check=False).stdout.strip() == "enabled" for u in have)
+    user = os.environ.get("USER") or os.getlogin()
+    boot = "Linger=yes" in sh("loginctl", "show-user", user, "-p", "Linger", check=False).stdout
+    return {"login": login, "boot": boot, "services": have}
+
+
+def cmd_startup(a):
+    """Start drovr at login (its user services enabled), and at boot as well (systemd keeps this user's services
+    running with no one logged in: lingering). Turning login off leaves what runs now running."""
+    user = os.environ.get("USER") or os.getlogin()
+    if a.what and a.value is None:
+        sys.exit(f"drovr: say on or off: drovr startup {a.what} on")
+    if a.what == "login":
+        have = startup()["services"]
+        if not have:
+            sys.exit("drovr: its services aren't installed on this computer; run its ./install")
+        r = sh("systemctl", "--user", "enable" if a.value == "on" else "disable", *have, check=False)
+        if r.returncode:
+            sys.exit(f"drovr: systemctl could not change it: {(r.stderr or r.stdout).strip()}")
+    elif a.what == "boot":
+        verb = "enable-linger" if a.value == "on" else "disable-linger"
+        r = sh("loginctl", verb, user, check=False)
+        if r.returncode:  # some systems keep this for root: one command for the person to run
+            sys.exit(f"drovr: this computer wants root for that; run once: sudo loginctl {verb} {user}")
+    st = startup()
+    print(json.dumps(st) if a.json else f"start at login: {'on' if st['login'] else 'off'}\nstart at boot, before login: {'on' if st['boot'] else 'off'}")
+
+
 def cmd_guide(a):
     if a.text is not None:
         update(a.task, lambda t: t.update(guidance=a.text))
@@ -2672,6 +2707,9 @@ def main():
     s.add_argument("task"); s.add_argument("what", nargs="+", choices=["review", "merge"]); s.add_argument("--off", action="store_true"); s.set_defaults(fn=cmd_allow)
     s = sub.add_parser("set", help="your settings: review and merge (on/off, for new tasks), method (squash/merge/rebase), cycles (review rounds without you)")
     s.add_argument("key", nargs="?"); s.add_argument("value", nargs="?"); s.add_argument("--json", action="store_true"); s.set_defaults(fn=cmd_set)
+    s = sub.add_parser("startup", help="whether drovr starts at login, and at boot before anyone logs in: show, or login/boot on/off")
+    s.add_argument("what", nargs="?", choices=["login", "boot"]); s.add_argument("value", nargs="?", choices=["on", "off"])
+    s.add_argument("--json", action="store_true"); s.set_defaults(fn=cmd_startup)
     s = sub.add_parser("guide", help="show the guidance in force for a task, or replace its task-only part")
     s.add_argument("task"); s.add_argument("text", nargs="?"); s.set_defaults(fn=cmd_guide)
 

@@ -5,7 +5,7 @@
 // The orchestrator shows only when you click it, in a window of its own over everything, named with its machine.
 // The data is `drovr ls --json`, asked of this computer and every connected machine.
 
-import { View, div, image } from "gpui-kit";
+import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, ScrollHandle, Popover } from "gpui-base";
 import { exec, spaces, machines, focused, run, theme, window, checking, props, panes, terminals, shared, setShared, settings, layout, openOverlay, closeOverlay } from "herdr";
 
@@ -247,6 +247,11 @@ export default class Tasks extends View {
     if (this.home) return;
     this.bar = props()?.orchBar ?? null; // the title bar of the orchestrator's window
     if (this.bar) return;
+    // drovr's row at the foot of the sidebar, beside Herdr's own Settings (see ./install), and the window it opens:
+    // the settings were a fold at the end of the task list, easy to lose under a long list.
+    this.footer = !!props()?.footer;
+    if (this.footer) return;
+    this.settingsWindow = !!props()?.settingsWindow;
     this.tasks = [];
     this.byMachine = {}; // machine -> its tasks as last heard
     this.problem = null;
@@ -254,7 +259,7 @@ export default class Tasks extends View {
     this.parked = false; // whether the parked tasks are unfolded
     this.older = false; // whether tasks done for over a day are unfolded
     this.sort = shared("drovr-sort") ?? "status"; // "status": needs you, in progress, done; "repo": by repo
-    this.settings = null; // machine -> its drovr settings, read while the settings are unfolded
+    this.settings = this.settingsWindow ? {} : null; // machine -> its drovr settings, read while the settings window is open
     this.said = null; // what the last park or resume answered, if it failed
     if (checking()) return;
     if (!LOCAL.name) exec("hostname", []).then((r) => { if (r.code === 0) LOCAL.name = r.stdout.trim().split(".")[0] || null; }).catch(() => {});
@@ -296,6 +301,8 @@ export default class Tasks extends View {
           if (r.code === 0 && this.settings) this.settings[key] = JSON.parse(r.stdout);
           const w = await exec("drovr", ["web", "status", "--json"], { on, timeout: 15000 });
           if (w.code === 0 && this.settings) (this.web ??= {})[key] = JSON.parse(w.stdout);
+          const st = await exec("drovr", ["startup", "--json"], { on, timeout: 10000 });
+          if (st.code === 0 && this.settings) (this.startup ??= {})[key] = JSON.parse(st.stdout);
         } catch {}
       }));
       this.byMachine = heard;
@@ -310,7 +317,7 @@ export default class Tasks extends View {
       const looked = shared("drovr-seen") ?? {};
       const fresh = this.tasks.filter((t) => !(seenKey(t.on, t.id) in looked));
       if (fresh.length) { for (const t of fresh) looked[seenKey(t.on, t.id)] = Date.now(); setShared("drovr-seen", looked); }
-      const seen = JSON.stringify([this.tasks, this.problem, this.settings, this.web, looked, orchestrators()]); // its spinner starts and stops
+      const seen = JSON.stringify([this.tasks, this.problem, this.settings, this.web, this.startup, looked, orchestrators()]); // its spinner starts and stops
       if (seen !== this.seen) { this.seen = seen; cx.notify(); }
       this.name(this.tasks);
       await this.releaseOrchHeld(cx);
@@ -479,6 +486,7 @@ export default class Tasks extends View {
 
   render(cx) {
     if (this.view) return this.renderView(cx);
+    if (this.footer) return this.renderFooter();
     if (this.home) return div().size_full().bg(theme().background);
     if (this.bar) return this.renderBar();
     const c = theme();
@@ -675,6 +683,45 @@ export default class Tasks extends View {
 
     // The one after the open task, so clicking again walks through all that need you.
     const next = need[(need.findIndex((t) => t.key === this.open) + 1) % (need.length || 1)];
+    const settingsRows = () => Object.entries(this.settings ?? {}).map(([on, v]) => {
+        const methods = ["squash", "merge", "rebase"];
+        const line = (label, ...controls) => h_flex().pl(11).gap(4).items_center().text_size(11).text_color(c.muted)
+          .child(div().pl(5).child(label)).children(controls);
+        const tick = (k, label) => word(`set-${k}-${on}`, `${v[k] ? "☑" : "☐"} ${label}`, (cx) => this.set(on, k, v[k] ? "off" : "on", cx));
+        return v_flex().pb(8).gap(1)
+          .when(Object.keys(this.settings).length > 1, (el) => el.child(div().pl(16).pt(4).text_size(11).text_color(c.dim).child(on || "this computer")))
+          .child(line("new tasks:", tick("review", "auto review"), tick("merge", "may merge")))
+          .child(line("merge by", word(`set-method-${on}`, v.method, (cx) => this.set(on, "method", methods[(methods.indexOf(v.method) + 1) % 3], cx))))
+          // What runs each job: tap a word to flip codex/claude. A new agent's default only; one agent can still
+          // be the other. A machine with an older drovr has no such settings, so no line.
+          .when(!!v.agent, (el) => el.child(line("runs:", ...["agent", "orchestrator", "summary"].filter((k) => v[k]).map((k) =>
+            word(`set-${k}-${on}`, `${{ agent: "new agents", orchestrator: "orchestrator", summary: "summaries" }[k]} ${v[k]}`,
+              (cx) => this.set(on, k, v[k] === "codex" ? "claude" : "codex", cx))))))
+          .child(line("review rounds without me:",
+            word(`set-less-${on}`, "−", (cx) => v.cycles > 1 && this.set(on, "cycles", v.cycles - 1, cx)),
+            div().child(`${v.cycles}`),
+            word(`set-more-${on}`, "+", (cx) => v.cycles < 20 && this.set(on, "cycles", v.cycles + 1, cx))))
+          // When drovr starts: at login (its services), and at boot before anyone logs in, which is also what brings
+          // its agents back after a reboot with no one there.
+          .child((() => {
+            const st = this.startup?.[on];
+            if (!st) return line("starts:", div().text_color(c.dim).child("…"));
+            return line("starts:",
+              word(`start-login-${on}`, `${st.login ? "☑" : "☐"} at login`, (cx) => this.startupSet(on, "login", st.login ? "off" : "on", cx)),
+              word(`start-boot-${on}`, `${st.boot ? "☑" : "☐"} at boot, before login`, (cx) => this.startupSet(on, "boot", st.boot ? "off" : "on", cx)));
+          })())
+          // The phone page: on this machine's tailnet address, for its Tailscale account only.
+          .child((() => {
+            const w = this.web?.[on];
+            const live = w?.running && w?.serving;
+            if (!w) return line("phone page:", div().text_color(c.dim).child("…"));
+            if (!w.tailscale) return line("phone page:", div().text_color(c.dim).child("needs Tailscale"));
+            return line("phone page:",
+              ...(live ? [word(`web-open-${on}`, w.url.replace(/^https:\/\/|\/$/g, ""), () => openUrl(w.url))] : []),
+              word(`web-${on}`, this.webBusy ? "…" : live ? "turn off" : "turn on", (cx) => this.webSwitch(on, live ? "off" : "on", cx)));
+          })());
+      });
+    if (this.settingsWindow) return this.renderSettings(c, settingsRows());
     return v_flex().id("drovr-root").size_full()
       .on_size_change(({ width }, cx) => { if (Math.abs(width - (this.width ?? 0)) > 4) { this.width = width; cx.notify(); } }).bg(c.chrome).text_size(13).overflow_y_scrollbar()
       .child(h_flex().px(10).pt(10).pb(4).gap(6).items_center()
@@ -722,40 +769,49 @@ export default class Tasks extends View {
           .hover((x) => x.text_color(c.muted))
           .on_click((_e, cx) => { this.parked = !this.parked; cx.notify(); })
           .child(`${this.parked ? "▾" : "▸"} Parked`).child(div().child(`${parked.length}`)))
-        .when(this.parked, (x) => x.children(parked.sort((a, b) => a.name.localeCompare(b.name)).map(row))))
-      .child(h_flex().id("drovr-settings").px(10).pt(12).pb(2).cursor_pointer().text_size(11).text_color(c.dim)
-        .hover((x) => x.text_color(c.muted))
-        .on_click((_e, cx) => { this.settings = this.settings ? null : {}; this.refresh(cx); cx.notify(); })
-        .child(`${this.settings ? "▾" : "▸"} Settings`))
-      .children(Object.entries(this.settings ?? {}).map(([on, v]) => {
-        const methods = ["squash", "merge", "rebase"];
-        const line = (label, ...controls) => h_flex().pl(11).gap(4).items_center().text_size(11).text_color(c.muted)
-          .child(div().pl(5).child(label)).children(controls);
-        const tick = (k, label) => word(`set-${k}-${on}`, `${v[k] ? "☑" : "☐"} ${label}`, (cx) => this.set(on, k, v[k] ? "off" : "on", cx));
-        return v_flex().pb(8).gap(1)
-          .when(Object.keys(this.settings).length > 1, (el) => el.child(div().pl(16).pt(4).text_size(11).text_color(c.dim).child(on || "this computer")))
-          .child(line("new tasks:", tick("review", "auto review"), tick("merge", "may merge")))
-          .child(line("merge by", word(`set-method-${on}`, v.method, (cx) => this.set(on, "method", methods[(methods.indexOf(v.method) + 1) % 3], cx))))
-          // What runs each job: tap a word to flip codex/claude. A new agent's default only; one agent can still
-          // be the other. A machine with an older drovr has no such settings, so no line.
-          .when(!!v.agent, (el) => el.child(line("runs:", ...["agent", "orchestrator", "summary"].filter((k) => v[k]).map((k) =>
-            word(`set-${k}-${on}`, `${{ agent: "new agents", orchestrator: "orchestrator", summary: "summaries" }[k]} ${v[k]}`,
-              (cx) => this.set(on, k, v[k] === "codex" ? "claude" : "codex", cx))))))
-          .child(line("review rounds without me:",
-            word(`set-less-${on}`, "−", (cx) => v.cycles > 1 && this.set(on, "cycles", v.cycles - 1, cx)),
-            div().child(`${v.cycles}`),
-            word(`set-more-${on}`, "+", (cx) => v.cycles < 20 && this.set(on, "cycles", v.cycles + 1, cx))))
-          // The phone page: on this machine's tailnet address, for its Tailscale account only.
-          .child((() => {
-            const w = this.web?.[on];
-            const live = w?.running && w?.serving;
-            if (!w) return line("phone page:", div().text_color(c.dim).child("…"));
-            if (!w.tailscale) return line("phone page:", div().text_color(c.dim).child("needs Tailscale"));
-            return line("phone page:",
-              ...(live ? [word(`web-open-${on}`, w.url.replace(/^https:\/\/|\/$/g, ""), () => openUrl(w.url))] : []),
-              word(`web-${on}`, this.webBusy ? "…" : live ? "turn off" : "turn on", (cx) => this.webSwitch(on, live ? "off" : "on", cx)));
-          })());
-      }));
+        .when(this.parked, (x) => x.children(parked.sort((a, b) => a.name.localeCompare(b.name)).map(row))));
+  }
+
+  // drovr's row under the task list, styled as Herdr's own Settings row just below it.
+  renderFooter() {
+    const c = theme();
+    return v_flex().size_full().bg(c.chrome).border_t_1().border_color(c.border).px(8).pt(4).text_size(13)
+      .child(h_flex().id("drovr-settings-row").h(28).px(8).gap(9).items_center().rounded(8).text_color(c.muted)
+        .hover((x) => x.bg(c.hover).text_color(c.foreground)).cursor_pointer()
+        .on_click(() => {
+          const before = shared("drovr-settings-window");
+          if (before) try { closeOverlay(before); } catch {} // already closed: nothing to do
+          setShared("drovr-settings-window", openOverlay({ kind: "dialog", width: 520, height: 0.6, mod: "drovr", props: { settingsWindow: true } }));
+        })
+        .child(svg("mods/workspace-chrome/settings.svg").size(14))
+        .child("drovr settings"));
+  }
+
+  // The window that row opens: each machine's drovr settings, as the fold at the end of the task list had them.
+  renderSettings(c, rows) {
+    return v_flex().id("drovr-settings-window").size_full().bg(c.background).text_color(c.foreground).text_size(13).overflow_y_scrollbar()
+      .child(h_flex().px(14).pt(12).pb(8).items_center().border_b_1().border_color(c.border)
+        .child(div().flex_1().font_semibold().child("drovr settings"))
+        .child(div().id("drovr-settings-close").px(6).rounded(4).cursor_pointer().text_color(c.dim).hover((x) => x.bg(c.hover).text_color(c.foreground))
+          .on_click(() => { const id = props()?.overlay; if (id) closeOverlay(id); }).child("×")))
+      .when(!!this.said, (el) => el.child(div().px(14).pt(8).text_size(12).text_color(c.blocked).child(this.said)))
+      .child(v_flex().px(4).pt(6).pb(10).children(rows.length ? rows : [div().px(14).py(6).text_size(12).text_color(c.dim).child("…")]));
+  }
+
+  // Start at login, or at boot before login, on one machine. A computer that keeps the second for root says the
+  // command to run (in this.said), which the person runs once.
+  startupSet(on, what, value, cx) {
+    this.said = null;
+    cx.spawn(async (cx) => {
+      try {
+        const r = await exec("drovr", ["startup", what, value, "--json"], { on: on || null, timeout: 15000 });
+        if (r.code !== 0) this.said = r.stderr.trim() || `drovr startup ${what} failed`;
+        else (this.startup ??= {})[on] = JSON.parse(r.stdout);
+      } catch (e) {
+        this.said = String(e?.message ?? e);
+      }
+      cx.notify();
+    });
   }
 
   // ---------- the chat pane: in a task's tab (or the orchestrator's), its chat as bubbles and one box to write ----------

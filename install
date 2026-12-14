@@ -87,6 +87,11 @@ if lists is None:
     sys.exit("drovr: this version's main layout has no 'sidebar-lists'; add a block with {\"mod\": \"drovr\"} to a layout yourself")
 spaces = [c for c in lists["children"] if c.get("id") == "spaces"]
 lists["children"] = [{"id": "drovr", "type": "block", "size": {"weight": 2}, "min": 90, "content": {"mod": "drovr"}}] + spaces
+# drovr's settings row, at the foot of the sidebar just above Herdr's own Settings, where settings are looked for.
+sidebar = find(layout, "sidebar")
+if sidebar is not None and not find(layout, "drovr-footer"):
+    at = next((i for i, c in enumerate(sidebar["children"]) if c.get("id") == "sidebar-footer"), len(sidebar["children"]))
+    sidebar["children"].insert(at, {"id": "drovr-footer", "type": "block", "size": {"px": 36}, "content": {"mod": "drovr", "props": {"footer": True}}})
 # Each pane's header is drovr's, which in a task's tab is the Chat | Terminal switch, on whichever is shown.
 def tab_blocks(node):
     if (node.get("content") or {}).get("tab"):
