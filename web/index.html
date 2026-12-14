@@ -101,7 +101,7 @@
   .bub code { font-size:12.5px; background:var(--bg); padding:1px 4px; border-radius:4px; }
   .bub pre code { background:none; padding:0; }
   .asking { margin:0 10px 8px; padding:10px; border-radius:10px; background:var(--panel); font-size:13px; max-height:55vh; overflow-y:auto; }
-  .term { background:#0b0d10; scrollbar-color:#2a2f37 transparent; } .term #screen { margin:0; padding:8px 10px; font:12px/1.35 ui-monospace, Menlo, monospace; color:#d6dae0; white-space:pre-wrap; overflow-wrap:anywhere; }
+  .term { overflow-anchor:none; /* patchScreen keeps the place itself; the browser's anchoring would count it twice */ background:#0b0d10; scrollbar-color:#2a2f37 transparent; } .term #screen { margin:0; padding:8px 10px; font:12px/1.35 ui-monospace, Menlo, monospace; color:#d6dae0; white-space:pre-wrap; overflow-wrap:anywhere; }
   .keys { display:flex; gap:6px; overflow-x:auto; padding:6px 10px; background:var(--panel); border-top:1px solid var(--line); scrollbar-width:none; }
   .keys button { flex:none; padding:7px 11px; border-radius:8px; background:var(--hover); color:var(--fg); font:13px ui-monospace, Menlo, monospace; }
   .keys button.on { background:var(--accent); color:#0b1020; }
@@ -529,16 +529,18 @@ function termEl() {
 }
 function patchScreen(p) {
   const el = termEl(), scr = el.querySelector("#screen");
-  const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
-  // Lines gone off the top: read up the history, what you were reading stays where it was.
-  let gone = 0;
-  for (let i = 0; i < p.drop && scr.firstChild; i++) { gone += scr.firstChild.offsetHeight; scr.firstChild.remove(); }
+  const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 40, top = el.scrollTop;
+  // Lines gone off the top: read up the history, what you were reading stays where it was. Measured before any is
+  // taken out: removing them first shortens the view, and the browser pulls the place up to fit.
+  const old = [...scr.childNodes].slice(0, p.drop);
+  const gone = old.reduce((h, n) => h + n.offsetHeight, 0);
+  for (const n of old) n.remove();
   while (scr.childNodes.length > p.keep) scr.lastChild.remove();
   for (const l of p.add) { const d = document.createElement("div"); d.textContent = l || " "; scr.appendChild(d); }
   S.lines = [...S.lines.slice(p.drop, p.drop + p.keep), ...p.add];
   S.screen = S.lines.join("\n");
   // Moved up only by what scrolled off above lines still there; a screen replaced whole stays where it was.
-  if (atEnd || S.jump) { el.scrollTop = el.scrollHeight; S.jump = false; } else if (gone && p.keep > 0) el.scrollTop -= gone;
+  if (atEnd || S.jump) { el.scrollTop = el.scrollHeight; S.jump = false; } else el.scrollTop = top - (p.keep > 0 ? gone : 0);
 }
 // The stream for the terminal shown, opened and closed as that changes, and closed while the page is hidden (the old
 // fetch stopped then too); called on each redraw and when the page shows again. Each new connection's first message
