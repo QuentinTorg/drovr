@@ -86,7 +86,9 @@ lists = find(layout, "sidebar-lists")
 if lists is None:
     sys.exit("drovr: this version's main layout has no 'sidebar-lists'; add a block with {\"mod\": \"drovr\"} to a layout yourself")
 spaces = [c for c in lists["children"] if c.get("id") == "spaces"]
-lists["children"] = [{"id": "drovr", "type": "block", "size": {"weight": 2}, "min": 90, "content": {"mod": "drovr"}}] + spaces
+# Not "drovr": Herdr took a click in a block named like the orchestrator's space and tab (both drovr) as a switch
+# to that tab, so a click in the task list showed the orchestrator.
+lists["children"] = [{"id": "sidebar-tasks", "type": "block", "size": {"weight": 2}, "min": 90, "content": {"mod": "drovr"}}] + spaces
 # Each pane's header is drovr's, along its bottom: in a task's tab the bar for its agents and Chat | Live.
 def tab_blocks(node):
     if (node.get("content") or {}).get("tab"):
