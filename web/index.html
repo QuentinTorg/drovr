@@ -794,6 +794,9 @@ function renderChat() {
   if (html !== S.chatHtml || !scroller) {
     const focused = document.activeElement?.id === "box" ? [$("#box").selectionStart, $("#box").selectionEnd] : null;
     const hadAsk = !!$("#chat .asking"), onAsk = !!document.activeElement?.closest?.("#chat .asking");
+    // An option or key you tabbed to, kept focused across the redraw: the card in its place would send Enter to the
+    // agent's highlighted option instead of yours.
+    const onKey = onAsk && document.activeElement?.matches?.('[data-act="key"]') ? document.activeElement.dataset.key : null;
     $("#chat").innerHTML = html;
     S.chatHtml = html;
     const box = $("#box");
@@ -802,7 +805,9 @@ function renderChat() {
     // A question takes the keyboard when it appears, so it can be answered with the arrows and Enter, but never from
     // the box while you are writing in it; and keeps it across a redraw.
     const ask = $("#chat .asking");
-    if (ask && (onAsk || !hadAsk && !focused && !draft.replaceAll(ZW, "").trim())) ask.focus({ preventScroll: true });
+    const kept = onKey != null && [...(ask?.querySelectorAll('[data-act="key"]') ?? [])].find((b) => b.dataset.key === onKey);
+    if (kept) kept.focus({ preventScroll: true });
+    else if (ask && (onAsk || !hadAsk && !focused && !draft.replaceAll(ZW, "").trim())) ask.focus({ preventScroll: true });
     else if (onAsk && box && window.matchMedia("(pointer: fine)").matches) box.focus({ preventScroll: true }); // answered: back to the box, but not a phone's keyboard
   }
   if (S.term) drawScreen(atEnd || S.jump);

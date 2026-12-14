@@ -901,7 +901,11 @@ export default class Tasks extends View {
       // A question just appeared: the keyboard goes to its card, so it can be answered with the arrows and Enter. Not
       // from the box while it holds the keyboard or anything you wrote. Answered, the keyboard goes back to the box.
       const asking = !!this.to && this.state(this.to) === "blocked";
-      if (asking && !this.asking && this.inSight() && !this.typing && !this.input.value().trim()) this.askFocus.focus();
+      // Only while the keyboard is in this pane already: a dialog over the tab (the orchestrator's) or another pane has
+      // it otherwise, and taking it from there would send your next key to a question you can't see. In the popout
+      // window, only from its own box.
+      const ours = this.view.popout ? this.typing : !this.typing && !!this.mine() && focused()?.pane === this.mine().pane;
+      if (asking && !this.asking && this.inSight() && ours && !this.input.value().trim()) this.askFocus.focus();
       else if (!asking && this.asking && this.askFocus.is_focused()) this.input.focus();
       this.asking = asking;
     });
@@ -1523,7 +1527,10 @@ export default class Tasks extends View {
         .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.askFocus.focus(); cx.notify(); })
         .on_key_down((e, cx) => {
           if (e.modifiers.control || e.modifiers.alt || e.modifiers.platform) return;
-          const key = { up: "up", down: "down", enter: "enter", escape: "esc" }[e.key] ?? (/^[0-9]$/.test(e.key) ? e.key : null);
+          // Space does nothing here: on to the box it would put a stray space in your message.
+          if (e.key === "space") { cx.stop_propagation(); return; }
+          // A digit with Shift held is the character it types (! @ #), which goes on to the box, not an answer.
+          const key = { up: "up", down: "down", enter: "enter", escape: "esc" }[e.key] ?? (/^[0-9]$/.test(e.key) && !e.modifiers.shift ? e.key : null);
           if (!key) return;
           cx.stop_propagation();
           this.keys(key, cx);
