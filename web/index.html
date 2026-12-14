@@ -1048,6 +1048,17 @@ document.addEventListener("change", (ev) => {
   if (ev.target.id === "merge-admin") { S.merge.admin = ev.target.checked; S.merge.confirm = false; renderMerge(route()); }
 });
 document.addEventListener("input", (ev) => { if (ev.target.id === "box") grow(ev.target); });
+// iOS doesn't always say when it changes the text itself (a predicted word, dictation, autocorrect taking a word onto
+// the next line), so the box stayed a line short until the next key, and grew under the finger tapping Send, which
+// lost the tap. Checked often while you type: only a box that is short of its text and of its cap grows.
+const behind = () => {
+  const b = $("#box");
+  if (!b || document.activeElement !== b || sendTouch) return;
+  const room = window.visualViewport?.height ?? window.innerHeight;
+  if (b.scrollHeight > b.clientHeight + 1 && b.offsetHeight < Math.max(room / 3, 60) - 1) grow(b);
+};
+document.addEventListener("selectionchange", behind);
+setInterval(behind, 150);
 // With ctrl or alt held in the terminal view, the next character typed goes with it instead of into the box.
 document.addEventListener("beforeinput", (ev) => {
   if (ev.target.id !== "box" || !S.term) return;
