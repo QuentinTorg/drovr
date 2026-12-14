@@ -95,7 +95,7 @@ function fill(tab, pane) {
   return step("focus", "pane.focus", { pane });
 }
 
-// Whether the shown layout draws drovr's pane header (./header), which names the task's folder.
+// Whether the shown layout draws drovr's pane header (./header): the bar under the panes, with Chat | Live.
 function headerSwitch() {
   const walk = (n) => !n || n.hidden ? false : n.content?.pane?.header?.content?.mod === "drovr-pane" || (n.children ?? []).some(walk);
   try { return walk(layout()); } catch { return false; }
@@ -987,6 +987,27 @@ export default class Tasks extends View {
   // This view's own pane, found by its tab: there is one chat pane per tab. None for the orchestrator's window.
   mine() { return this.view.popout ? null : panes().find((p) => p.tab === this.view.tab && p.mod === "drovr"); }
 
+  // Outside the drovr layout there is no bar under the panes: the chat's own header switches instead (see render).
+  showChat() {
+    const me = this.mine();
+    if (!me) return;
+    const bad = fill(me.tab, me.pane);
+    this.paneSaid = bad ? `can't show the chat: ${bad}` : null;
+    this.input.focus();
+  }
+
+  // The picked agent's terminal fills the tab; the task in the sidebar brings the chat back. The orchestrator's
+  // terminal isn't in this tab: it opens in the orchestrator's window.
+  showTerminal() {
+    if (this.to === "drovr-orchestrator") { this.paneSaid = popOrchestrator(this.view.on ?? null, "terminal"); return; }
+    const me = this.mine();
+    if (!me || !this.to) return;
+    const pre = this.view.on ? `${this.view.on}/` : "";
+    const pane = panes().find((p) => p.tab === me.tab && p.terminal === pre + this.to);
+    const bad = pane ? fill(me.tab, pane.pane) : `its terminal (${pre + this.to}) isn't open`;
+    this.paneSaid = bad ? `can't show the terminal: ${bad}` : null;
+  }
+
   // The clipboard's image, read on this computer and sent beside the agent (on its machine) with hc put.
   pasteImage(cx) {
     const to = this.to === "drovr-orchestrator" ? this.orchTerminal() : this.to;
@@ -1523,9 +1544,12 @@ export default class Tasks extends View {
         cx.stop_propagation();
       })
       .font_family(String(settings()?.font_family || "JetBrains Mono")) // Herdr's terminal font, so the chat matches it
-      // Its name, where no pane header says it (outside the drovr layout). The orchestrator's window has a title bar.
+      // Its name and Chat | Terminal, where no bar under the panes has them (outside the drovr layout). The
+      // orchestrator's window has a title bar.
       .when(!headerSwitch() && !this.view.popout, (el) => el.child(h_flex().px(12).pt(8).pb(6).gap(6).items_center().border_b_1().border_color(c.input).bg(c.chrome)
-        .child(div().flex_1().min_w(0).truncate().font_semibold().child(this.view.kind === "orchestrator" ? "Orchestrator" : this.view.name))))
+        .child(div().flex_1().min_w(0).truncate().font_semibold().child(this.view.kind === "orchestrator" ? "Orchestrator" : this.view.name))
+        .child(small("mode-chat", "Chat", () => this.showChat(), !this.mine() || this.mine().zoomed))
+        .child(small("mode-terminal", "Terminal", () => this.showTerminal(), !(!this.mine() || this.mine().zoomed)))))
       .child(div().id("view-body").flex_1().min_h(0).px(sz(12)).pb(sz(10)).overflow_y_scrollbar().text_size(sz(13))
         .track_scroll(this.scroll)
         // Each message keyed by what it is, not where it sits: the chat is the last 30 turns, so a new turn shifts
