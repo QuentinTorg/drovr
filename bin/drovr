@@ -106,7 +106,8 @@ def allowed():
         # person's word, and without this they took the switch for something less than that and left it.
         "merge": "The person has said you may merge this task's pull requests, drafts included: merge with `drovr merge <task> <its url>`, which merges it"
                  + ("" if how == "rebase" else " keeping nothing in the message but the pull request's title")
-                 + ". On a draft it only takes it out of draft, so its checks can run: run it again once they pass. Merge only a pull request "
+                 + ". On a draft it only takes it out of draft, so its checks can run: run it again once they pass; it refuses while they "
+                 "run or fail, and for a few minutes after leaving draft if none show yet. Merge only a pull request "
                  "whose base is the repo's default branch, and only once its review has passed and its checks, if the repo has any, pass. "
                  "Do not delete branches. In a stack, merge the bottom one; then have the author point the next pull request at the "
                  "default branch, rebase it so it no longer carries the merged commits, resolve any conflicts and push. It is then "
@@ -2365,7 +2366,7 @@ def cmd_merge(a):
         sys.exit(f"drovr: '{task['id']}' has more than one #{a.pr}; give its URL: {', '.join(urls)}")
     url = urls[0]
     # Asked of GitHub now: the task's record of it can be minutes old.
-    pr = json.loads(sh("gh", "pr", "view", url, "--json", "title,isDraft").stdout)
+    pr = json.loads(sh("gh", "pr", "view", url, "--json", "title,isDraft,statusCheckRollup").stdout)
     # GitHub won't merge a draft. Merging is allowed, which is the person's word to take it out of draft too, but
     # not merged in the same breath: many repos run their checks only once a pull request is out of draft, and
     # merging straight away would land it before they had run.
@@ -2373,9 +2374,20 @@ def cmd_merge(a):
         r = sh("gh", "pr", "ready", url, check=False, timeout=60)
         if r.returncode:
             sys.exit(f"drovr: gh could not take {url} out of draft: {(r.stderr or r.stdout).strip()}")
+        update(task["id"], lambda t: t.update(readied={**(t.get("readied") or {}), url: time.time()}))
         print(f"took {url} out of draft; not merged yet: its checks may only run now. Merge it once they pass")
         refresh_prs(load(task["id"]))
         return
+    # Kept here, not left to whoever asks: GitHub blocks a merge on checks only where the repo requires them.
+    checks = {c.get("conclusion") or c.get("state") or c.get("status") for c in pr.get("statusCheckRollup") or []}
+    if checks & BAD:
+        sys.exit(f"drovr: {url} has failing checks; not merged")
+    if checks & RUNNING:
+        sys.exit(f"drovr: {url}'s checks are still running; merge it once they pass")
+    # Checks set off by leaving draft can take a while to show up at all, and none showing would read as none to run.
+    since = time.time() - ((task.get("readied") or {}).get(url) or 0)
+    if not checks and since < 300:
+        sys.exit(f"drovr: {url} left draft {int(since)}s ago and no checks show yet; try again in a few minutes")
     how = settings()["method"]
     cmd = ["gh", "pr", "merge", url, f"--{how}"]
     if how != "rebase":  # a rebase keeps each commit's own message
