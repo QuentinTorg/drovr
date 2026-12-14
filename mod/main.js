@@ -1294,6 +1294,12 @@ export default class Tasks extends View {
       }
       if (!t.done) items.push({ kind: "state", role: t.role, from: asked?.ts });
     }
+    // Working with no unfinished turn in its log (woken by a background task, tools only so far, a slash command, or
+    // no log yet) still gets its Working line, so the stop beside it is there whenever hc says it works.
+    const chatRole = orchShown || this.view.kind === "orchestrator" ? "orchestrator" : shown ?? workers[0]?.role;
+    const chatTerm = this.agents.find((a) => a.role === chatRole)?.terminal;
+    if (chatTerm && this.state(chatTerm) === "working" && !items.some((m) => m.kind === "state" && m.role === chatRole))
+      items.push({ kind: "state", role: chatRole });
     // Scroll to a marker after the last message: revealing a tall last message would stop at its top.
     // The message on its way, or gone but not yet read back (see send), in the chat it was for.
     const going = [...this.sent.map((g) => ({ ...g, gone: true })), ...this.outbox].filter((g) => g.to === this.to);
