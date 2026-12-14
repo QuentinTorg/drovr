@@ -603,8 +603,8 @@ function renderChat() {
           // As in the desktop panel: an agent gets the message at once (a working one takes it in as it goes), the
           // orchestrator once it finishes, since it is usually mid-way through something else. The other choice is beside.
           ? (role === "orchestrator"
-            ? `${sendBtn("send", "wait", "Send when done")}${sendBtn("btn", "now", "Now", ` title="interrupt its turn with this now" style="padding:9px 12px"`)}`
-            : `${sendBtn("btn", "wait", "When done", ` title="hold it until its turn ends" style="padding:9px 12px"`)}${sendBtn("send", "now", "Send")}`)
+            ? `${sendBtn("send", "wait", "Queue", ` title="send it when its turn ends"`)}${sendBtn("btn", "now", "Now", ` title="interrupt its turn with this now" style="padding:9px 12px"`)}`
+            : `${sendBtn("btn", "wait", "Queue", ` title="send it when its turn ends" style="padding:9px 12px"`)}${sendBtn("send", "now", "Send")}`)
           : sendBtn("send", "", "Send", agent ? "" : " disabled")}</div></form>
     </div>`}`;
   // The page looks again every few seconds. Redraw only what changed, and keep your place, your typing and

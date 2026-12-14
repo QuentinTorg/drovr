@@ -1401,7 +1401,7 @@ export default class Tasks extends View {
           .when(state === "working", (el) => el
             .child(this.holdsByDefault()
               ? small("view-now", "send now", (cx) => this.send(cx, true))
-              : small("view-wait", "send when done", (cx) => this.send(cx, false))))
+              : small("view-wait", "queue", (cx) => this.send(cx, false))))
           .child(small("view-notes", "notes", () => { this.notes = !this.notes; this.atEnd = false; }, this.notes))));
   }
 }
