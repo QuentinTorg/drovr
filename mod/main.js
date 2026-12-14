@@ -296,6 +296,13 @@ export default class Tasks extends View {
     this.older = false; // whether tasks done for over a day are unfolded
     this.sort = shared("drovr-sort") ?? "status"; // "status": needs you, in progress, done; "repo": by repo
     this.settings = this.settingsWindow ? {} : null; // machine -> its drovr settings, read while the settings window is open
+    if (this.settingsWindow) {
+      this.guideBox = TextareaState.new({ placeholder: "e.g. Claude Opus, high, for design and reviews; Codex medium for small fixes", rows: 4 });
+      this.guideBox.set_auto_grow(3, 12);
+      this.guideBox.on("focus", () => { this.guideEditing = true; });
+      this.guideBox.on("change", (_e, cx) => cx.notify()); // so Save shows once it differs
+      this.guideBox.on("blur", (_e, cx) => { this.guideEditing = false; this.saveGuide(cx); });
+    } // machine -> its drovr settings, read while the settings window is open
     this.said = null; // what the last park or resume answered, if it failed
     if (checking()) return;
     // The settings window only reads each machine's settings: not the list's looks, naming, closing of tabs or
@@ -377,7 +384,13 @@ export default class Tasks extends View {
             return /invalid choice/.test(r.stderr) ? { unavailable: true } : null;
           } catch { return null; }
         };
-        const [set, web, st] = await Promise.all([get(["set"], 10000), get(["web", "status"], 15000), get(["startup"], 10000)]);
+        // The tools' model lists change rarely: once, then each minute.
+        const listAt = this.modelsAt?.[key] ?? 0, wantList = Date.now() - listAt > 60000;
+        const [set, web, st, models, guide] = await Promise.all([get(["set"], 10000), get(["web", "status"], 15000), get(["startup"], 10000),
+          wantList ? get(["models"], 15000) : null, get(["guidance"], 10000)]);
+        if (models && !models.unavailable) { (this.modelLists ??= {})[key] = models; (this.modelsAt ??= {})[key] = Date.now(); }
+        // Not a look begun before a save of the guidance finished: it may hold the text from before.
+        if (guide && !this.guideSaving && (this.guideSavedAt ?? 0) < asked) (this.guides ??= {})[key] = guide;
         if (!fresh(key)) return;
         // A look that failed (the machine slow or away) keeps what was last seen.
         if (set && !set.unavailable) this.settings[key] = set;
@@ -385,7 +398,8 @@ export default class Tasks extends View {
         if (st) (this.startup ??= {})[key] = st;
       }));
       this.lookingSettings = false;
-      const seen = JSON.stringify([this.settings, this.web, this.startup]);
+      this.fillGuide();
+      const seen = JSON.stringify([this.settings, this.web, this.startup, this.modelLists, this.guides]);
       if (seen !== this.seen) { this.seen = seen; cx.notify(); }
     });
   }
@@ -516,6 +530,45 @@ export default class Tasks extends View {
         this.tell(on, String(e?.message ?? e));
       }
       this.webBusy[on] = false;
+      cx.notify();
+    });
+  }
+
+  // The guidance box shows the machines' standing guidance, unless you're writing in it: then it's yours until it
+  // loses the keyboard, when it is saved to every machine the card covers (see saveGuide).
+  // Never over what you wrote and haven't saved (the box no longer what it was last shown), nor while a save is going.
+  fillGuide() {
+    if (!this.guideBox || this.guideSaving) return;
+    if (this.guideShown !== undefined && this.guideBox.value() !== this.guideShown) return;
+    const text = this.guides?.[this.guideMachines()[0]]?.text ?? "";
+    if (this.guideBox.value() !== text) this.guideBox.set_value(text);
+    this.guideShown = text;
+  }
+
+  // The machines whose drovr keeps standing guidance, as last heard from.
+  guideMachines() { return Object.keys(this.settings ?? {}).filter((m) => this.guides?.[m] && !this.guides[m].unavailable); }
+
+  saveGuide(cx) {
+    // Only what you changed: the box as it was shown is no change, even where the machines' texts differ.
+    const text = this.guideBox.value(), ms = this.guideMachines();
+    if (this.guideSaving || text === this.guideShown) return;
+    this.said = null;
+    this.guideSaving = true;
+    let failed = false;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      await Promise.all(ms.map(async (m) => {
+        try {
+          // exec has no stdin: the text goes in as an argument to a pipe.
+          const r = await exec("sh", ["-c", 'printf %s "$1" | drovr guidance --set - --json', "sh", text], { on: m || null, timeout: 15000 });
+          if (r.code !== 0) { failed = true; this.tell(m, r.stderr.trim().replace(/^drovr: /, "") || "could not save the guidance"); }
+          else this.guides[m] = JSON.parse(r.stdout);
+        } catch (e) { failed = true; this.tell(m, String(e?.message ?? e)); }
+      }));
+      // Saved everywhere: that is what's shown now. Not saved somewhere: the box keeps your text, to try again.
+      this.guideSavedAt = Date.now();
+      if (!failed) this.guideShown = text;
+      this.guideSaving = false;
       cx.notify();
     });
   }
@@ -803,6 +856,22 @@ export default class Tasks extends View {
       const all = Object.keys(this.settings ?? {});
       const separate = all.length > 1 && !!shared("drovr-settings-separate");
       const cards = (separate ? all.map((m) => [m]) : all.length ? [all] : []).map((ms) => settingsCard(ms, all.length > 1));
+      // The person's standing guidance, read by the orchestrator: one text for every machine, saved to each.
+      const gm = this.guideMachines(), texts = gm.map((m) => this.guides[m].text);
+      if (gm.length) cards.push(v_flex().mx(14).mt(12).px(14).py(12).gap(8).rounded(10).border_1().border_color(c.border).bg(c.chrome)
+        .child(h_flex().gap(8).items_center()
+          .child(div().flex_1().font_semibold().text_size(14).child("Guidance"))
+          // Saved with the button, or when the box loses the keyboard, if it does: a click on the window's plain parts
+          // may not take it away.
+          .child(this.guideSaving ? div().text_size(11.5).text_color(c.dim).child("saving…")
+            : this.guideBox.value() !== (this.guideShown ?? this.guideBox.value())
+              ? div().id("guide-save").px(10).h(22).flex().items_center().rounded(5).cursor_pointer().bg(c.accent).text_color("#ffffff").text_size(12)
+                .hover((x) => x.opacity(0.85)).on_click((_e, cx) => { cx.stop_propagation(); this.saveGuide(cx); }).child("Save")
+              : div()))
+        .child(div().text_size(11.5).text_color(texts.some((t) => t !== texts[0]) ? c.blocked : c.dim)
+          .child(texts.some((t) => t !== texts[0]) ? `differs between machines; this is ${gm[0] || "this computer"}'s. Change it and save to put one text on all`
+            : "In your words, how you like work done: which tool, model and thinking level for what kind of job. The orchestrator follows it when it starts agents."))
+        .child(Textarea.new(this.guideBox).w_full().bg(c.background).text_size(13).text_color(c.foreground)));
       return all.length > 1
         ? [h_flex().mx(14).mt(12).px(14).py(8).gap(12).items_center().rounded(10).border_1().border_color(c.border)
           .child(v_flex().flex_1().min_w(0).gap(1).child(div().text_size(13).child("Set each machine separately"))
@@ -847,7 +916,37 @@ export default class Tasks extends View {
         const flip = (k, hint) => row(...hint, sw(`set-${k}-${id}`, val(k) === true, (cx) => setAll(k, val(k) === true ? "off" : "on", cx), differs(k)));
         // What runs each job, on the machines whose drovr has such settings.
         const runs = ms.filter((m) => this.settings[m]?.agent);
-        const pick = (k) => seg(`set-${k}-${id}`, ["codex", "claude"], val(k, runs), (o, cx) => setAll(k, o, cx, runs));
+        const pick = (k) => seg(`set-${k}-${id}`, ["codex", "claude"], val(k, runs), (o, cx) => { this.modelMenu = null; setAll(k, o, cx, runs); });
+        // A job's tool, and under it its model and thinking level: the model a button opening the tool's list.
+        const runsRow = (k, label) => {
+          const tool = val(k, runs), withModels = runs.filter((m) => "agent_model" in this.settings[m]);
+          // Only what every machine's tool lists, each model with the levels all of them take.
+          const lists = tool ? withModels.map((m) => this.modelLists?.[m]?.[tool]).filter((l) => l?.length) : [];
+          const list = lists.length ? lists[0].filter((x) => lists.every((l) => l.some((y) => y.id === x.id)))
+            .map((x) => ({ ...x, efforts: (x.efforts ?? []).filter((e) => lists.every((l) => l.find((y) => y.id === x.id).efforts?.includes(e))) })) : null;
+          const model = val(`${k}_model`, withModels), effort = val(`${k}_effort`, withModels);
+          if (!tool || !withModels.length || !list?.length) return [row(label, differs(k, runs) ? "differs" : model ? `model ${model}` : null, pick(k))];
+          const mixedModel = differs(`${k}_model`, withModels), mixedEffort = differs(`${k}_effort`, withModels);
+          const cur = list.find((x) => x.id === model);
+          const menu = `${k}-${tool}-${id}`, open = this.modelMenu === menu;
+          const chip = (cid, text, on, fn) => div().id(cid).flex_none().px(9).h(22).flex().items_center().rounded(5).cursor_pointer().text_size(12)
+            .border_1().border_color(on ? c.accent : c.border).bg(on ? c.selected : c.background).text_color(on ? c.foreground : c.muted)
+            .hover((x) => x.text_color(c.foreground)).on_click((_e, cx) => { cx.stop_propagation(); fn(cx); }).child(text);
+          const choose = (x, cx) => { this.modelMenu = null; setAll(`${k}_model`, x, cx, withModels); };
+          return [
+            row(label, differs(k, runs) ? "differs" : null, pick(k)),
+            h_flex().px(14).pb(8).gap(6).items_center().flex_wrap()
+              .child(chip(`model-${menu}`, `${mixedModel ? "differs" : cur ? cur.name : model ? model : "its default model"} ${open ? "▴" : "▾"}`, open,
+                (cx) => { this.modelMenu = open ? null : menu; cx.notify(); }))
+              // Its thinking levels, once a model is picked (a level belongs to a model).
+              // Where machines differ in it, none picked, so any is a change for all.
+              .when(!!cur?.efforts?.length, (x) => x.child(seg(`effort-${menu}`, ["default", ...cur.efforts], mixedEffort ? null : effort || "default",
+                (o, cx) => setAll(`${k}_effort`, o === "default" ? "" : o, cx, withModels)))),
+            open && h_flex().px(14).pb(10).gap(6).flex_wrap()
+              .child(chip(`pick-${menu}-default`, "its default", !model, (cx) => choose("", cx)))
+              .children(list.map((x) => chip(`pick-${menu}-${x.id}`, x.name, x.id === model, (cx) => choose(x.id, cx)))),
+          ];
+        };
         // How it starts, on the machines whose drovr can say.
         const known = ms.filter((m) => this.startup?.[m] && !this.startup[m].unavailable);
         const old = ms.filter((m) => this.startup?.[m]?.unavailable);
@@ -872,10 +971,12 @@ export default class Tasks extends View {
               ((cs) => step(`set-cycles-${id}`, val("cycles"), 1, 20, (n, cx) => setAll("cycles", n, cx), cs.length ? Math.min(...cs) : undefined, cs.length ? Math.max(...cs) : undefined))(
                 ms.map((m) => this.settings[m]?.cycles).filter((x) => typeof x === "number")))))
           // A new agent's default only; one agent can still be the other.
+          // Each with its default model and thinking level, from what the tool lists now (drovr models). Defaults
+          // only: the orchestrator can still pick another per task, as the guidance says.
           .when(runs.length > 0, (el) => el.child(group("Runs on",
             ...[["agent", "New agents"], ["orchestrator", "Orchestrator"], ["summary", "Summaries"]]
               .filter(([k]) => runs.some((m) => this.settings[m][k]))
-              .map(([k, label]) => row(label, differs(k, runs) ? "differs" : null, pick(k))))))
+              .flatMap(([k, label]) => runsRow(k, label)))))
           // When drovr starts: at login (its services), and at boot before anyone logs in, which is also what brings
           // its agents back after a reboot with no one there.
           .child(group("Starts",
