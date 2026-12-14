@@ -135,8 +135,19 @@ function showHome() {
   if (space) try { run("tab.new", { name: HOME, space: space.id, mod: "drovr", props: { home: true } }); } catch {}
 }
 
+// A plain shell, no task's or project's: a new tab in this computer's "Shells" space, made the first time, so a VPN
+// shell, say, never sits in a task's space and leaves someone wondering whose it is. Each starts in the home folder:
+// a new tab would otherwise start in the focused terminal's folder, a task's worktree as often as not.
+const SHELLS = "Shells";
+function newShell() {
+  const space = spaces().find((s) => !s.machine && s.name === SHELLS);
+  const home = LOCAL.home ? { folder: LOCAL.home } : {};
+  if (space) run("tab.new", { space: space.id, ...home });
+  else run("space.new", { name: SHELLS, machine: "", ...home });
+}
+
 // This computer's name, for the orchestrator's window: asked once, by the task list.
-const LOCAL = { name: null };
+const LOCAL = { name: null, home: null };
 
 // A machine's orchestrator terminal (null: this computer's), as Herdr lists it.
 const orchOf = (on) => terminals().find((x) => x.name === "drovr-orchestrator"
@@ -313,6 +324,7 @@ export default class Tasks extends View {
       return;
     }
     if (!LOCAL.name) exec("hostname", []).then((r) => { if (r.code === 0) LOCAL.name = r.stdout.trim().split(".")[0] || null; }).catch(() => {});
+    if (!LOCAL.home) exec("sh", ["-c", 'printf %s "$HOME"']).then((r) => { if (r.code === 0 && r.stdout.startsWith("/")) LOCAL.home = r.stdout; }).catch(() => {});
     this.frame = 0;
     // Only redraws while something works, and slowly: mods draw on the window's own thread, so every redraw of
     // the list delays typing in every terminal.
@@ -1021,6 +1033,11 @@ export default class Tasks extends View {
         // As a task's row: the spinner while it works, ? while it asks something.
         .when(o.state === "working" || o.state === "blocked", (el) => el.child(div().flex_none().w(10)
           .text_color(o.state === "blocked" ? c.blocked : c.muted).child(o.state === "blocked" ? "?" : SPIN[(this.frame ?? 0) % SPIN.length])))))
+      .child(h_flex().id("drovr-new-shell").mx(4).px(6).py(4).gap(6).rounded(6).cursor_pointer().text_size(12)
+        .text_color(c.muted).hover((el) => el.bg(c.hover))
+        .on_click((_e, cx) => { try { newShell(); this.said = null; } catch (e) { this.said = `new shell: ${e?.message ?? e}`; } cx.notify(); })
+        .child(div().flex_none().w(10).font_family("monospace").child(">_"))
+        .child(div().child("New shell")))
       .when(!!this.said, (el) => el.child(div().px(10).py(4).text_size(12).text_color(c.blocked).child(this.said)))
       .when(all.some((t) => t.watched === false), (el) => el.child(div().px(10).py(4).text_size(12).text_color(c.blocked)
         .child(`Nothing is watching${all.some((t) => t.on) ? ` on ${[...new Set(all.filter((t) => t.watched === false).map((t) => t.on ?? "this computer"))].join(", ")}` : ""}, so this list is not kept up to date.`))
