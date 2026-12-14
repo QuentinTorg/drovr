@@ -869,7 +869,7 @@ export default class Tasks extends View {
             flip("merge", ["May merge", differs("merge") ? "differs" : "once its review passes and checks are green"]),
             row("Merge by", differs("method") ? "differs" : null, seg(`set-method-${id}`, methods, val("method"), (o, cx) => setAll("method", o, cx))),
             row("Review rounds without you", differs("cycles") ? "differs" : "before it asks you",
-              ((cs) => step(`set-cycles-${id}`, val("cycles"), 1, 20, (n, cx) => setAll("cycles", n, cx), Math.min(...cs), Math.max(...cs)))(
+              ((cs) => step(`set-cycles-${id}`, val("cycles"), 1, 20, (n, cx) => setAll("cycles", n, cx), cs.length ? Math.min(...cs) : undefined, cs.length ? Math.max(...cs) : undefined))(
                 ms.map((m) => this.settings[m]?.cycles).filter((x) => typeof x === "number")))))
           // A new agent's default only; one agent can still be the other.
           .when(runs.length > 0, (el) => el.child(group("Runs on",
@@ -968,7 +968,7 @@ export default class Tasks extends View {
         .child(div().flex_1().font_semibold().text_size(15).child("drovr settings"))
         .child(div().id("drovr-settings-close").px(6).rounded(4).cursor_pointer().text_color(c.dim).hover((x) => x.bg(c.hover).text_color(c.foreground))
           .on_click(() => { const id = props()?.overlay; if (id) closeOverlay(id); }).child("×")))
-      .when(!!this.said, (el) => el.child(div().mx(14).mt(10).px(10).py(6).rounded(6).bg(c.blocked + "1f").text_size(12).text_color(c.blocked).children(this.said.split("\n").map((l) => div().child(l)))))
+      .when(!!this.said, (el) => el.child(div().mx(14).mt(10).px(10).py(6).rounded(6).bg(c.blocked + "1f").text_size(12).text_color(c.blocked).children(this.said.split("\n").filter((l) => l.trim()).map((l) => div().child(l)))))
       .child(v_flex().pb(14).children(rows.length ? rows : [div().px(16).py(10).text_size(12).text_color(c.dim).child("…")]));
   }
 
