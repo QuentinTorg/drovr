@@ -1197,6 +1197,36 @@ export default class Tasks extends View {
     exec("hc", ["keys", this.to, key], { on: this.view.on, timeout: 10000 }).then(() => this.loadView(cx)).catch(() => {});
   }
 
+  // Its turn, as its own stop key would; hc knows which that is for each tool. Only while hc says it works, looked at
+  // now: the bar is drawn from a look a few seconds old, and Esc at an idle prompt does other things (a second one opens
+  // Claude's rewind, or Codex's edit of the last message). One at a time, for the same reason.
+  // Shows "Stopping…" on its Working line meanwhile, and looks again after a moment: Claude writes that the turn was
+  // interrupted into its log a second or two after it stops, and the line would say Working until then.
+  stop(cx, to) {
+    if (this.stopping || !to) return;
+    const on = this.view.on;
+    this.stopping = to;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const r = await exec("hc", ["get", "--json", to], { on, timeout: 5000 });
+        // Working, and not only keeping a shell alive at its prompt (see shellsOnly).
+        if (r.code === 0 && JSON.parse(r.stdout)?.status?.state === "working" && !(await shellsOnly(on, to))) {
+          const out = await exec("hc", ["interrupt", "--json", to], { on, timeout: 20000 });
+          // Claude takes Esc with a message queued as "send that now" and carries on; a second stop ends it.
+          this.said = JSON.parse(out.stdout || "{}")?.outcome === "still_working" ? "still working: it took in a message you queued instead; stop again to end it" : null;
+        }
+      } catch {}
+      this.loadView(cx);
+      await cx.sleep(2000);
+      this.loadView(cx);
+      await cx.sleep(2000);
+      this.stopping = null;
+      this.loadView(cx);
+      cx.notify();
+    });
+  }
+
   // The model under the box, as the agent's own status line shows it; click it for the others its tool offers and
   // the efforts this one takes. Mid-turn too: the agent carries on with the new model. Not while it asks something.
   modelPicker(c, sz, shownModel, state) {
@@ -1261,6 +1291,12 @@ export default class Tasks extends View {
       }
       if (!t.done) items.push({ kind: "state", role: t.role, from: asked?.ts });
     }
+    // Working with no unfinished turn in its log (woken by a background task, tools only so far, a slash command, or
+    // no log yet) still gets its Working line, so the stop beside it is there whenever hc says it works.
+    const chatRole = orchShown || this.view.kind === "orchestrator" ? "orchestrator" : shown ?? workers[0]?.role;
+    const chatTerm = this.agents.find((a) => a.role === chatRole)?.terminal;
+    if (chatTerm && this.state(chatTerm) === "working" && !items.some((m) => m.kind === "state" && m.role === chatRole))
+      items.push({ kind: "state", role: chatRole });
     // Scroll to a marker after the last message: revealing a tall last message would stop at its top.
     // The message on its way, or gone but not yet read back (see send), in the chat it was for.
     const going = [...this.sent.map((g) => ({ ...g, gone: true })), ...this.outbox].filter((g) => g.to === this.to);
@@ -1283,8 +1319,17 @@ export default class Tasks extends View {
     const keys = {};
     const keyOf = (m) => { const k = `${m.ts}|${m.kind}|${m.from ?? m.role ?? ""}`; keys[k] = (keys[k] ?? 0) + 1; return `${k}|${keys[k]}`; };
     const bubble = (m, i) => {
-      if (m.kind === "state") return h_flex().pt(sz(12)).text_color(c.dim)
-        .child(gutter("•", c.dim)).child(div().child(`Working${running(m.from)}…`));
+      // drovr's own note in a turn, such as "author's turn was interrupted": said as it is, not taken for a Working line.
+      if (m.kind === "state" && m.text) return h_flex().pt(sz(12)).text_color(c.dim)
+        .child(gutter("•", c.dim)).child(div().child(m.text));
+      if (m.kind === "state") {
+        // Stop beside what it stops: this agent's turn, while hc says it works.
+        const term = this.agents.find((a) => a.role === m.role)?.terminal;
+        const stopping = !!term && this.stopping === term;
+        return h_flex().pt(sz(12)).gap(sz(8)).items_center().text_color(c.dim)
+          .child(gutter("•", c.dim)).child(div().child(stopping ? "Stopping…" : `Working${running(m.from)}…`))
+          .when(!!term && !stopping && this.state(term) === "working", (el) => el.child(small(`stop-${term}`, "stop", (cx) => this.stop(cx, term))));
+      }
       if (m.kind === "worked") return h_flex().pt(sz(12)).text_color(c.dim)
         .child(gutter("•", c.dim)).child(div().child(`Worked${m.from ? ` for ${took(m.from, m.ts)}` : ""} · ${clock(m.ts)}`));
       if (m.kind === "note") return h_flex().pt(sz(6)).items_start().text_color(c.dim).text_size(sz(12))
