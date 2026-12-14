@@ -7,7 +7,7 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, ScrollHandle, Popover } from "gpui-base";
-import { exec, spaces, machines, focused, run, theme, window, checking, props, panes, terminals, terminalRows, shared, setShared, settings, layout, openOverlay, closeOverlay } from "herdr";
+import { exec, spaces, machines, focused, run, theme, window, checking, props, panes, terminals, terminalRows, shared, setShared, settings, layout, openOverlay, closeOverlay, home } from "herdr";
 
 const EVERY = 4000; // ms between looks; reading the records costs no model call
 // The first sentence: what a glance shows. The whole ask is on hover and in `drovr show`.
@@ -133,6 +133,17 @@ function showHome() {
   // space of this computer's (a window onto others only), no blank page: the task just folds.
   const space = all.find((s) => !s.machine);
   if (space) try { run("tab.new", { name: HOME, space: space.id, mod: "drovr", props: { home: true } }); } catch {}
+}
+
+// A plain shell, no task's or project's: a new tab in this computer's "Shells" space, made the first time, so a VPN
+// shell, say, never sits in a task's space and leaves someone wondering whose it is. Each starts in the home folder:
+// a new tab would otherwise start in the focused terminal's folder, a task's worktree as often as not.
+const SHELLS = "Shells";
+function newShell() {
+  // Named so, not one called after where its first terminal is (a folder ~/Shells, say).
+  const space = spaces().find((s) => !s.machine && s.named && s.name === SHELLS);
+  if (space) run("tab.new", { space: space.id, folder: home() });
+  else run("space.new", { name: SHELLS, machine: "", folder: home() });
 }
 
 // This computer's name, for the orchestrator's window: asked once, by the task list.
@@ -1021,6 +1032,11 @@ export default class Tasks extends View {
         // As a task's row: the spinner while it works, ? while it asks something.
         .when(o.state === "working" || o.state === "blocked", (el) => el.child(div().flex_none().w(10)
           .text_color(o.state === "blocked" ? c.blocked : c.muted).child(o.state === "blocked" ? "?" : SPIN[(this.frame ?? 0) % SPIN.length])))))
+      .child(h_flex().id("drovr-new-shell").mx(4).px(6).py(4).gap(6).rounded(6).cursor_pointer().text_size(12)
+        .text_color(c.muted).hover((el) => el.bg(c.hover))
+        .on_click((_e, cx) => { try { newShell(); this.said = null; } catch (e) { this.said = `new shell: ${e?.message ?? e}`; } cx.notify(); })
+        .child(div().flex_none().w(10).font_family("monospace").child(">_"))
+        .child(div().child("New shell")))
       .when(!!this.said, (el) => el.child(div().px(10).py(4).text_size(12).text_color(c.blocked).child(this.said)))
       .when(all.some((t) => t.watched === false), (el) => el.child(div().px(10).py(4).text_size(12).text_color(c.blocked)
         .child(`Nothing is watching${all.some((t) => t.on) ? ` on ${[...new Set(all.filter((t) => t.watched === false).map((t) => t.on ?? "this computer"))].join(", ")}` : ""}, so this list is not kept up to date.`))
