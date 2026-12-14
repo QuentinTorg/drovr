@@ -1106,9 +1106,11 @@ export default class Tasks extends View {
     for (const p of images) {
       const m = this.marks[p], at = m ? typed.indexOf(m) : -1;
       if (at < 0) { rest.push(p); continue; }
-      typed = `${typed.slice(0, at).replace(/[ \t]+$/, "")}\n${p}\n${typed.slice(at + m.length).replace(/^[ \t]+/, "")}`;
+      // A line break each side only where the marker wasn't already at one, so the rest keeps its spacing.
+      const before = typed.slice(0, at).replace(/[ \t]+$/, ""), after = typed.slice(at + m.length).replace(/^[ \t]+/, "");
+      typed = `${before}${before && !before.endsWith("\n") ? "\n" : ""}${p}${after && !after.startsWith("\n") ? "\n" : ""}${after}`;
     }
-    const message = [typed.replace(/\n{3,}/g, "\n\n").trim(), ...rest].filter(Boolean).join("\n");
+    const message = [typed.trim(), ...rest].filter(Boolean).join("\n");
     if (!message || !this.to) return;
     if (!now && this.state(this.to) === "working") { // kept here, out of the agent's prompt, until it finishes
       this.held = [...this.held, { to: this.to, text: message }];

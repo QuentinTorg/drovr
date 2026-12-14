@@ -978,7 +978,12 @@ document.addEventListener("click", async (ev) => {
     case "orch": go("orchestrator"); break;
     case "back": backTo(""); break;
     case "notes": S.notes = !S.notes; renderChat(); break;
-    case "term": S.term = !S.term; S.mod = null; S.screen = ""; S.jump = true; renderChat(); loadScreen(); break;
+    case "term": {
+      // The terminal has no images: theirs go, markers too, rather than reach the shell as text.
+      const box = $("#box"); if (box) for (const a of S.attach) box.value = unmark(box.value, a.mark);
+      S.attach.forEach((a) => URL.revokeObjectURL(a.url)); S.attach = [];
+    }
+      S.term = !S.term; S.mod = null; S.screen = ""; S.jump = true; renderChat(); loadScreen(); break;
     case "mod": S.mod = S.mod === d.key ? null : d.key; renderChat(); break;
     case "att-pick": $("#pick").click(); break; // the phone's own menu: photo library, camera, files
     case "unattach": {
@@ -1154,8 +1159,13 @@ document.addEventListener("submit", async (ev) => {
       // Each where its marker is; any whose marker was typed over, at the end, as before.
       let text = typed;
       const rest = [];
-      atts.forEach((a, i) => { if (text.includes(a.mark)) text = text.replace(new RegExp(`[ \\t]*${a.mark.replace(/[[\]]/g, "\\$&")}[ \\t]*`), `\n${paths[i]}\n`); else rest.push(paths[i]); });
-      text = [text.replace(/\n{3,}/g, "\n\n").trim(), ...rest].filter(Boolean).join("\n");
+      // A line break each side only where the marker wasn't already at one, so the rest of the text keeps its spacing.
+      atts.forEach((a, i) => {
+        if (!text.includes(a.mark)) { rest.push(paths[i]); return; }
+        text = text.replace(new RegExp(`[ \\t]*${a.mark.replace(/[[\]]/g, "\\$&")}[ \\t]*`), (m, at, all) =>
+          `${at && all[at - 1] !== "\n" ? "\n" : ""}${paths[i]}${at + m.length < all.length && all[at + m.length] !== "\n" ? "\n" : ""}`);
+      });
+      text = [text.trim(), ...rest].filter(Boolean).join("\n");
       // The plain Send (shown while the agent was idle) has no value: it follows the default, as Enter does. The
       // buttons are drawn when typing starts, so the agent may be working by the time it is tapped.
       await api("/api/send", { task: r.task === "orchestrator" ? null : r.task, to: agent.terminal, text, hold: ev.submitter?.value ? ev.submitter.value === "wait" : agent.role === "orchestrator" });
