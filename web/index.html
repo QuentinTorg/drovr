@@ -422,7 +422,7 @@ function taskRow(t, showRepo) {
         const sw = (k, label) => `<button class="switch ${allow(k) ? "on" : ""}" data-act="allow" data-what="${k}" data-off="${allow(k) ? 1 : ""}" data-task="${esc(t.id)}"><i></i>${label}</button>`;
         return `<div class="controls primary"><button class="btn main" data-act="${first[0]}" data-task="${esc(t.id)}">${first[1]}</button>
           ${first[0] !== "chat" ? `<button class="btn" data-act="chat" data-task="${esc(t.id)}">Chat</button>` : ""}</div>
-        <div class="tiers"><span>${t.adopted ? "" /* nothing runs on its own on an adopted session */ : sw("review", "auto review") + sw("merge", "may merge")}</span>
+        <div class="tiers"><span>${sw("review", "auto review") + sw("merge", "may merge")}</span>
           <span class="quiet">${live && t.mark !== "parked" ? `<button data-act="park" data-task="${esc(t.id)}">park</button>` : ""}<button class="bad" data-act="close?" data-task="${esc(t.id)}">close…</button></span></div>`;
       })()}
       ${S.confirm?.task === t.id ? `<div class="confirm">${esc(S.confirm.text)}
