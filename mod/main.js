@@ -295,7 +295,13 @@ export default class Tasks extends View {
     this.parked = false; // whether the parked tasks are unfolded
     this.older = false; // whether tasks done for over a day are unfolded
     this.sort = shared("drovr-sort") ?? "status"; // "status": needs you, in progress, done; "repo": by repo
-    this.settings = this.settingsWindow ? {} : null; // machine -> its drovr settings, read while the settings window is open
+    this.settings = this.settingsWindow ? {} : null;
+    if (this.settingsWindow) {
+      this.guideBox = TextareaState.new({ placeholder: "e.g. Claude Opus, high, for design and reviews; Codex medium for small fixes", rows: 4 });
+      this.guideBox.set_auto_grow(3, 12);
+      this.guideBox.on("focus", () => { this.guideEditing = true; });
+      this.guideBox.on("blur", (_e, cx) => { this.guideEditing = false; this.saveGuide(cx); });
+    } // machine -> its drovr settings, read while the settings window is open
     this.said = null; // what the last park or resume answered, if it failed
     if (checking()) return;
     // The settings window only reads each machine's settings: not the list's looks, naming, closing of tabs or
@@ -377,7 +383,12 @@ export default class Tasks extends View {
             return /invalid choice/.test(r.stderr) ? { unavailable: true } : null;
           } catch { return null; }
         };
-        const [set, web, st] = await Promise.all([get(["set"], 10000), get(["web", "status"], 15000), get(["startup"], 10000)]);
+        // The tools' model lists change rarely: once, then each minute.
+        const listAt = this.modelsAt?.[key] ?? 0, wantList = Date.now() - listAt > 60000;
+        const [set, web, st, models, guide] = await Promise.all([get(["set"], 10000), get(["web", "status"], 15000), get(["startup"], 10000),
+          wantList ? get(["models"], 15000) : null, get(["guidance"], 10000)]);
+        if (models && !models.unavailable) { (this.modelLists ??= {})[key] = models; (this.modelsAt ??= {})[key] = Date.now(); }
+        if (guide) (this.guides ??= {})[key] = guide;
         if (!fresh(key)) return;
         // A look that failed (the machine slow or away) keeps what was last seen.
         if (set && !set.unavailable) this.settings[key] = set;
@@ -385,7 +396,8 @@ export default class Tasks extends View {
         if (st) (this.startup ??= {})[key] = st;
       }));
       this.lookingSettings = false;
-      const seen = JSON.stringify([this.settings, this.web, this.startup]);
+      this.fillGuide();
+      const seen = JSON.stringify([this.settings, this.web, this.startup, this.modelLists, this.guides]);
       if (seen !== this.seen) { this.seen = seen; cx.notify(); }
     });
   }
@@ -516,6 +528,35 @@ export default class Tasks extends View {
         this.said = String(e?.message ?? e);
       }
       this.webBusy[on] = false;
+      cx.notify();
+    });
+  }
+
+  // The guidance box shows the machines' standing guidance, unless you're writing in it: then it's yours until it
+  // loses the keyboard, when it is saved to every machine the card covers (see saveGuide).
+  fillGuide() {
+    if (!this.guideBox || this.guideEditing) return;
+    const ms = this.guideFor ?? [];
+    const text = ms.map((m) => this.guides?.[m]).find((g) => g && !g.unavailable)?.text ?? "";
+    if (this.guideBox.value() !== text) this.guideBox.set_value(text);
+  }
+
+  saveGuide(cx) {
+    const text = this.guideBox.value(), ms = (this.guideFor ?? []).filter((m) => this.guides?.[m] && !this.guides[m].unavailable);
+    if (ms.every((m) => this.guides[m].text === text)) return;
+    this.said = null;
+    this.guideSaving = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      await Promise.all(ms.map(async (m) => {
+        try {
+          // exec has no stdin: the text goes in as an argument to a pipe.
+          const r = await exec("sh", ["-c", 'printf %s "$1" | drovr guidance --set - --json', "sh", text], { on: m || null, timeout: 15000 });
+          if (r.code !== 0) this.said = this.whose(m) + (r.stderr.trim().replace(/^drovr: /, "") || "could not save the guidance");
+          else this.guides[m] = JSON.parse(r.stdout);
+        } catch (e) { this.said = this.whose(m) + String(e?.message ?? e); }
+      }));
+      this.guideSaving = false;
       cx.notify();
     });
   }
