@@ -973,7 +973,14 @@ document.addEventListener("click", async (ev) => {
   if (!b) return;
   const d = b.dataset, r = route();
   switch (d.act) {
-    case "open": S.open = S.open === d.task ? null : d.task; S.confirm = null; if (window.innerWidth >= 900 && S.open) go(d.task); render(); break;
+    case "open": {
+      S.open = S.open === d.task ? null : d.task; S.confirm = null; if (window.innerWidth >= 900 && S.open) go(d.task); render();
+      // Opened, the whole card is brought into view, so its buttons aren't left below the edge to scroll to; "nearest"
+      // moves it only as far as needed, and a card taller than the view lines up with its top.
+      const card = S.open && [...document.querySelectorAll('[data-act="open"]')].find((x) => x.dataset.task === S.open)?.parentElement;
+      card?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      break;
+    }
     case "chat": go(d.task); break;
     case "orch": go("orchestrator"); break;
     case "back": backTo(""); break;
