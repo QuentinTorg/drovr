@@ -259,6 +259,8 @@ function md(text, prs = [], task = null, repo = null) {
   const imgs = [];
   const shown = (src) => {
     const ok = /^https:\/\/[^/\s"'<>]+\/[^/\s"'<>]+\/[^/\s"'<>]+\/(blob|raw)\/[^\s"'<>]+$/.test(src);
+    // A file on this computer (an agent's screenshot) as any path is drawn: a thumbnail and a link to it.
+    if (/^~?\/[^\s"'<>]+$/.test(src) && (task || UPLOAD.test(src))) return `<p>${pathLink(task ?? "-", src, esc(src))}</p>`;
     if (!/^https?:\/\//i.test(src)) return "<p>image</p>"; // a link only to a web address, never javascript: or the like
     if (!task || !ok) return `<p><a href="${esc(src)}" target="_blank" rel="noopener">image</a></p>`;
     return `<p><img class="mdimg" data-act="viewimg" loading="lazy" alt="image" src="/api/repoimg?task=${encodeURIComponent(task)}&amp;url=${encodeURIComponent(src)}" onerror="this.replaceWith(this.alt)"></p>`;
@@ -1236,6 +1238,7 @@ function viewImage(src) {
   const v = $("#viewer"), img = v.querySelector("img");
   img.src = src; v.classList.remove("full"); v.hidden = false;
 }
+window.addEventListener("hashchange", () => { $("#viewer").hidden = true; }); // back, or anywhere else, closes it
 $("#viewer").addEventListener("click", (ev) => {
   const v = $("#viewer");
   if (ev.target.tagName === "IMG") v.classList.toggle("full");
