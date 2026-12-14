@@ -5,7 +5,7 @@
 // The orchestrator shows only when you click it, in a window of its own over everything, named with its machine.
 // The data is `drovr ls --json`, asked of this computer and every connected machine.
 
-import { View, div } from "gpui-kit";
+import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, ScrollHandle, Popover } from "gpui-base";
 import { exec, spaces, machines, focused, run, theme, window, checking, props, panes, terminals, shared, setShared, settings, layout, openOverlay, closeOverlay } from "herdr";
 
@@ -782,6 +782,7 @@ export default class Tasks extends View {
     this.input.set_soft_wrap(true);
     this.input.on("submit", (e, cx) => { if (!e?.shift) this.send(cx); });
     this.images = []; // pasted images, already beside the agent, named by path when the message goes
+    this.previews = {}; // by that path: a copy here, under Herdr's folder, the only place a mod can show an image from
     this.input.on("paste_other", (_e, cx) => this.pasteImage(cx)); // a paste with no text: maybe an image
     this.input.on("focus", () => { this.typing = true; });
     this.input.on("blur", () => { this.typing = false; });
@@ -904,14 +905,20 @@ export default class Tasks extends View {
       try {
         // A fresh folder (mktemp -d works the same on macOS, where X's before a suffix aren't replaced) and a name
         // of its own, since hc put keeps the name and two pastes must not land on one file over there.
+        // Also copied for its preview under Herdr's folder, where earlier previews over a day old are cleared out.
         const r = await exec("sh", ["-c", 'd=$(mktemp -d "${TMPDIR:-/tmp}/drovr-paste.XXXXXX") && f="$d/paste-$(date +%s)-$$.png" && '
           + '{ wl-paste --type image/png 2>/dev/null || xclip -selection clipboard -t image/png -o 2>/dev/null || pngpaste - 2>/dev/null; } > "$f" '
-          + '&& [ -s "$f" ] && echo "$f" || { rm -rf "$d"; exit 1; }'], { timeout: 10000 });
-        local = r.stdout.trim();
+          + '&& [ -s "$f" ] || { rm -rf "$d"; exit 1; }; '
+          + 'p="${HERDR_APP_HOME:-$HOME/.config/herdr-app}/data/drovr-paste"; mkdir -p "$p" && find "$p" -type f -mmin +1440 -delete 2>/dev/null; '
+          + 'cp "$f" "$p/" 2>/dev/null && echo "data/drovr-paste/${f##*/}"; echo "$f"'], { timeout: 10000 });
+        const out = r.stdout.trim().split("\n");
+        local = out.pop() ?? "";
         if (r.code !== 0 || !local) throw new Error("no image on the clipboard");
         const put = await exec("hc", ["put", (this.view.on ? `${this.view.on}/` : "") + to, local], { timeout: 60000 });
         if (put.code !== 0) throw new Error(put.stderr.trim() || "could not send the image");
-        this.images.push(JSON.parse(put.stdout).path);
+        const there = JSON.parse(put.stdout).path;
+        this.images.push(there);
+        if (out[0]) this.previews[there] = out[0];
         this.said = null;
       } catch (e) {
         this.said = String(e?.message ?? e);
@@ -1380,9 +1387,10 @@ export default class Tasks extends View {
       // (click to change), what that agent is doing, and its model.
       .child(v_flex().px(sz(10)).pt(sz(8)).pb(sz(8)).gap(sz(4)).border_t_1().border_color(c.input)
         .when(this.images.length > 0, (el) => el.child(h_flex().gap(sz(6)).flex_wrap().text_size(sz(11.5))
-          .children(this.images.map((p, n) => h_flex().gap(sz(6)).px(sz(6)).py(sz(1)).rounded(4).bg(c.hover).text_color(c.muted)
-            .child(div().child(`image ${n + 1}`))
-            .child(div().id(`unpaste-${n}`).cursor_pointer().text_color(c.dim).hover((x) => x.text_color(c.foreground))
+          // Each as a small picture of itself, as on the phone page; just its number if there's no copy to show.
+          .children(this.images.map((p, n) => h_flex().gap(sz(4)).p(sz(3)).items_start().rounded(5).bg(c.hover).text_color(c.muted)
+            .child(this.previews[p] ? image(this.previews[p]).h(sz(72)).max_w(sz(180)).rounded(3) : div().px(sz(3)).child(`image ${n + 1}`))
+            .child(div().id(`unpaste-${n}`).px(sz(3)).cursor_pointer().text_color(c.dim).hover((x) => x.text_color(c.foreground))
               .on_click((_e, cx) => { this.images.splice(n, 1); cx.notify(); }).child("×"))))))
         .child(h_flex().w_full().px(sz(8)).py(sz(6)).items_start().rounded(4).bg(c.hover)
           .child(div().flex_none().pr(sz(8)).pt(sz(2)).text_color(c.dim).child("›"))
