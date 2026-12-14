@@ -1152,11 +1152,11 @@ def cmd_set(a):
         with locked():
             mine = read_json(CONFIG / "settings.json")
             write_json(CONFIG / "settings.json", {**(mine if isinstance(mine, dict) else {}), **change})
-            # The newest choice wins: a model the orchestrator was switched to, or started on by name, gives way to a
-            # change of its setting at its next start (see launch_orchestrator).
-            rec = read_json(ORCH / "record.json")
-            if a.key in ("orchestrator", "orchestrator_model", "orchestrator_effort") and value != now_set[a.key] and isinstance(rec, dict) and not rec.get("default"):
-                write_json(ORCH / "record.json", {**rec, "default": True})
+        # The newest choice wins: a model the orchestrator was switched to, or started on by name, gives way to a
+        # choice of its setting made after that, the same value again included (see launch_orchestrator). A time of
+        # its own, not a mark on the orchestrator's record, which its starts write under another lock.
+        if a.key in ("orchestrator", "orchestrator_model", "orchestrator_effort"):
+            write_json(ORCH / "setting-chosen.json", {"at": time.time()})
     mine = settings()
     print(json.dumps(mine) if a.json else "\n".join(f"{k}: {'on' if v is True else 'off' if v is False else v}" for k, v in mine.items()))
 
@@ -1263,8 +1263,11 @@ def cmd_guidance(a):
             # here stays linked.
             target = mine.resolve() if mine.is_symlink() else mine
             tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
-            tmp.write_text(text + "\n")
-            tmp.replace(target)
+            try:
+                tmp.write_text(text + "\n")
+                tmp.replace(target)
+            except OSError as e:  # a link into a folder that isn't there, say
+                sys.exit(f"drovr: could not write the guidance to {target}: {e.strerror or e}")
         else:
             mine.unlink(missing_ok=True)
     text = (mine if mine.exists() else PROMPTS / "guidance.md").read_text().strip()
@@ -1494,13 +1497,14 @@ def launch_orchestrator(a):
     # The tool it runs: the setting, unless the caller names one.
     kind = getattr(a, "kind", None) or settings()["orchestrator"]
     same = old.get("kind", "codex") == kind  # a model name is one tool's, and an effort its model's
-    # Named by the caller; else what it ran before, if the person chose that (switched or named it); else the model
-    # and effort set for the orchestrator, so a change to that setting takes at its next start.
+    # Named by the caller; else what it ran before, if the person chose that (switched or named it) since last choosing
+    # the setting; else the model and effort set for the orchestrator, so a change to that setting takes at its next start.
     told = getattr(a, "effort", None)
     from_default = False
     if a.model:
         model, effort = a.model, told
-    elif same and (old.get("model") or old.get("effort")) and not old.get("default"):
+    elif (same and (old.get("model") or old.get("effort")) and not old.get("default")
+          and (old.get("switched") or old.get("started") or 1) > ((read_json(ORCH / "setting-chosen.json") or {}).get("at") or 0)):
         model, effort = old.get("model"), told or old.get("effort")
     else:
         dm, de = job_default("orchestrator", kind)
