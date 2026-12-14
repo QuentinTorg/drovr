@@ -1048,6 +1048,17 @@ document.addEventListener("change", (ev) => {
   if (ev.target.id === "merge-admin") { S.merge.admin = ev.target.checked; S.merge.confirm = false; renderMerge(route()); }
 });
 document.addEventListener("input", (ev) => { if (ev.target.id === "box") grow(ev.target); });
+// Dragging the chat down into the box puts the keyboard away, for more room to read: iOS lets an app's keyboard follow
+// the finger down, but not a page's, so it goes once the finger reaches the box. Only a drag that started in the chat.
+let dragFrom = null;
+document.addEventListener("touchstart", (ev) => { dragFrom = ev.touches.length === 1 && ev.target.closest?.("#chat .scroll") ? ev.touches[0].clientY : null; }, { passive: true });
+document.addEventListener("touchmove", (ev) => {
+  const box = $("#box"), t = ev.touches[0];
+  if (dragFrom === null || !t || !box || document.activeElement !== box || t.clientY - dragFrom < 30) return;
+  // In the window as seen, the box's top edge: clientY and the box's rect are both in the page's own terms.
+  if (t.clientY >= box.getBoundingClientRect().top) { dragFrom = null; box.blur(); }
+}, { passive: true });
+document.addEventListener("touchend", () => { dragFrom = null; }, { passive: true });
 // With ctrl or alt held in the terminal view, the next character typed goes with it instead of into the box.
 document.addEventListener("beforeinput", (ev) => {
   if (ev.target.id !== "box" || !S.term) return;
