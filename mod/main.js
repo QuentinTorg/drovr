@@ -782,6 +782,7 @@ export default class Tasks extends View {
     this.input.set_soft_wrap(true);
     this.input.on("submit", (e, cx) => { if (!e?.shift) this.send(cx); });
     this.images = []; // pasted images, already beside the agent, named by path when the message goes
+    this.marks = {}; // by that path: its "[image N]" in the box, where the path goes when the message does
     this.input.on("paste_other", (_e, cx) => this.pasteImage(cx)); // a paste with no text: maybe an image
     this.input.on("focus", () => { this.typing = true; });
     this.input.on("blur", () => { this.typing = false; });
@@ -911,7 +912,15 @@ export default class Tasks extends View {
         if (r.code !== 0 || !local) throw new Error("no image on the clipboard");
         const put = await exec("hc", ["put", (this.view.on ? `${this.view.on}/` : "") + to, local], { timeout: 60000 });
         if (put.code !== 0) throw new Error(put.stderr.trim() || "could not send the image");
-        this.images.push(JSON.parse(put.stdout).path);
+        const there = JSON.parse(put.stdout).path;
+        // Its marker where the cursor is, so the image goes out at that place in the message (see send).
+        const mark = `[image ${this.images.length + 1}]`, v = this.input.value(), sel = this.input.selected_range();
+        const at = Math.min(sel.start, v.length), end = Math.min(Math.max(sel.end, at), v.length);
+        const text = `${at && !/\s$/.test(v.slice(0, at)) ? " " : ""}${mark}${!/^\s/.test(v.slice(end)) ? " " : ""}`;
+        this.input.set_value(v.slice(0, at) + text + v.slice(end));
+        this.input.set_selected_range({ start: at + text.length, end: at + text.length });
+        this.images.push(there);
+        this.marks[there] = mark;
         this.said = null;
       } catch (e) {
         this.said = String(e?.message ?? e);
@@ -1086,7 +1095,16 @@ export default class Tasks extends View {
   send(cx, now = !this.holdsByDefault()) {
     // Pasted images go as their paths on the agent's machine, one per line, which agents open as images.
     const images = [...this.images];
-    const message = [this.input.value().trim(), ...images].filter(Boolean).join("\n");
+    // Each image at its marker, as its path on a line of its own (so the agent's tool still takes it as an image);
+    // one whose marker was typed over goes at the end, as before.
+    let typed = this.input.value().trim();
+    const rest = [];
+    for (const p of images) {
+      const m = this.marks[p], at = m ? typed.indexOf(m) : -1;
+      if (at < 0) { rest.push(p); continue; }
+      typed = `${typed.slice(0, at).replace(/[ \t]+$/, "")}\n${p}\n${typed.slice(at + m.length).replace(/^[ \t]+/, "")}`;
+    }
+    const message = [typed.replace(/\n{3,}/g, "\n\n").trim(), ...rest].filter(Boolean).join("\n");
     if (!message || !this.to) return;
     if (!now && this.state(this.to) === "working") { // kept here, out of the agent's prompt, until it finishes
       this.held = [...this.held, { to: this.to, text: message }];
@@ -1383,7 +1401,11 @@ export default class Tasks extends View {
           .children(this.images.map((p, n) => h_flex().gap(sz(6)).px(sz(6)).py(sz(1)).rounded(4).bg(c.hover).text_color(c.muted)
             .child(div().child(`image ${n + 1}`))
             .child(div().id(`unpaste-${n}`).cursor_pointer().text_color(c.dim).hover((x) => x.text_color(c.foreground))
-              .on_click((_e, cx) => { this.images.splice(n, 1); cx.notify(); }).child("×"))))))
+              .on_click((_e, cx) => {
+                const m = this.marks[p]; // its marker goes with it
+                if (m) this.input.set_value(this.input.value().replace(` ${m}`, "").replace(m, ""));
+                this.images.splice(n, 1); cx.notify();
+              }).child("×"))))))
         .child(h_flex().w_full().px(sz(8)).py(sz(6)).items_start().rounded(4).bg(c.hover)
           .child(div().flex_none().pr(sz(8)).pt(sz(2)).text_color(c.dim).child("›"))
           .child(div().flex_1().min_w(0).child(Textarea.new(this.input).w_full().bg(c.hover).text_size(sz(13)).text_color(c.foreground))))

@@ -981,7 +981,11 @@ document.addEventListener("click", async (ev) => {
     case "term": S.term = !S.term; S.mod = null; S.screen = ""; S.jump = true; renderChat(); loadScreen(); break;
     case "mod": S.mod = S.mod === d.key ? null : d.key; renderChat(); break;
     case "att-pick": $("#pick").click(); break; // the phone's own menu: photo library, camera, files
-    case "unattach": URL.revokeObjectURL(S.attach[d.i]?.url); S.attach.splice(Number(d.i), 1); renderChat(); break;
+    case "unattach": {
+      const a = S.attach[d.i], box = $("#box");
+      if (box && a?.mark) { box.value = box.value.replace(` ${a.mark}`, "").replace(a.mark, ""); grow(box); } // its marker goes with it
+      URL.revokeObjectURL(a?.url); S.attach.splice(Number(d.i), 1); renderChat(); break;
+    }
     case "direct": S.direct = !!d.on; S.mod = null; S.err = null; renderChat(); $("#box")?.focus(); break;
     case "tkey": { // with ctrl or alt held, the named key goes with it
       const k = S.mod && !d.key.includes("+") ? `${S.mod}+${d.key}` : d.key;
@@ -1147,7 +1151,11 @@ document.addEventListener("submit", async (ev) => {
     try {
       // Attached images go as their paths on the computer, one per line, which agents open as images.
       const paths = await Promise.all(atts.map((a) => a.done));
-      const text = [typed, ...paths].filter(Boolean).join("\n");
+      // Each where its marker is; any whose marker was typed over, at the end, as before.
+      let text = typed;
+      const rest = [];
+      atts.forEach((a, i) => { if (text.includes(a.mark)) text = text.replace(new RegExp(`[ \\t]*${a.mark.replace(/[[\]]/g, "\\$&")}[ \\t]*`), `\n${paths[i]}\n`); else rest.push(paths[i]); });
+      text = [text.replace(/\n{3,}/g, "\n\n").trim(), ...rest].filter(Boolean).join("\n");
       // The plain Send (shown while the agent was idle) has no value: it follows the default, as Enter does. The
       // buttons are drawn when typing starts, so the agent may be working by the time it is tapped.
       await api("/api/send", { task: r.task === "orchestrator" ? null : r.task, to: agent.terminal, text, hold: ev.submitter?.value ? ev.submitter.value === "wait" : agent.role === "orchestrator" });
@@ -1181,8 +1189,17 @@ async function asUploadable(file) {
   c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
   return new Promise((ok) => c.toBlob(ok, "image/jpeg", 0.9));
 }
+// Each image leaves a marker, "[image 2]", in the box where the cursor was, and goes out at that place: its path on a
+// line of its own there (on its own line, so the agent's tool still takes it as an image), not all at the end.
 function attach(file) {
-  const a = { url: URL.createObjectURL(file), path: null };
+  const a = { url: URL.createObjectURL(file), path: null, mark: `[image ${S.imgN = (S.attach.length ? S.imgN ?? 0 : 0) + 1}]` };
+  const box = $("#box");
+  if (box) {
+    const at = box.selectionStart ?? box.value.length, end = box.selectionEnd ?? at, v = box.value;
+    const text = `${at && !/\s$/.test(v.slice(0, at)) ? " " : ""}${a.mark}${!/^\s/.test(v.slice(end)) ? " " : ""}`;
+    box.setRangeText(text, at, end, "end");
+    grow(box);
+  }
   a.done = (async () => {
     const blob = await asUploadable(file);
     const r = await fetch("/api/upload", { method: "POST", headers: { "Content-Type": blob.type, "X-Drovr": "1" }, body: blob });
