@@ -234,6 +234,42 @@ const mdLinked = (text, prs = []) => {
 const modelOf = (screen) => screen.split("\n").filter((l) => l.trim()).slice(-4).join(" ")
   .match(/\b((?:gpt|claude|o\d)[\w.-]*(?:\s+(?:minimal|low|medium|high|xhigh|max))?)\s+·/i)?.[1];
 
+// The question an agent is stuck on, read from the end of its terminal: what it asks, its numbered options (the one
+// its marker is on is current) and the footer under them. Claude and Codex both take an option by its number. Null when
+// no options are found, and the screen is shown as it is. The same reading is in the web page (web/index.html).
+function parseAsk(screen) {
+  const rule = /^[\s╭╮╰╯─━┌┐└┘│┃]*$/; // nothing but the box around a question: a blank line in it
+  const lines = String(screen ?? "").split("\n").map((l) => l.replace(/^\s*[│┃]/, "").replace(/[│┃]\s*$/, "").trimEnd());
+  const opt = /^\s*(?:([❯›>●])\s*)?(\d{1,2})[.)]\s+(\S.*)$/;
+  let block = null, cur = null;
+  lines.forEach((l, i) => {
+    const m = l.match(opt);
+    // The last list counting up from 1 is the question's: an earlier numbered list is the agent's own writing.
+    if (m && m[2] === "1") block = { start: i, end: i, opts: [] };
+    else if (!(m && block && +m[2] === block.opts.length + 1 && i - block.end <= 2)) {
+      // A long label wraps onto the next line, indented under itself.
+      if (block && cur && i === block.end + 1 && !rule.test(l) && l.search(/\S/) >= cur.col) { cur.label += ` ${l.trim()}`; block.end = i; }
+      return;
+    }
+    cur = { n: +m[2], label: m[3].trim(), current: !!m[1], col: l.length - m[3].length };
+    block.opts.push(cur); block.end = i;
+  });
+  // A list with more than its footer under it is not the question at the bottom of the screen.
+  const after = block ? lines.slice(block.end + 1).filter((l) => !rule.test(l)) : [];
+  if (!block || block.opts.length < 2 || after.length > 4) return null;
+  const q = [];
+  for (let i = block.start - 1; i >= 0 && q.length < 14; i--) {
+    if (/[─━╭]/.test(lines[i]) && rule.test(lines[i])) break; // the top of its box, or the rule over it
+    if (/^\s*[⏺•]/.test(lines[i]) || opt.test(lines[i])) break; // the agent's last message (or its list) above it
+    q.unshift(rule.test(lines[i]) ? "" : lines[i]);
+  }
+  while (q.length && !q[0].trim()) q.shift();
+  while (q.length && !q[q.length - 1].trim()) q.pop();
+  const indent = Math.min(...q.filter((l) => l.trim()).map((l) => l.search(/\S/)));
+  return { question: q.map((l) => l.slice(indent)).join("\n").replace(/\n{3,}/g, "\n\n"),
+    options: block.opts.map(({ n, label, current }) => ({ n, label, current })), hint: after[0]?.trim() ?? "" }; // the footer's first line: below it can be the agent's status line
+}
+
 // What the task list last heard, by machine, for the chat panes: the list and the panes run in one script, so a pane
 // needn't ask the task's machine again. Each look at another machine crosses the same link your typing to its
 // terminals does.
@@ -493,11 +529,20 @@ export default class Tasks extends View {
     const here = focused()?.tab; // the open task's row is lit while its tab is the shown one
     const orchs = orchestrators();
     const all = this.tasks.map((t) => ({ ...t, key: `${t.on ?? ""}:${t.id}` }));
-    const tasks = all.filter((t) => t.mark !== "parked");
-    const parked = all.filter((t) => t.mark === "parked");
+    // Which machines' tasks show, and whether each has a section of its own: your choice, kept across restarts.
+    // "" is this computer, listed first.
+    const mkey = (on) => on ?? "";
+    const machineList = [...new Set([...all.map((t) => mkey(t.on)), ...orchs.map((o) => mkey(o.on))])]
+      .sort((a, b) => (a !== "") - (b !== "") || a.localeCompare(b));
+    // Every machine there is hidden (the one left shown went offline): show them all rather than nothing.
+    const hid = shared("drovr-hide-machines") ?? [];
+    const hidden = new Set(machineList.every((m) => hid.includes(m)) ? [] : hid);
+    const byMachine = !!shared("drovr-by-machine") && machineList.length > 1;
+    const shownAll = all.filter((t) => !hidden.has(mkey(t.on)));
+    const machineName = (m) => m || LOCAL.name || "this computer";
+    const tasks = shownAll.filter((t) => t.mark !== "parked");
     // Done for over a day (nothing new from it since): folded away, still there to unfold.
     const stale = (t) => stage(t) === "done" && Date.now() - Math.max(latest(t), Date.parse(t.status?.updated ?? "") || 0) > 864e5;
-    const older = tasks.filter(stale);
 
     // A pull request in one of three colours. Green: nothing but your merge stands before it. Red: something to fix
     // (conflicts, failing checks, changes asked for), approved or not. Dim: waiting on something else (checks
@@ -534,9 +579,9 @@ export default class Tasks extends View {
     // Repos with something that needs you come first.
     // A repo on two machines is two groups, each named with its machine once more than one machine has tasks.
     const where = (t) => `${t.repo_name}\n${t.on ?? ""}`;
-    const machinesShown = new Set(all.map((t) => t.on ?? "")).size > 1;
+    // In a machine's own section, or with one machine shown, the tag would only repeat it.
+    const machinesShown = !byMachine && new Set(shownAll.map((t) => mkey(t.on))).size > 1;
     const needs = (repo) => need.some((t) => where(t) === repo);
-    const repos = [...new Set(tasks.filter((t) => !stale(t)).map(where))].sort((a, b) => needs(b) - needs(a) || a.localeCompare(b));
 
     // Tasks on another machine carry its name in a small tag; this computer's go untagged.
     const onMachine = (on) => div().flex_none().px(5).rounded(4).bg(c.hover).text_size(10).text_color(c.muted).child(on);
@@ -664,16 +709,16 @@ export default class Tasks extends View {
 
     // By status: one group per stage, each with its colour; the repo is on each row instead.
     const STAGES = [["you", "Needs you", c.accent], ["merge", "Ready to merge", c.done], ["busy", "In progress", c.muted], ["done", "Done", c.done]];
-    const stageGroup = ([key, label, color]) => {
-      const ts = tasks.filter((t) => stage(t) === key).sort((a, b) => (ORDER[a.mark] ?? 3) - (ORDER[b.mark] ?? 3) || a.name.localeCompare(b.name));
+    const stageGroup = ([key, label, color], pool, sfx) => {
+      const ts = pool.filter((t) => stage(t) === key).sort((a, b) => (ORDER[a.mark] ?? 3) - (ORDER[b.mark] ?? 3) || a.name.localeCompare(b.name));
       const old = ts.filter(stale);
       return !ts.length ? null : v_flex().gap(1)
         .child(h_flex().px(10).pt(8).pb(2).gap(6).text_size(11).text_color(color)
           .child(div().flex_1().font_semibold().child(label)).child(div().flex_none().child(`${ts.length}`)))
         .children(ts.filter((t) => !stale(t)).map(row))
-        .when(old.length > 0, (el) => el.child(olderFold(`${old.length} older`)).when(this.older, (x) => x.children(old.map(row))));
+        .when(old.length > 0, (el) => el.child(olderFold(`${old.length} older`, sfx)).when(this.older, (x) => x.children(old.map(row))));
     };
-    const olderFold = (text) => h_flex().id("drovr-older").px(10).pt(4).pb(2).gap(6).cursor_pointer().text_size(11).text_color(c.dim)
+    const olderFold = (text, sfx) => h_flex().id(`drovr-older${sfx}`).px(10).pt(4).pb(2).gap(6).cursor_pointer().text_size(11).text_color(c.dim)
       .hover((x) => x.text_color(c.muted))
       .on_click((_e, cx) => { this.older = !this.older; cx.notify(); })
       .child(`${this.older ? "▾" : "▸"} ${text}`);
@@ -681,6 +726,35 @@ export default class Tasks extends View {
       .text_color(this.sort === key ? c.foreground : c.dim).when(this.sort === key, (el) => el.bg(c.selected)).hover((el) => el.bg(c.hover))
       .on_click((_e, cx) => { this.sort = key; setShared("drovr-sort", key); cx.notify(); }).child(label);
 
+    // The list itself, of the tasks given: all shown, or one machine's in its own section.
+    const listOf = (sub, sfx) => {
+      const ts = sub.filter((t) => t.mark !== "parked"), pk = sub.filter((t) => t.mark === "parked"), old = ts.filter(stale);
+      const rs = [...new Set(ts.filter((t) => !stale(t)).map(where))].sort((a, b) => needs(b) - needs(a) || a.localeCompare(b));
+      return v_flex()
+        .children(this.sort === "repo" ? rs.map(group) : STAGES.map((g) => stageGroup(g, ts, sfx)).filter(Boolean))
+      // By repo, the ones done for over a day fold together at the end, as the parked ones do.
+        .when(this.sort === "repo" && old.length > 0, (el) => el
+          .child(h_flex().id(`drovr-older${sfx}`).px(10).pt(12).pb(2).gap(6).cursor_pointer().text_size(11).text_color(c.dim)
+            .hover((x) => x.text_color(c.muted))
+            .on_click((_e, cx) => { this.older = !this.older; cx.notify(); })
+            .child(`${this.older ? "▾" : "▸"} Done`).child(div().child(`${old.length}`)))
+          .when(this.older, (x) => x.children(old.sort((a, b) => a.name.localeCompare(b.name)).map(row))))
+        .when(pk.length > 0, (el) => el
+          .child(h_flex().id(`drovr-parked${sfx}`).px(10).pt(12).pb(2).gap(6).cursor_pointer().text_size(11).text_color(c.dim)
+            .hover((x) => x.text_color(c.muted))
+            .on_click((_e, cx) => { this.parked = !this.parked; cx.notify(); })
+            .child(`${this.parked ? "▾" : "▸"} Parked`).child(div().child(`${pk.length}`)))
+          .when(this.parked, (x) => x.children(pk.sort((a, b) => a.name.localeCompare(b.name)).map(row))));
+    };
+    // A machine to show or hide (never the last one shown), and a switch for the view.
+    const viewChip = (id, label, on, fn) => div().id(id).flex_none().px(6).py(1).rounded(4).cursor_pointer().text_size(11)
+      .text_color(on ? c.foreground : c.dim).when(on, (el) => el.bg(c.selected)).hover((el) => el.bg(c.hover))
+      .on_click((_e, cx) => { fn(); cx.notify(); }).child(label);
+    const machineChip = (m) => viewChip(`drovr-machine-${m || "here"}`, machineName(m), !hidden.has(m), () => {
+      const next = hidden.has(m) ? [...hidden].filter((x) => x !== m) : [...hidden, m];
+      if (machineList.every((x) => next.includes(x))) return;
+      setShared("drovr-hide-machines", next);
+    });
     // The one after the open task, so clicking again walks through all that need you.
     const next = need[(need.findIndex((t) => t.key === this.open) + 1) % (need.length || 1)];
     const settingsRows = () => Object.entries(this.settings ?? {}).map(([on, v]) => {
@@ -731,7 +805,7 @@ export default class Tasks extends View {
           .on_click((_e, cx) => { this.show({ ...next }); cx.notify(); })
           .child(`${need.length} need you →`))))
       // One row per machine that runs an orchestrator, named with its machine when there are several.
-      .children(orchs.map((o) => h_flex().id(`drovr-orchestrator-${o.on ?? "here"}`).mx(4).px(6).py(4).gap(6).rounded(6).cursor_pointer().text_size(12)
+      .children(orchs.filter((o) => !hidden.has(mkey(o.on))).map((o) => h_flex().id(`drovr-orchestrator-${o.on ?? "here"}`).mx(4).px(6).py(4).gap(6).rounded(6).cursor_pointer().text_size(12)
         .text_color(c.muted).hover((el) => el.bg(c.hover))
         .on_click((_e, cx) => { this.said = popOrchestrator(o.on ?? null); cx.notify(); })
         .child(div().flex_none().w(10).child("✦"))
@@ -756,20 +830,20 @@ export default class Tasks extends View {
         .child("No tasks yet. Ask the orchestrator to start one.")))
       .child(h_flex().px(8).pt(6).gap(2).items_center().child(div().pl(2).pr(4).text_size(11).text_color(c.dim).child("sort"))
         .child(sortBy("status", "status")).child(sortBy("repo", "repo")))
-      .children(this.sort === "repo" ? repos.map(group) : STAGES.map(stageGroup).filter(Boolean))
-      // By repo, the ones done for over a day fold together at the end, as the parked ones do.
-      .when(this.sort === "repo" && older.length > 0, (el) => el
-        .child(h_flex().id("drovr-older").px(10).pt(12).pb(2).gap(6).cursor_pointer().text_size(11).text_color(c.dim)
-          .hover((x) => x.text_color(c.muted))
-          .on_click((_e, cx) => { this.older = !this.older; cx.notify(); })
-          .child(`${this.older ? "▾" : "▸"} Done`).child(div().child(`${older.length}`)))
-        .when(this.older, (x) => x.children(older.sort((a, b) => a.name.localeCompare(b.name)).map(row))))
-      .when(parked.length > 0, (el) => el
-        .child(h_flex().id("drovr-parked").px(10).pt(12).pb(2).gap(6).cursor_pointer().text_size(11).text_color(c.dim)
-          .hover((x) => x.text_color(c.muted))
-          .on_click((_e, cx) => { this.parked = !this.parked; cx.notify(); })
-          .child(`${this.parked ? "▾" : "▸"} Parked`).child(div().child(`${parked.length}`)))
-        .when(this.parked, (x) => x.children(parked.sort((a, b) => a.name.localeCompare(b.name)).map(row))));
+      .when(machineList.length > 1, (el) => el.child(h_flex().px(8).pt(2).gap(2).flex_wrap().items_center()
+        .child(div().pl(2).pr(4).text_size(11).text_color(c.dim).child("show"))
+        .children(machineList.map(machineChip))
+        .child(div().w(6))
+        .child(viewChip("drovr-group-machines", "by machine", byMachine, () => setShared("drovr-by-machine", !byMachine)))))
+      .children(byMachine
+        ? machineList.filter((m) => !hidden.has(m)).map((m) => {
+          const sub = shownAll.filter((t) => mkey(t.on) === m);
+          return v_flex().mt(10).border_t_1().border_color(c.border)
+            .child(h_flex().px(10).pt(8).gap(6).items_center().text_size(12).font_semibold().text_color(c.foreground)
+              .child(div().flex_1().child(machineName(m))).child(div().flex_none().text_size(11).text_color(c.dim).child(`${sub.length}`)))
+            .child(sub.length ? listOf(sub, `-${m || "here"}`) : div().px(10).py(4).text_size(12).text_color(c.dim).child("no tasks"));
+        })
+        : [listOf(shownAll, "")]);
   }
 
   // drovr's row under the task list, styled as Herdr's own Settings row just below it.
@@ -833,13 +907,18 @@ export default class Tasks extends View {
     this.input.set_soft_wrap(true);
     this.input.on("submit", (e, cx) => { if (!e?.shift) this.send(cx); });
     this.images = []; // pasted images, already beside the agent, named by path when the message goes
+    this.marks = {}; // by that path: its "[image N]" in the box, where the path goes when the message does
+    this.uploading = 0; // pastes still on their way to the agent; their markers are in the box already
+    this.pending = []; // and those markers, so a paste meanwhile never takes one of their numbers
     this.previews = {}; // by that path: a copy here, under Herdr's folder, the only place a mod can show an image from
     this.input.on("paste_other", (_e, cx) => this.pasteImage(cx)); // a paste with no text: maybe an image
     this.input.on("focus", () => { this.typing = true; });
     this.input.on("blur", () => { this.typing = false; });
+    this.askFocus = cx.focus_handle(); // the question's card, which takes the arrows, Enter, Esc and digits for the agent
     // What's in the box outlives the panel: an update reinstalls it, which starts every pane again, and a half-written
     // message lost that way had to be typed again. Kept in shared state by pane, put back when it starts empty.
-    const draft = shared(this.draftKey());
+    // Without its images, though: they aren't kept with it, so their markers would go out as the words "[image N]".
+    const draft = shared(this.draftKey())?.replace(/ ?\[image \d+\]/g, "");
     if (draft) { this.input.set_value(draft); this.drafted = draft; }
     if (checking()) return;
     if (this.view.popout) this.focusUntil = Date.now() + 1500; // the window doesn't take the keyboard by itself
@@ -879,6 +958,12 @@ export default class Tasks extends View {
         }
       }
       if (this.settle > 0) { this.settle--; this.atEnd = false; cx.notify(); }
+      // The card never takes the keyboard by itself: whatever had it (this box, the orchestrator's window over the tab,
+      // another pane) can't be told apart reliably, and a key meant for it would answer a question you may not see.
+      // Click the card to answer by keys. Answered, the keyboard goes back to the box if the card had it.
+      const asking = !!this.to && this.state(this.to) === "blocked";
+      if (!asking && this.asking && this.askFocus.is_focused()) this.input.focus();
+      this.asking = asking;
     });
     // Often while it is in sight; now and then otherwise, so held messages still go out.
     // While its terminal fills the tab instead, the chat is out of sight: only the slow look, for held messages.
@@ -966,6 +1051,19 @@ export default class Tasks extends View {
   pasteImage(cx) {
     const to = this.to === "drovr-orchestrator" ? this.orchTerminal() : this.to;
     if (!to) return;
+    // Its marker where the cursor is, at once, so the image goes out at the place you pasted it (see send), not wherever
+    // the cursor has got to by the time it reaches the agent's machine. Taken out again if no image arrives there.
+    // Numbered past every marker in the box and every image still pasted (its marker may have been deleted), so two
+    // images never share one.
+    const v = this.input.value(), sel = this.input.selected_range();
+    const used = [...[...v.matchAll(/\[image (\d+)\]/g)].map((x) => x[1]), ...this.images.map((p) => this.marks[p]?.match(/\d+/)?.[0]), ...(this.pending ?? []).map((m) => m.match(/\d+/)[0])];
+    const mark = `[image ${Math.max(0, ...used.map(Number).filter((n) => n > 0)) + 1}]`;
+    const at = Math.min(sel.start, v.length), end = Math.min(Math.max(sel.end, at), v.length);
+    const text = `${at && !/\s$/.test(v.slice(0, at)) ? " " : ""}${mark}${!/^\s/.test(v.slice(end)) ? " " : ""}`;
+    this.input.set_value(v.slice(0, at) + text + v.slice(end));
+    this.input.set_selected_range({ start: at + text.length, end: at + text.length });
+    this.uploading++;
+    (this.pending ??= []).push(mark); // its number taken while on its way, even if its marker is deleted meanwhile
     cx.spawn(async (cx) => {
       let local = "";
       try {
@@ -984,11 +1082,15 @@ export default class Tasks extends View {
         if (put.code !== 0) throw new Error(put.stderr.trim() || "could not send the image");
         const there = JSON.parse(put.stdout).path;
         this.images.push(there);
+        this.marks[there] = mark;
         if (out[0]) this.previews[there] = out[0];
         this.said = null;
       } catch (e) {
         this.said = String(e?.message ?? e);
+        this.input.set_value(this.input.value().replace(new RegExp(` ?${mark.replace(/[[\]]/g, "\\$&")}`), "")); // no image: no marker
       } finally {
+        this.uploading--;
+        this.pending = (this.pending ?? []).filter((m) => m !== mark);
         if (local) exec("rm", ["-rf", local.replace(/\/[^/]*$/, "")]).catch(() => {});
       }
       cx.notify();
@@ -1156,8 +1258,21 @@ export default class Tasks extends View {
   send(cx, now = !this.holdsByDefault()) {
     // Pasted images go as their paths on the agent's machine, one per line, which agents open as images.
     const images = [...this.images];
-    const message = [this.input.value().trim(), ...images].filter(Boolean).join("\n");
+    // Each image at its marker, as its path on a line of its own (so the agent's tool still takes it as an image);
+    // one whose marker was typed over goes at the end, as before.
+    let typed = this.input.value().trim();
+    const rest = [];
+    for (const p of images) {
+      const m = this.marks[p], at = m ? typed.indexOf(m) : -1;
+      if (at < 0) { rest.push(p); continue; }
+      // A line break each side only where the marker wasn't already at one, so the rest keeps its spacing.
+      const before = typed.slice(0, at).replace(/[ \t]+$/, ""), after = typed.slice(at + m.length).replace(/^[ \t]+/, "");
+      typed = `${before}${before && !before.endsWith("\n") ? "\n" : ""}${p}${after && !after.startsWith("\n") ? "\n" : ""}${after}`;
+    }
+    const message = [typed.trim(), ...rest].filter(Boolean).join("\n");
     if (!message || !this.to) return;
+    // A marker whose image is still on its way would go as the words "[image N]".
+    if (this.uploading > 0) { this.said = "an image is still on its way to the agent; send once it shows above the box"; cx.notify(); return; }
     if (!now && this.state(this.to) === "working") { // kept here, out of the agent's prompt, until it finishes
       this.held = [...this.held, { to: this.to, text: message }];
       this.input.set_value(""); this.keepDraft(); // sent: not to come back after a reload
@@ -1172,7 +1287,11 @@ export default class Tasks extends View {
     // Messages go out one at a time, in order: Enter again while one is still going adds the next behind it.
     const shown = this.turnsOrch === (this.to === "drovr-orchestrator" || this.view.kind === "orchestrator") ? this.turns : [];
     const after = shown.flatMap((t) => t.msgs).filter((m) => m.kind === "to").map((m) => String(m.ts ?? "")).sort().pop() ?? "";
-    this.outbox = [...this.outbox, { to: this.to, text: message, typed: this.input.value().trim(), images, after }];
+    // typed: what to find in the agent's log once it lands, which has the paths, not the markers, so the first stretch
+    // of text between them; raw: the box as it was, to put back if it fails.
+    const raw = this.input.value().trim();
+    const typedPart = raw.split(/\[image \d+\]/).map((x) => x.trim()).find(Boolean) ?? "";
+    this.outbox = [...this.outbox, { to: this.to, text: message, typed: typedPart, raw, images, after }];
     this.input.set_value(""); this.keepDraft(); this.images = []; this.toEnd(3); // sent: not to come back after a reload
     cx.notify();
     this.flush(cx);
@@ -1196,7 +1315,7 @@ export default class Tasks extends View {
         this.outbox = this.outbox.filter((x) => x.to !== m.to);
         if (rest.length) this.held = [...this.held, ...[m, ...rest].map((x) => ({ to: x.to, text: x.text, failed: true }))];
         else if (m.to === this.to && !this.input.value().trim() && !this.images.length) {
-          this.input.set_value(m.typed); this.images = m.images; // back in the box, to change and send again
+          this.input.set_value(m.raw ?? m.typed); this.images = m.images; // back in the box, to change and send again
         } else {
           // You have moved on (another agent, or a new message): it waits with the held ones, where "send now",
           // × and a click to change it all work, rather than in a box now meant for something else.
@@ -1266,8 +1385,13 @@ export default class Tasks extends View {
     }
   }
 
+  // One after another, in the order pressed: Down, Down, Enter sent side by side could arrive in any order.
+  // The screen is read again from a task: the handler's cx is gone once the key has been sent.
   keys(key, cx) {
-    exec("hc", ["keys", this.to, key], { on: this.view.on, timeout: 10000 }).then(() => this.loadView(cx)).catch(() => {});
+    const to = this.to;
+    this.keyChain = (this.keyChain ?? Promise.resolve()).then(() => exec("hc", ["keys", to, key], { on: this.view.on, timeout: 10000 })).catch(() => {});
+    const sent = this.keyChain;
+    cx.spawn(async (cx) => { await sent; if (sent === this.keyChain) this.loadView(cx); }); // once, after the last key
   }
 
   // Its turn, as its own stop key would; hc knows which that is for each tool. Only while hc says it works, looked at
@@ -1483,11 +1607,37 @@ export default class Tasks extends View {
             .child(g.text))))
         .child(div().id("view-end").h(1))
         )
-      // The agent's own screen while it is stuck on a question or an approval, with keys to answer it.
-      .when(asking, (el) => el.child(v_flex().mx(10).mt(6).p(8).rounded(6).bg(c.chrome).border_1().border_color(c.accent)
-        .child(div().font_family("monospace").text_size(sz(11)).text_color(c.muted).children(lines.slice(-14).map((l) => div().child(l))))
-        .child(h_flex().pt(6).gap(4).flex_wrap()
-          .children(["1", "2", "3", "y", "n", "enter", "esc", "up", "down"].map((k) => small(`key-${k}`, k, (cx) => this.keys(k, cx)))))))
+      // The question an agent is stuck on, as a card: what it asks, and its options to click (by number, as the agent
+      // takes them). Holding the keyboard, it sends the arrows, Enter, Esc and digits to the agent; other typing goes on
+      // to the box (the view's handler). Options it couldn't read: the screen as it is, with keys to answer.
+      .when(asking, (el) => el.child(((q) => v_flex().id("ask").mx(10).mt(6).p(sz(8)).gap(sz(4)).rounded(6).bg(c.chrome)
+        .border_1().border_color(this.askFocus.is_focused() ? c.foreground : c.accent)
+        .track_focus(this.askFocus)
+        // Kept from the view's click, which would put the keyboard back in the box.
+        .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.askFocus.focus(); cx.notify(); })
+        .on_key_down((e, cx) => {
+          if (e.modifiers.control || e.modifiers.alt || e.modifiers.platform) return;
+          // Space does nothing here: on to the box it would put a stray space in your message.
+          if (e.key === "space") { cx.stop_propagation(); return; }
+          // A digit with Shift held is the character it types (! @ #), which goes on to the box, not an answer.
+          const key = { up: "up", down: "down", enter: "enter", escape: "esc" }[e.key] ?? (/^[0-9]$/.test(e.key) && !e.modifiers.shift ? e.key : null);
+          if (!key) return;
+          cx.stop_propagation();
+          this.keys(key, cx);
+        })
+        .when(!q, (el) => el
+          .child(div().font_family("monospace").text_size(sz(12.5)).children(lines.slice(-14).map((l) => div().child(l))))
+          .child(h_flex().pt(6).gap(4).flex_wrap()
+            .children(["1", "2", "3", "y", "n", "enter", "esc", "up", "down"].map((k) => small(`key-${k}`, k, (cx) => this.keys(k, cx))))))
+        .when(!!q?.question, (el) => el.child(div().pb(sz(4)).text_size(sz(13.5)).children(q.question.split("\n").map((l) => div().child(l || " ")))))
+        .children((q?.options ?? []).map((o) => h_flex().id(`ask-${o.n}`).w_full().px(sz(8)).py(sz(6)).gap(sz(8)).items_start().rounded(4)
+          .cursor_pointer().bg(o.current ? c.selected : c.hover).hover((x) => x.bg(c.selected))
+          .on_click((_e, cx) => this.keys(String(o.n), cx))
+          .child(div().flex_none().text_color(o.current ? c.accent : c.dim).child(String(o.n)))
+          .child(div().flex_1().min_w(0).child(o.label))))
+        .when(!!q, (el) => el.child(h_flex().pt(sz(2)).gap(sz(8)).items_center().text_size(sz(11)).text_color(c.dim)
+          .child(div().flex_1().min_w(0).child(q.hint))
+          .child(small("key-esc", "esc", (cx) => this.keys("esc", cx))))))(parseAsk(this.screen))))
       .when(!!this.said, (el) => el.child(div().px(12).py(4).text_size(sz(12)).text_color(c.blocked).child(this.said)))
       .when(!!this.paneSaid, (el) => el.child(div().px(12).py(4).text_size(sz(12)).text_color(c.blocked).child(this.paneSaid)))
       .when(!!this.models[this.to]?.said, (el) => el.child(div().px(12).py(4).text_size(sz(12)).text_color(c.blocked).child(this.models[this.to].said)))
@@ -1495,11 +1645,16 @@ export default class Tasks extends View {
       // (click to change), what that agent is doing, and its model.
       .child(v_flex().px(sz(10)).pt(sz(8)).pb(sz(8)).gap(sz(4)).border_t_1().border_color(c.input)
         .when(this.images.length > 0, (el) => el.child(h_flex().gap(sz(6)).flex_wrap().text_size(sz(11.5))
-          // Each as a small picture of itself, as on the phone page; just its number if there's no copy to show.
+          // Each as a small picture of itself, as on the phone page, named as its marker in the box; just the name if
+          // there's no copy to show.
           .children(this.images.map((p, n) => h_flex().gap(sz(4)).p(sz(3)).items_start().rounded(5).bg(c.hover).text_color(c.muted)
-            .child(this.previews[p] ? image(this.previews[p]).h(sz(72)).max_w(sz(180)).rounded(3) : div().px(sz(3)).child(`image ${n + 1}`))
+            .child(this.previews[p] ? image(this.previews[p]).h(sz(72)).max_w(sz(180)).rounded(3) : div().px(sz(3)).child(this.marks[p]?.slice(1, -1) ?? `image ${n + 1}`))
             .child(div().id(`unpaste-${n}`).px(sz(3)).cursor_pointer().text_color(c.dim).hover((x) => x.text_color(c.foreground))
-              .on_click((_e, cx) => { this.images.splice(n, 1); cx.notify(); }).child("×"))))))
+              .on_click((_e, cx) => {
+                const m = this.marks[p]; // its marker goes with it
+                if (m) this.input.set_value(this.input.value().replace(new RegExp(` ?${m.replace(/[[\]]/g, "\\$&")}`), ""));
+                this.images.splice(n, 1); cx.notify();
+              }).child("×"))))))
         .child(h_flex().w_full().px(sz(8)).py(sz(6)).items_start().rounded(4).bg(c.hover)
           .child(div().flex_none().pr(sz(8)).pt(sz(2)).text_color(c.dim).child("›"))
           .child(div().flex_1().min_w(0).child(Textarea.new(this.input).w_full().bg(c.hover).text_size(sz(13)).text_color(c.foreground))))

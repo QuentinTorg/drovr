@@ -100,7 +100,7 @@
   .bub pre { background:var(--bg); padding:8px; border-radius:8px; overflow-x:auto; font-size:12.5px; }
   .bub code { font-size:12.5px; background:var(--bg); padding:1px 4px; border-radius:4px; }
   .bub pre code { background:none; padding:0; }
-  .asking { margin:0 10px 8px; padding:8px; border-radius:10px; background:var(--panel); font-size:13px; }
+  .asking { margin:0 10px 8px; padding:10px; border-radius:10px; background:var(--panel); font-size:13px; max-height:55vh; overflow-y:auto; }
   .term { background:#0b0d10; scrollbar-color:#2a2f37 transparent; } .term pre { margin:0; padding:8px 10px; font:12px/1.35 ui-monospace, Menlo, monospace; color:#d6dae0; white-space:pre-wrap; overflow-wrap:anywhere; }
   .keys { display:flex; gap:6px; overflow-x:auto; padding:6px 10px; background:var(--panel); border-top:1px solid var(--line); scrollbar-width:none; }
   .keys button { flex:none; padding:7px 11px; border-radius:8px; background:var(--hover); color:var(--fg); font:13px ui-monospace, Menlo, monospace; }
@@ -108,7 +108,15 @@
   .mode { display:inline-flex; margin-right:auto; border:1px solid var(--line); border-radius:999px; overflow:hidden; }
   .mode button { padding:6px 12px; font-size:13px; color:var(--muted); } .mode button.on { background:var(--hover); color:var(--fg); }
   #box.direct { border-color:var(--accent); caret-color:transparent; }
-  .asking pre { margin:4px 0; font-size:11.5px; color:var(--muted); white-space:pre-wrap; max-height:40vh; overflow:auto; }
+  /* The question an agent is stuck on, as a card: readable text, and options big enough to tap. */
+  .asking pre { margin:4px 0; font:14px/1.4 ui-monospace, Menlo, monospace; color:var(--fg); white-space:pre-wrap; overflow-wrap:anywhere; }
+  .asking .q { padding:2px 4px 8px; font-size:15px; white-space:pre-wrap; overflow-wrap:anywhere; }
+  .asking .opt { display:flex; gap:10px; align-items:baseline; width:100%; min-height:44px; margin-top:4px; padding:10px 12px; border-radius:8px; background:var(--hover); text-align:left; font-size:15px; overflow-wrap:anywhere; }
+  .asking .opt b { flex:none; color:var(--dim); font-weight:600; }
+  .asking .opt.on { background:var(--sel); box-shadow:inset 3px 0 var(--accent); } .asking .opt.on b { color:var(--accent); }
+  .asking .opt:active { background:var(--sel); }
+  .asking .qfoot { display:flex; align-items:center; gap:8px; margin-top:8px; font-size:12px; color:var(--dim); }
+  .asking .qfoot span { flex:1; min-width:0; } .asking .qfoot .btn, .asking .controls .btn { min-height:40px; min-width:40px; }
   body.kb .compose { padding-bottom:6px !important; }
   .compose { padding:8px 10px; padding-bottom:max(10px, env(safe-area-inset-bottom)); background:var(--panel); border-top:1px solid var(--line); }
   .compose .to { font-size:12px; color:var(--dim); margin:0 2px 6px; display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
@@ -147,7 +155,7 @@
   #picksheet button.on { color:var(--accent); background:var(--sel); }
   #picksheet .pickhead { grid-column:1 / -1; padding:6px 10px; font-size:12px; color:var(--dim); }
   .about { flex:1; min-width:0; font-size:12px; color:var(--accent); padding:0 4px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .asking { border:1px solid var(--accent); }
+  .asking { border:1px solid var(--accent); } .asking:focus { outline:none; box-shadow:0 0 0 2px var(--accent); }
   /* 16px: Safari zooms the page in on any smaller text box when it gets focus, pushing it off the right edge. */
   textarea, input { flex:1; resize:none; font:inherit; font-size:16px; color:var(--fg); background:var(--bg); border:1px solid var(--line); border-radius:12px; padding:9px 12px; max-height:40vh; }
   .send { padding:9px 16px; border-radius:12px; background:var(--accent); color:#0b1020; font-weight:600; }
@@ -217,7 +225,7 @@
 "use strict";
 // One page, two screens: the task list, and one task's chats (a tab per agent, the orchestrator, and + for another).
 // Where you are lives in the address (#t/<task>/<role>, #orchestrator) so back and reload keep it.
-const S = { models: {}, attach: [], tasks: [], orch: {}, held: {}, open: null, sort: localStorage.sort || "status", confirm: null, err: null,
+const S = { models: {}, attach: [], boxes: {}, tasks: [], orch: {}, held: {}, open: null, sort: localStorage.sort || "status", confirm: null, err: null,
             chat: [], chatKey: null, screen: "", notes: false, busy: false };
 const $ = (sel) => document.querySelector(sel);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -523,6 +531,42 @@ function drawScreen(toEnd) {
   if (toEnd && sc) sc.scrollTop = sc.scrollHeight;
 }
 
+// The question an agent is stuck on, read from the end of its terminal: what it asks, its numbered options (the one
+// its marker is on is current) and the footer under them. Claude and Codex both take an option by its number. Null when
+// no options are found, and the screen is shown as it is. The same reading is in the desktop panel (mod/main.js).
+function parseAsk(screen) {
+  const rule = /^[\s╭╮╰╯─━┌┐└┘│┃]*$/; // nothing but the box around a question: a blank line in it
+  const lines = String(screen ?? "").split("\n").map((l) => l.replace(/^\s*[│┃]/, "").replace(/[│┃]\s*$/, "").trimEnd());
+  const opt = /^\s*(?:([❯›>●])\s*)?(\d{1,2})[.)]\s+(\S.*)$/;
+  let block = null, cur = null;
+  lines.forEach((l, i) => {
+    const m = l.match(opt);
+    // The last list counting up from 1 is the question's: an earlier numbered list is the agent's own writing.
+    if (m && m[2] === "1") block = { start: i, end: i, opts: [] };
+    else if (!(m && block && +m[2] === block.opts.length + 1 && i - block.end <= 2)) {
+      // A long label wraps onto the next line, indented under itself.
+      if (block && cur && i === block.end + 1 && !rule.test(l) && l.search(/\S/) >= cur.col) { cur.label += ` ${l.trim()}`; block.end = i; }
+      return;
+    }
+    cur = { n: +m[2], label: m[3].trim(), current: !!m[1], col: l.length - m[3].length };
+    block.opts.push(cur); block.end = i;
+  });
+  // A list with more than its footer under it is not the question at the bottom of the screen.
+  const after = block ? lines.slice(block.end + 1).filter((l) => !rule.test(l)) : [];
+  if (!block || block.opts.length < 2 || after.length > 4) return null;
+  const q = [];
+  for (let i = block.start - 1; i >= 0 && q.length < 14; i--) {
+    if (/[─━╭]/.test(lines[i]) && rule.test(lines[i])) break; // the top of its box, or the rule over it
+    if (/^\s*[⏺•]/.test(lines[i]) || opt.test(lines[i])) break; // the agent's last message (or its list) above it
+    q.unshift(rule.test(lines[i]) ? "" : lines[i]);
+  }
+  while (q.length && !q[0].trim()) q.shift();
+  while (q.length && !q[q.length - 1].trim()) q.pop();
+  const indent = Math.min(...q.filter((l) => l.trim()).map((l) => l.search(/\S/)));
+  return { question: q.map((l) => l.slice(indent)).join("\n").replace(/\n{3,}/g, "\n\n"),
+    options: block.opts.map(({ n, label, current }) => ({ n, label, current })), hint: after[0]?.trim() ?? "" }; // the footer's first line: below it can be the agent's status line
+}
+
 // Keys go out in the order pressed: one request at a time, with whatever piled up meanwhile batched behind it.
 const keyq = [];
 let keyBusy = false;
@@ -536,7 +580,7 @@ async function flushKeys() {
   try { await api("/api/keys", { task: r.task === "orchestrator" ? null : r.task, to: a.terminal, keys }); S.err = null; }
   catch (e) { S.err = e.message; renderChat(); }
   keyBusy = false;
-  if (keyq.length) flushKeys(); else setTimeout(loadScreen, 250);
+  if (keyq.length) flushKeys(); else setTimeout(S.term ? loadScreen : tick, 250); // tick: the question, answered, goes
 }
 
 // A typed character as hc names it. hc presses unshifted keys only: capitals go as shift+letter, and the
@@ -642,6 +686,19 @@ async function switchModel(r, agent, model, effort) {
   renderChat();
 }
 
+// The question as a card: what it asks, then its options to tap. Focused, it takes the arrows, Enter, Esc and digits
+// for the terminal (see the keydown below). Options it couldn't read: the screen as it is, with keys to answer.
+function askCard(screen) {
+  const q = parseAsk(screen);
+  if (!q) return `<div class="asking" tabindex="0">
+    <pre>${esc(screen.split("\n").filter((l) => l.trim()).slice(-14).join("\n"))}</pre>
+    <div class="controls">${["1", "2", "3", "y", "n", "enter", "esc", "up", "down"].map((k) => `<button class="btn" data-act="key" data-key="${k}">${k}</button>`).join("")}</div></div>`;
+  return `<div class="asking" tabindex="0">
+    ${q.question ? `<div class="q">${esc(q.question)}</div>` : ""}
+    ${q.options.map((o) => `<button class="opt ${o.current ? "on" : ""}" data-act="key" data-key="${o.n}"><b>${o.n}</b><span>${esc(o.label)}</span></button>`).join("")}
+    <div class="qfoot"><span>${esc(q.hint)}</span><button class="btn" data-act="key" data-key="esc">esc</button></div></div>`;
+}
+
 function renderChat() {
   // The picker shuts once its agent can't switch, or once the chat shows another: a choice goes to the one it was opened for.
   if (S.pick) {
@@ -710,9 +767,7 @@ function renderChat() {
       <div class="sendrow"><div class="mode"><button type="button" class="${S.direct ? "" : "on"}" data-act="direct" data-on="">line</button><button type="button" class="${S.direct ? "on" : ""}" data-act="direct" data-on="1">keys</button></div>
         ${S.direct ? "" : `<button class="send" type="submit" ${agent ? "" : "disabled"}>Send</button>`}</div></form></div>`
     : `<div class="scroll"><div class="msgs">${bubbles}${held}</div></div>
-    ${agent?.state === "blocked" ? `<div class="asking">
-      <pre>${esc(S.screen.split("\n").filter((l) => l.trim()).slice(-14).join("\n"))}</pre>
-      <div class="controls">${["1", "2", "3", "y", "n", "enter", "esc", "up", "down"].map((k) => `<button class="btn" data-act="key" data-key="${k}">${k}</button>`).join("")}</div></div>` : ""}
+    ${agent?.state === "blocked" ? askCard(S.screen) : ""}
     ${S.err ? `<div class="err">${esc(S.err)}</div>` : ""}
     ${agent && S.models[modelKey(r, agent)]?.said ? `<div class="err">${esc(S.models[modelKey(r, agent)].said)}</div>` : ""}
     <div class="compose">
@@ -729,8 +784,8 @@ function renderChat() {
           // As in the desktop panel: an agent gets the message at once (a working one takes it in as it goes), the
           // orchestrator once it finishes, since it is usually mid-way through something else. The other choice is beside.
           ? (role === "orchestrator"
-            ? `${sendBtn("send", "wait", "Send when done")}${sendBtn("btn", "now", "Now", ` title="interrupt its turn with this now" style="padding:9px 12px"`)}`
-            : `${sendBtn("btn", "wait", "When done", ` title="hold it until its turn ends" style="padding:9px 12px"`)}${sendBtn("send", "now", "Send")}`)
+            ? `${sendBtn("send", "wait", "Queue", ` title="send it when its turn ends"`)}${sendBtn("btn", "now", "Now", ` title="interrupt its turn with this now" style="padding:9px 12px"`)}`
+            : `${sendBtn("btn", "wait", "Queue", ` title="send it when its turn ends" style="padding:9px 12px"`)}${sendBtn("send", "now", "Send")}`)
           : sendBtn("send", "", "Send", agent ? "" : " disabled")}</div></form>
     </div>`}`;
   // The page looks again every few seconds. Redraw only what changed, and keep your place, your typing and
@@ -738,11 +793,22 @@ function renderChat() {
   const top = scroller?.scrollTop ?? 0;
   if (html !== S.chatHtml || !scroller) {
     const focused = document.activeElement?.id === "box" ? [$("#box").selectionStart, $("#box").selectionEnd] : null;
+    const hadAsk = !!$("#chat .asking"), onAsk = !!document.activeElement?.closest?.("#chat .asking");
+    // An option or key you tabbed to, kept focused across the redraw: the card in its place would send Enter to the
+    // agent's highlighted option instead of yours.
+    const onKey = onAsk && document.activeElement?.matches?.('[data-act="key"]') ? document.activeElement.dataset.key : null;
     $("#chat").innerHTML = html;
     S.chatHtml = html;
     const box = $("#box");
     if (box && S.term && S.direct) { resetBox(box); if (focused) box.focus({ preventScroll: true }); }
     else if (box) { box.value = draft.replaceAll(ZW, ""); grow(box); if (focused) { box.focus({ preventScroll: true }); box.setSelectionRange(...focused); } }
+    // A question takes the keyboard when it appears, so it can be answered with the arrows and Enter, but never from
+    // the box while you are writing in it; and keeps it across a redraw.
+    const ask = $("#chat .asking");
+    const kept = onKey != null && [...(ask?.querySelectorAll('[data-act="key"]') ?? [])].find((b) => b.dataset.key === onKey);
+    if (kept) kept.focus({ preventScroll: true });
+    else if (ask && (onAsk || !hadAsk && !focused && !draft.replaceAll(ZW, "").trim())) ask.focus({ preventScroll: true });
+    else if (onAsk && box && window.matchMedia("(pointer: fine)").matches) box.focus({ preventScroll: true }); // answered: back to the box, but not a phone's keyboard
   }
   if (S.term) drawScreen(atEnd || S.jump);
   const sc = $("#chat .scroll");
@@ -1002,10 +1068,35 @@ if (window.visualViewport) {
     $("#app").style.height = `${visualViewport.height}px`; home();
     const box = $("#box"); if (box) grow(box);
     if (atEnd) sc.scrollTop = sc.scrollHeight;
-    // With the keyboard up the home-bar margin sits above the keyboard as a gap; drop it then.
-    document.body.classList.toggle("kb", visualViewport.height < window.innerHeight - 120);
+    // With the keyboard up the home-bar margin sits above the keyboard as a gap; drop it then. On the Home Screen iOS
+    // shrinks innerHeight with the keyboard too, so there it is told by a text field having the keyboard and the view
+    // being short of what it was with no field focused, at this width (so a turn of the phone, or an iPad's window
+    // resized, is measured afresh). Not against the screen: iOS doesn't swap its height in landscape, and an iPad's
+    // window can be any part of it, so that read as a keyboard with none up and put Send on the home bar. Elsewhere
+    // the view short of the window, as before.
+    const typing = document.activeElement?.matches?.("textarea, input:not([type]), input[type=text], input[type=search]");
+    const onHome = window.navigator.standalone || matchMedia("(display-mode: standalone)").matches;
+    if (!typing) rest[window.innerWidth] = window.innerHeight;
+    // Only in a window the screen's full width (any phone; an iPad app not split): a narrower iPad window can be
+    // resized while you type, which reads as a keyboard with none up. There the margin stays, a small gap at worst.
+    const full = !onHome ? window.innerHeight : wide() ? rest[window.innerWidth] ?? sideHigh() : Infinity;
+    document.body.classList.toggle("kb", !!typing && full !== Infinity && visualViewport.height < full - 120);
+  };
+  // The view's height with no text field focused, by width; and, before any is known (the page opened with the
+  // keyboard up), the screen's side that is upright now, since iOS reports screen.height as in portrait either way.
+  const rest = {};
+  if (!document.activeElement?.matches?.("textarea, input")) rest[window.innerWidth] = window.innerHeight;
+  const land = () => screen.orientation?.type ? screen.orientation.type.startsWith("landscape") : Math.abs(window.orientation ?? 0) === 90;
+  const wide = () => Math.abs(window.innerWidth - (land() ? Math.max(screen.width, screen.height) : Math.min(screen.width, screen.height))) <= 2;
+  const sideHigh = () => {
+    return Math.max(window.innerHeight, land() ? Math.min(screen.width, screen.height) : Math.max(screen.width, screen.height));
   };
   visualViewport.addEventListener("resize", fit);
+  // The keyboard may open or shut before the view's size says so, or without it changing at all. Never while a finger
+  // is on Send: moving the row under it would lose the tap (see sendLift).
+  const refit = () => setTimeout(() => { if (!sendTouch) fit(); }, 50);
+  document.addEventListener("focusin", refit);
+  document.addEventListener("focusout", refit);
   // Only when the page has really moved: scrolling it back on every viewport event while the keyboard is up moved
   // the page under a finger mid-tap, and iOS drops a tap whose target moved, so Send sometimes did nothing.
   const home = () => { if (window.scrollX || window.scrollY) window.scrollTo(0, 0); };
@@ -1016,11 +1107,21 @@ if (window.visualViewport) {
 // At most a third of what the keyboard leaves visible (iOS keeps innerHeight full height under the keyboard, so a cap
 // on that let the box cover the screen and push Send under the keyboard); past that the box scrolls inside.
 // A chat that was at its end stays there as the box grows, so the last message stays right above it.
+// Measured on a hidden copy, and the box touched only when its height is to change: collapsing the box itself to
+// measure it moved the text under iOS's autocorrect on every key, which left its underlines and suggestions behind.
+let ruler = null;
 function grow(el) {
-  const sc = $("#chat .scroll"), atEnd = sc && sc.scrollHeight - sc.scrollTop - sc.clientHeight < 60;
   const room = window.visualViewport?.height ?? window.innerHeight;
-  el.style.height = "auto";
-  el.style.height = Math.min(el.scrollHeight + el.offsetHeight - el.clientHeight, Math.max(room / 3, 60)) + "px";
+  const cs = getComputedStyle(el);
+  if (!ruler) { ruler = document.createElement("textarea"); ruler.setAttribute("aria-hidden", "true"); ruler.tabIndex = -1; document.body.append(ruler); }
+  // Its exact width, not offsetWidth (whole pixels): half a pixel more and a word that only just fits in the box fits
+  // in the copy, so the box never grows for the line it wrapped onto.
+  ruler.style.cssText = `position:absolute;left:-9999px;top:0;visibility:hidden;height:0;overflow:hidden;box-sizing:${cs.boxSizing};width:${el.getBoundingClientRect().width}px;font:${cs.font};letter-spacing:${cs.letterSpacing};padding:${cs.padding};border:${cs.borderWidth} solid;white-space:${cs.whiteSpace};word-break:${cs.wordBreak}`;
+  ruler.value = el.value || " ";
+  const want = Math.round(Math.min(ruler.scrollHeight + el.offsetHeight - el.clientHeight, Math.max(room / 3, 60)));
+  if (Math.abs(want - el.offsetHeight) < 1) return;
+  const sc = $("#chat .scroll"), atEnd = sc && sc.scrollHeight - sc.scrollTop - sc.clientHeight < 60;
+  el.style.height = want + "px";
   if (atEnd) sc.scrollTop = sc.scrollHeight;
 }
 
@@ -1096,7 +1197,14 @@ document.addEventListener("click", async (ev) => {
   const d = b.dataset, r = route();
   switch (d.act) {
     case "viewimg": viewImage(b.src); break;
-    case "open": S.open = S.open === d.task ? null : d.task; S.confirm = null; if (window.innerWidth >= 900 && S.open) go(d.task); render(); break;
+    case "open": {
+      S.open = S.open === d.task ? null : d.task; S.confirm = null; if (window.innerWidth >= 900 && S.open) go(d.task); render();
+      // Opened, the whole card is brought into view, so its buttons aren't left below the edge to scroll to; "nearest"
+      // moves it only as far as needed, and a card taller than the view lines up with its top.
+      const card = S.open && [...document.querySelectorAll('[data-act="open"]')].find((x) => x.dataset.task === S.open)?.parentElement;
+      card?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      break;
+    }
     case "chat": go(d.task); break;
     case "orch": go("orchestrator"); break;
     case "back": backTo(""); break;
@@ -1114,10 +1222,25 @@ document.addEventListener("click", async (ev) => {
       if (f && now) switchModel(f.r, f.agent, d.act === "pick-model" ? d.v : now.model, d.act === "pick-effort" ? d.v : undefined);
       break;
     }
-    case "term": S.term = !S.term; S.mod = null; S.screen = ""; S.jump = true; renderChat(); loadScreen(); break;
+    case "term": {
+      // The terminal view has a box of its own: the message you were writing, and its images, wait for you in the chat
+      // rather than going into the terminal, and what you typed at the terminal waits there.
+      // Kept by chat, so one task's waiting message never turns up in another's box.
+      const box = $("#box"), at = `${r.task}/${shownRole(r)}:`;
+      S.boxes[at + (S.term ? "term" : "chat")] = box?.value ?? "";
+      S.term = !S.term; S.mod = null; S.screen = ""; S.jump = true; renderChat();
+      const now = $("#box");
+      // Taken out once it is back in the box: left saved, a message sent from here came back later (see routed).
+      if (now && !(S.term && S.direct)) { const k = at + (S.term ? "term" : "chat"); now.value = (S.boxes[k] ?? "").replaceAll(ZW, ""); delete S.boxes[k]; grow(now); }
+      loadScreen(); break;
+    }
     case "mod": S.mod = S.mod === d.key ? null : d.key; renderChat(); break;
     case "att-pick": $("#pick").click(); break; // the phone's own menu: photo library, camera, files
-    case "unattach": URL.revokeObjectURL(S.attach[d.i]?.url); S.attach.splice(Number(d.i), 1); renderChat(); break;
+    case "unattach": {
+      const a = S.attach[d.i], box = $("#box");
+      if (box && a?.mark) { box.value = unmark(box.value, a.mark); grow(box); } // its marker goes with it
+      URL.revokeObjectURL(a?.url); S.attach.splice(Number(d.i), 1); renderChat(); break;
+    }
     case "direct": S.direct = !!d.on; S.mod = null; S.err = null; renderChat(); $("#box")?.focus(); break;
     case "tkey": { // with ctrl or alt held, the named key goes with it
       const k = S.mod && !d.key.includes("+") ? `${S.mod}+${d.key}` : d.key;
@@ -1172,11 +1295,7 @@ document.addEventListener("click", async (ev) => {
       finally { S.stopping = null; }
       await tick(); renderChat(); break;
     }
-    case "key": {
-      const agent = chatAgents(r).find((a) => a.role === shownRole(r));
-      try { await api("/api/keys", { task: r.task, to: agent.terminal, key: d.key }); } catch (e) { S.err = e.message; }
-      await tick(); break;
-    }
+    case "key": press(d.key); break; // in order with keys typed on the question
     case "held-send": case "held-drop": case "held-edit": {
       const agent = chatAgents(r).find((a) => a.role === shownRole(r));
       const n = Number(d.n), text = (S.held[agent.terminal] ?? [])[n];
@@ -1202,6 +1321,17 @@ document.addEventListener("pointerdown", (ev) => {
 document.addEventListener("keydown", (ev) => { if (S.pick && ev.key === "Escape") closePick(); });
 window.addEventListener("hashchange", () => { if (S.pick) closePick(); });
 document.addEventListener("input", (ev) => { if (ev.target.id === "box") grow(ev.target); });
+// iOS doesn't always say when it changes the text itself (a predicted word, dictation, autocorrect taking a word onto
+// the next line), so the box stayed a line short until the next key, and grew under the finger tapping Send, which
+// lost the tap. Checked often while you type: only a box that is short of its text and of its cap grows.
+const behind = () => {
+  const b = $("#box");
+  if (!b || document.activeElement !== b || sendTouch) return;
+  const room = window.visualViewport?.height ?? window.innerHeight;
+  if (b.scrollHeight > b.clientHeight + 1 && b.offsetHeight < Math.max(room / 3, 60) - 1) grow(b);
+};
+document.addEventListener("selectionchange", behind);
+setInterval(behind, 150);
 // Dragging the chat down into the box puts the keyboard away, for more room to read: iOS lets an app's keyboard follow
 // the finger down, but not a page's, so it goes once the finger reaches the box. Only a drag that started in the chat.
 let dragFrom = null;
@@ -1244,6 +1374,17 @@ document.addEventListener("keydown", (ev) => {
   ev.preventDefault(); ev.stopImmediatePropagation(); press(k); resetBox(ev.target);
 }, true);
 document.addEventListener("focusin", (ev) => { if (ev.target.id === "box" && S.term && S.direct) resetBox(ev.target); });
+// The question, focused: the keys that answer it go to the terminal, as they would typed there.
+document.addEventListener("keydown", (ev) => {
+  if (!ev.target.closest?.("#chat .asking") || ev.ctrlKey || ev.altKey || ev.metaKey || ev.isComposing) return;
+  // Enter or Space on one of its buttons (an option, a key) is a press of that button, as the browser would make it:
+  // the agent gets the option you're on, not the one its own marker is on.
+  if ((ev.key === "Enter" || ev.key === " ") && ev.target.matches?.("button")) return;
+  const k = { ArrowUp: "up", ArrowDown: "down", Enter: "enter", Escape: "esc" }[ev.key] ?? (/^[0-9]$/.test(ev.key) ? ev.key : null);
+  // Any other letter starts a message: into the box, where the key itself lands.
+  if (!k) { if (ev.key.length === 1 && $("#box") && !$("#box").disabled) $("#box").focus(); return; }
+  ev.preventDefault(); press(k);
+});
 // Enter sends on a keyboard; Shift+Enter is a new line. On a phone, the Send button.
 document.addEventListener("keydown", (ev) => {
   if (ev.target.id === "box" && ev.key === "Enter" && !ev.shiftKey && !ev.isComposing && window.matchMedia("(pointer: fine)").matches) {
@@ -1313,7 +1454,16 @@ document.addEventListener("submit", async (ev) => {
     try {
       // Attached images go as their paths on the computer, one per line, which agents open as images.
       const paths = await Promise.all(atts.map((a) => a.done));
-      const text = [typed, ...paths].filter(Boolean).join("\n");
+      // Each where its marker is; any whose marker was typed over, at the end, as before.
+      let text = typed;
+      const rest = [];
+      // A line break each side only where the marker wasn't already at one, so the rest of the text keeps its spacing.
+      atts.forEach((a, i) => {
+        if (!text.includes(a.mark)) { rest.push(paths[i]); return; }
+        text = text.replace(new RegExp(`[ \\t]*${a.mark.replace(/[[\]]/g, "\\$&")}[ \\t]*`), (m, at, all) =>
+          `${at && all[at - 1] !== "\n" ? "\n" : ""}${paths[i]}${at + m.length < all.length && all[at + m.length] !== "\n" ? "\n" : ""}`);
+      });
+      text = [text.trim(), ...rest].filter(Boolean).join("\n");
       // The plain Send (shown while the agent was idle) has no value: it follows the default, as Enter does. The
       // buttons are drawn when typing starts, so the agent may be working by the time it is tapped.
       await api("/api/send", { task: r.task === "orchestrator" ? null : r.task, to: agent.terminal, text, hold: ev.submitter?.value ? ev.submitter.value === "wait" : agent.role === "orchestrator" });
@@ -1347,8 +1497,22 @@ async function asUploadable(file) {
   c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
   return new Promise((ok) => c.toBlob(ok, "image/jpeg", 0.9));
 }
+// Each image leaves a marker, "[image 2]", in the box where the cursor was, and goes out at that place: its path on a
+// line of its own there (on its own line, so the agent's tool still takes it as an image), not all at the end.
+// Numbered past every marker in the box and every image still attached (its marker may have been deleted), so two
+// images never share one.
+const nextMark = (v) => `[image ${Math.max(0, ...[...v.matchAll(/\[image (\d+)\]/g), ...S.attach.map((a) => a.mark.match(/\d+/))].map((m) => Number(m[1] ?? m[0]))) + 1}]`;
+// One marker out of the box, and the space before it; numbers never repeat, so it is exactly that image's.
+const unmark = (v, mark) => v.replace(new RegExp(` ?${mark.replace(/[[\]]/g, "\\$&")}`), "");
 function attach(file) {
-  const a = { url: URL.createObjectURL(file), path: null };
+  const box = $("#box");
+  const a = { url: URL.createObjectURL(file), path: null, mark: nextMark(box?.value ?? "") };
+  if (box) {
+    const at = box.selectionStart ?? box.value.length, end = box.selectionEnd ?? at, v = box.value;
+    const text = `${at && !/\s$/.test(v.slice(0, at)) ? " " : ""}${a.mark}${!/^\s/.test(v.slice(end)) ? " " : ""}`;
+    box.setRangeText(text, at, end, "end");
+    grow(box);
+  }
   a.done = (async () => {
     const blob = await asUploadable(file);
     const r = await fetch("/api/upload", { method: "POST", headers: { "Content-Type": blob.type, "X-Drovr": "1" }, body: blob });
@@ -1357,7 +1521,13 @@ function attach(file) {
     a.path = j.path; renderChat();
     return j.path;
   })();
-  a.done.catch((e) => { S.attach = S.attach.filter((x) => x !== a); S.err = e.message; renderChat(); });
+  a.done.catch((e) => {
+    if (!S.attach.includes(a)) return; // already dropped by leaving the chat: its marker went then, and this is another chat
+    S.attach = S.attach.filter((x) => x !== a); S.err = e.message;
+    const box = $("#box"); if (box) { box.value = unmark(box.value, a.mark); grow(box); } // not left to go out as text
+    unmarkSaved(a.mark); // nor in the chat's message kept while the terminal is shown
+    renderChat();
+  });
   S.attach.push(a); renderChat();
 }
 // An image in a pull request, seen whole: tapped, it fills the screen; tapped again, it is shown at its own size, to
@@ -1385,7 +1555,23 @@ document.addEventListener("paste", (ev) => {
 
 // Arriving anywhere draws it afresh, from the top: the pull request, issue and file views share a container, and each
 // one's "already drawn" and "keep your place" checks would otherwise take what another view left there for its own.
-function routed() { S.prDrawn = S.issueDrawn = S.fileDrawn = S.prShown = S.issueShown = null; if (route()?.task) markSeen(route().task); S.attach.forEach((a) => URL.revokeObjectURL(a.url)); S.attach = []; S.chat = []; S.screen = ""; S.err = null; S.chatHtml = null; if (!route()) S.term = false; render(); tick(); if (S.term) loadScreen(); }
+// A marker taken out of every message kept aside while a terminal was shown (see "term"), whichever chat it was for.
+function unmarkSaved(mark) { for (const k of Object.keys(S.boxes)) if (k.endsWith(":chat")) S.boxes[k] = unmark(S.boxes[k], mark); }
+function routed() {
+  // The box's text carries over to where you go, but its images don't: their markers stay behind with them.
+  const box = $("#box");
+  for (const a of S.attach) { if (box) box.value = unmark(box.value, a.mark); unmarkSaved(a.mark); }
+  S.prDrawn = S.issueDrawn = S.fileDrawn = S.prShown = S.issueShown = null; if (route()?.task) markSeen(route().task); S.attach.forEach((a) => URL.revokeObjectURL(a.url)); S.attach = []; S.chat = []; S.screen = ""; S.err = null; S.chatHtml = null; if (!route()) S.term = false; render();
+  // Back at a chat whose message was set aside while its terminal showed (see "term"): it is put back, if the box is
+  // empty, so it isn't left behind where only that chat's terminal switch would find it.
+  const now = route(), box2 = $("#box"), k = now?.task && `${now.task}/${shownRole(now)}:chat`;
+  // If the box already holds text carried over from where you were, both stay: the set-aside message first, then that.
+  // Kept saved instead, the next terminal switch here would have written over it.
+  if (k && !S.term && box2 && S.boxes[k]) {
+    const kept = S.boxes[k].replaceAll(ZW, ""), carried = box2.value;
+    box2.value = carried.trim() ? `${kept}\n${carried}` : kept; grow(box2); delete S.boxes[k];
+  }
+  tick(); if (S.term) loadScreen(); }
 window.addEventListener("popstate", routed);
 // In-page links (pull requests, files) go through nav too, so they record what is behind them.
 document.addEventListener("click", (ev) => {
