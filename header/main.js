@@ -1,11 +1,10 @@
-// drovr's pane header, drawn on every pane of the `drovr` layout (see ./install). In a task's tab (its agents'
-// terminals and its chat) it is the switch between them: Chat | Terminal, always there, on whichever is shown, so the
-// way back is never hidden. Elsewhere it is a plain header: the program, name, folder and status, and on hover the
-// split, zoom and close buttons. Props from the app: { pane, terminal }.
+// drovr's pane header, drawn on every pane of the `drovr` layout (see ./install). In a task's tab, where the chat pane
+// fills the tab and switches between chat and terminal itself, it shows only the task's folder. Elsewhere it is a
+// plain header: the program, name, folder and status, and on hover the split, zoom and close buttons. Props from the app: { pane, terminal }.
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { panes, props, run, theme, home, setShared } from "herdr";
+import { panes, props, run, theme, home } from "herdr";
 
 const CHAT = "drovr"; // the chat pane is the drovr mod
 
@@ -13,15 +12,6 @@ function folder(cwd) {
   if (!cwd) return "";
   const h = home();
   return cwd === h ? "~" : cwd.startsWith(h + "/") ? "~" + cwd.slice(h.length) : cwd;
-}
-
-// Show only this pane of its tab: un-zoom whichever other pane fills it, zoom this one, give it the keyboard.
-// The chat pane does the same for its own switch, and keeps the tab that way (see its timer).
-function fill(tab, pane) {
-  for (const p of panes()) if (p.tab === tab && p.zoomed && p.pane !== pane) run("pane.zoom", { pane: p.pane });
-  if (!panes().find((p) => p.pane === pane)?.zoomed) run("pane.zoom", { pane });
-  run("pane.focus", { pane });
-  setShared(`drovr-toggled:${tab}`, Date.now()); // a choice made: the chat leaves the tab as it is for a moment
 }
 
 export default class Header extends View {
@@ -53,28 +43,9 @@ export default class Header extends View {
       .when(st === "blocked", (x) => x.child(div().flex_none().px(6).h(18).flex().items_center().rounded(5).bg(t.blocked + "26")
         .text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")));
 
-    if (chat && terms.length) {
-      // What's shown: the zoomed pane, or this one when nothing is zoomed.
-      const shown = tab.find((x) => x.zoomed)?.pane ?? p.pane;
-      const seg = (id, label, target, st) => {
-        const on = shown === target.pane;
-        return status(h_flex().id(id).flex_none().gap(5).items_center().px(8).h(20).rounded(5).cursor_pointer()
-          .text_color(on ? t.foreground : t.dim).when(on, (x) => x.bg(t.selected)).hover((x) => x.bg(t.hover))
-          .on_click((_e, cx) => {
-            cx.stop_propagation();
-            fill(p.tab, target.pane);
-            if (target.mod === CHAT) setShared(`drovr-focus:${p.tab}`, Date.now()); // the chat puts the cursor in its box
-            cx.notify();
-          })
-          .child(label), on ? null : st);
-      };
-      // One terminal: "Terminal". Several (author and reviewer): each by its agent's name.
-      const name = (x) => (terms.length > 1 ? x.name || x.title || "terminal" : "Terminal");
-      return bar
-        .child(seg(`dh-chat-${p.pane}`, "Chat", chat, null))
-        .children(terms.map((x) => seg(`dh-t-${p.pane}-${x.pane}`, name(x), x, x.status)))
-        .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(folder(terms[0].cwd)));
-    }
+    // A task's tab: its chat pane fills it, with the chat | terminal switch at its bottom beside the agents. Here just
+    // where its work is.
+    if (chat && terms.length) return bar.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(folder(terms[0].cwd)));
 
     const prog = p.program;
     const pic = prog?.icon ? (prog.tint ? svg(prog.icon).size(14).flex_none().text_color(t.dim) : image(prog.icon).w(14).h(14).flex_none()) : null;
