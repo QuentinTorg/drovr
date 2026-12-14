@@ -1702,9 +1702,13 @@ export default class Tasks extends View {
       .child(label + (can ? " ▾" : ""));
     if (!can) { this.pickOpen = false; this.pickDraft = null; return trigger; } // shut, so it does not open by itself once the turn ends
     // Picks are marked, not made: choose a model and a thinking level, and the switch happens once, as the menu closes.
-    const want = this.pickDraft ?? { model: d.model, effort: d.effort };
+    // Only what was clicked is kept, for the agent it was clicked for; the rest is what the agent runs as last read, so
+    // a list still loading (a switch made in the terminal) is not undone by a pick of the other half.
+    const wanted = (dr, dd) => ({ model: dr?.model ?? dd.model, effort: dr && "effort" in dr ? dr.effort : dd.effort });
+    const draft = this.pickDraft?.to === this.to ? this.pickDraft : null;
+    const want = wanted(draft, d);
     const chosen = d.models.find((x) => x.id === want.model) ?? cur;
-    const mark = (next, cx) => { this.pickDraft = { ...want, ...next }; cx.notify(); };
+    const mark = (next, cx) => { this.pickDraft = { ...draft, ...next, to: this.to }; cx.notify(); };
     const row = (id, text, on, fn) => div().id(id).px(sz(8)).py(sz(3)).rounded(4).cursor_pointer()
       .text_color(on ? c.accent : c.foreground).when(on, (el) => el.bg(c.selected)).hover((el) => el.bg(c.hover))
       .on_click((_e, cx) => fn(cx)).child(text);
@@ -1722,10 +1726,11 @@ export default class Tasks extends View {
     return Popover.new("model-pick").anchor("bottom_left").open(this.pickOpen)
       .on_open_change((open, cx) => {
         this.pickOpen = open;
-        const pick = this.pickDraft;
+        const dr = this.pickDraft?.to === this.to ? this.pickDraft : null, dd = this.models[this.to]?.data ?? d;
         this.pickDraft = null;
+        const pick = dr && wanted(dr, dd);
         if (open) this.loadModels(cx, true);
-        else if (pick && (pick.model !== d.model || (pick.effort && pick.effort !== d.effort))) this.switchModel(pick.model, pick.effort, cx);
+        else if (pick && (pick.model !== dd.model || (pick.effort && pick.effort !== dd.effort))) this.switchModel(pick.model, pick.effort, cx);
         cx.notify();
       })
       .trigger(trigger).content(content);
