@@ -65,7 +65,14 @@ DEFAULTS = {
     "agent": "codex",         # what a task's agents run unless told otherwise: codex or claude
     "orchestrator": "codex",  # what the orchestrator runs (takes effect when it next starts)
     "summary": "codex",       # what writes drovr's status summaries and catch-ups
+    # The model and effort each of those starts on, one of its tool's own (see model_choices); "" for the tool's
+    # default. They belong to the tool set above, so changing the tool clears them. A new agent or orchestrator only:
+    # one already running keeps its own, and the orchestrator can still pick per task (drovr new/add --model/--effort).
+    "agent_model": "", "agent_effort": "",
+    "orchestrator_model": "", "orchestrator_effort": "",
+    "summary_model": "", "summary_effort": "",
 }
+JOBS = ("agent", "orchestrator", "summary")
 AGENTS = ("codex", "claude")
 # Codex started by drovr. Its update offer is a question on screen at start, which nobody is there to answer when
 # drovr brings agents back after a reboot; updating stays the person's, done outside drovr.
@@ -82,12 +89,25 @@ NO_AGENT = "Orchestrator's step reached no agent: "  # a step that went nowhere,
 
 
 def valid(key, value):
+    """The value's shape. A model or effort is checked against its tool's own list only when set (cmd_set), since
+    that list is the tool's cache and can change under it."""
     return (value in ("squash", "merge", "rebase") if key == "method"
+            else type(value) is str and (value == "" or re.fullmatch(r"[\w.:/\[\]-]+", value) is not None)
+            if key.endswith(("_model", "_effort"))
             else value in AGENTS if key in ("agent", "orchestrator", "summary")
             else type(value) is int and 1 <= value <= 20 if key == "cycles"
             else type(value) is str and (value == "" or value.endswith("/") and sh(
                 "git", "check-ref-format", "--branch", value + "x", check=False).returncode == 0) if key == "prefix"
             else type(value) is bool)
+
+
+def job_default(job, kind):
+    """The model and effort set for a job (agent, orchestrator, summary), or Nones: for its tool only, as a model
+    name is one tool's."""
+    s = settings()
+    if s[job] != kind:
+        return None, None
+    return s[f"{job}_model"] or None, s[f"{job}_effort"] or None
 
 
 def settings():
@@ -475,6 +495,9 @@ def start_agent(task, role, prompt, model=None, resume=False, kind=None, effort=
     # An effort belongs to its model: kept only when the model is too (a new one starts on its own default).
     was = before or {}
     model, effort = (model, effort) if model else (was.get("model"), effort or was.get("effort"))
+    if not model and not before:  # a new one: the model and effort set for agents, if it runs that tool
+        dm, de = job_default("agent", kind)
+        model, effort = dm, effort or de
     mode = mode or was.get("mode")
     # Both name their log by session id, which is what resuming takes.
     session = re.search(r"([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$", old or "")
@@ -552,7 +575,7 @@ def cmd_new(a):
     task = {"id": task_id, "name": a.name, "repo": top, "worktree": str(wt), "created": now(),
             "guidance": a.guidance or "", "allow": sorted(set(a.allow or []) | {k for k in ("review", "merge") if settings()[k]}), "agents": [], "prs": [], "status": None}
     save(task)
-    start_agent(task, "author", a.prompt, a.model, kind=a.agent)
+    start_agent(task, "author", a.prompt, a.model, kind=a.agent, effort=a.effort)
     print(task_id)
 
 
@@ -608,7 +631,7 @@ def cmd_adopt(a):
 
 def cmd_add(a):
     task = load(a.task)
-    start_agent(task, a.role, a.prompt, a.model, kind=a.agent)
+    start_agent(task, a.role, a.prompt, a.model, kind=a.agent, effort=a.effort)
     print(f"{a.task}: {a.role} started")
 
 
@@ -849,11 +872,15 @@ def render(turns):
 # ---------- model calls ----------
 
 def model_call(prompt_file, text, model, schema=None):
-    if settings()["summary"] == "claude":
-        return claude_call(prompt_file, text, {STATUS_MODEL: CLAUDE_STATUS_MODEL}.get(model, CLAUDE_CATCHUP_MODEL), schema)
+    """model is drovr's own pick for the job (small for status, larger for catch-ups); a summary model set in the
+    settings replaces both."""
+    kind = settings()["summary"]
+    set_model, set_effort = job_default("summary", kind)
+    if kind == "claude":
+        return claude_call(prompt_file, text, set_model or {STATUS_MODEL: CLAUDE_STATUS_MODEL}.get(model, CLAUDE_CATCHUP_MODEL), schema, set_effort)
     with tempfile.TemporaryDirectory() as d:
         out = Path(d) / "out"
-        cmd = ["codex", "exec", "--ephemeral", "--skip-git-repo-check", "-s", "read-only", "-m", model,
+        cmd = ["codex", "exec", "--ephemeral", "--skip-git-repo-check", "-s", "read-only", *model_args("codex", set_model or model, set_effort),
                "-c", f"model_instructions_file={PROMPTS / prompt_file}", *LEAN, "-o", str(out)]
         if schema:
             (Path(d) / "schema.json").write_text(json.dumps(schema))
@@ -864,11 +891,11 @@ def model_call(prompt_file, text, model, schema=None):
         return out.read_text().strip()
 
 
-def claude_call(prompt_file, text, model, schema=None):
+def claude_call(prompt_file, text, model, schema=None, effort=None):
     """The same plain model call through Claude Code: no tools, nothing saved, and safe mode so the person's
     CLAUDE.md, hooks and plugins stay out of it."""
     with tempfile.TemporaryDirectory() as d:
-        cmd = ["claude", "-p", "--safe-mode", "--model", model, "--tools", "", "--no-session-persistence", "--strict-mcp-config",
+        cmd = ["claude", "-p", "--safe-mode", *model_args("claude", model, effort), "--tools", "", "--no-session-persistence", "--strict-mcp-config",
                "--system-prompt", (PROMPTS / prompt_file).read_text(), "--output-format", "json"]
         if schema:
             cmd += ["--json-schema", json.dumps(schema)]
@@ -1097,9 +1124,39 @@ def cmd_set(a):
                  else int(a.value) if a.value.isascii() and a.value.isdigit() else a.value)
         if not valid(a.key, value):
             sys.exit(f"drovr: '{a.value}' is not a value for {a.key}")
+        change = {a.key: value}
+        now_set = settings()
+        if a.key in JOBS and value != now_set[a.key]:
+            change |= {f"{a.key}_model": "", f"{a.key}_effort": ""}  # the old tool's model means nothing to the new one
+        elif a.key.endswith("_model") and not value:
+            change[f"{a.key[:-len('_model')]}_effort"] = ""  # back to the tool's default model, on its default effort
+        elif a.key.endswith("_model"):
+            job = a.key[:-len("_model")]
+            pick = next((m for m in model_choices(now_set[job]) if m["id"] == value), None)
+            if not pick:
+                sys.exit(f"drovr: {now_set[job]} has no model '{value}'; drovr models lists them")
+            if now_set[f"{job}_effort"] not in pick["efforts"]:
+                change[f"{job}_effort"] = ""  # an effort is its model's: one this model doesn't take goes
+        elif a.key.endswith("_effort") and value:
+            job = a.key[:-len("_effort")]
+            if not now_set[f"{job}_model"]:
+                sys.exit(f"drovr: set {job}_model first; an effort is one model's")
+            choices = model_choices(now_set[job])
+            if not choices:
+                sys.exit(f"drovr: can't read {now_set[job]}'s list of models here, so can't tell which efforts {now_set[f'{job}_model']} takes")
+            pick = next((m for m in choices if m["id"] == now_set[f"{job}_model"]), None)
+            if not pick:
+                sys.exit(f"drovr: {now_set[job]} no longer lists {now_set[f'{job}_model']}; pick another model (drovr models lists them)")
+            if value not in pick["efforts"]:
+                sys.exit(f"drovr: {pick['id']} takes {', '.join(pick['efforts']) or 'no effort'}, not '{value}'")
         with locked():
             mine = read_json(CONFIG / "settings.json")
-            write_json(CONFIG / "settings.json", {**(mine if isinstance(mine, dict) else {}), a.key: value})
+            write_json(CONFIG / "settings.json", {**(mine if isinstance(mine, dict) else {}), **change})
+        # The newest choice wins: a model the orchestrator was switched to, or started on by name, gives way to a
+        # choice of its setting made after that, the same value again included (see launch_orchestrator). A time of
+        # its own, not a mark on the orchestrator's record, which its starts write under another lock.
+        if a.key in ("orchestrator", "orchestrator_model", "orchestrator_effort"):
+            write_json(ORCH / "setting-chosen.json", {"at": time.time()})
     mine = settings()
     print(json.dumps(mine) if a.json else "\n".join(f"{k}: {'on' if v is True else 'off' if v is False else v}" for k, v in mine.items()))
 
@@ -1185,6 +1242,36 @@ def cmd_startup(a):
             sys.exit(f"drovr: loginctl could not change it: {err or 'it failed'}")
     st = startup()
     print(json.dumps(st) if a.json else f"start at login: {'on' if st['login'] else 'off'}\nstart at boot, before login: {'on' if st['boot'] else 'off'}")
+
+
+def cmd_models(a):
+    """What each tool offers now, for picking a default (drovr set <job>_model, <job>_effort)."""
+    out = {k: model_choices(k) for k in AGENTS}
+    print(json.dumps(out) if a.json else "\n".join(f"{k}: {m['id']} ({', '.join(m['efforts']) or 'no efforts'})"
+                                                    for k, ms in out.items() for m in ms))
+
+
+def cmd_guidance(a):
+    """The person's standing guidance (theirs, else the shipped default): show it, or replace it. Empty text goes
+    back to the default."""
+    mine = CONFIG / "guidance.md"
+    if a.set is not None:
+        text = (sys.stdin.read() if a.set == "-" else Path(a.set).read_text() if a.set else "").strip()
+        if text:
+            CONFIG.mkdir(parents=True, exist_ok=True)
+            # Whole-file replace, as write_json does, of the file itself: one kept elsewhere (dotfiles) and linked
+            # here stays linked.
+            target = mine.resolve() if mine.is_symlink() else mine
+            tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+            try:
+                tmp.write_text(text + "\n")
+                tmp.replace(target)
+            except OSError as e:  # a link into a folder that isn't there, say
+                sys.exit(f"drovr: could not write the guidance to {target}: {e.strerror or e}")
+        else:
+            mine.unlink(missing_ok=True)
+    text = (mine if mine.exists() else PROMPTS / "guidance.md").read_text().strip()
+    print(json.dumps({"text": text, "default": not mine.exists()}) if a.json else text)
 
 
 def cmd_guide(a):
@@ -1404,13 +1491,32 @@ def launch_orchestrator(a):
     old = read_json(ORCH / "record.json") or {}
     for t in here_terminals():
         if t.get("name") == "drovr-orchestrator" and t.get("status"):  # one runs that its starter died before recording
-            write_orch_record(old, {**{k: old[k] for k in ("model", "effort", "mode", "kind", "session", "switched") if k in old},
+            write_orch_record(old, {**{k: old[k] for k in ("model", "effort", "mode", "kind", "session", "switched", "chosen", "default") if k in old},
                                     "terminal": t["address"], "started": time.time()})
             return
     # The tool it runs: the setting, unless the caller names one.
     kind = getattr(a, "kind", None) or settings()["orchestrator"]
     same = old.get("kind", "codex") == kind  # a model name is one tool's, and an effort its model's
-    model, effort = (a.model, getattr(a, "effort", None)) if a.model else (old.get("model") if same else None, getattr(a, "effort", None) or (old.get("effort") if same else None))
+    # Named by the caller; else what it ran before, if the person chose that (switched or named it) since last choosing
+    # the setting; else the model and effort set for the orchestrator, so a change to that setting takes at its next start.
+    told = getattr(a, "effort", None)
+    from_default = False
+    # When the person chose what it runs, to set against when they last chose its setting: a switch, or a start that
+    # named it, carried over restarts that kept it (a restart is not a choice). Taken now, before the setting's time
+    # is read, so a setting chosen while this starts is newer than this start.
+    decided = time.time()
+    chose = lambda r: max(r.get("switched") or 0, r.get("chosen") or 0) or r.get("started") or 1
+    chosen = None
+    if a.model:
+        model, effort, chosen = a.model, told, decided
+    elif (same and (old.get("model") or old.get("effort")) and not old.get("default")
+          and chose(old) > ((read_json(ORCH / "setting-chosen.json") or {}).get("at") or 0)):
+        model, effort, chosen = old.get("model"), told or old.get("effort"), decided if told else chose(old)
+    else:
+        dm, de = job_default("orchestrator", kind)
+        # An effort named here is the caller's choice, kept across restarts as a named model is: not the default.
+        model, effort, from_default = dm, told or de, bool(dm or de) and not told
+        chosen = decided if told else None
     ORCH.mkdir(parents=True, exist_ok=True)
     if kind == "claude" and (why := claude_trusts(ORCH, own=True)):
         sys.exit(f"drovr: could not record that Claude Code trusts {ORCH}: {why}")
@@ -1428,7 +1534,10 @@ def launch_orchestrator(a):
     (ORCH / ("AGENTS.md" if kind == "codex" else "CLAUDE.md")).write_text(
         (PROMPTS / "orchestrator.md").read_text().strip() + how
         + f"- When the person asks you for something directly, first read their guidance in `{CONFIG / 'guidance.md'}` "
-        "(drovr's steps already carry it): how they like work done, where their repos are, which agents to use.\n")
+        "(drovr's steps already carry it): how they like work done, where their repos are, which agents to use.\n"
+        "- Where their guidance says which tool, model or effort suits a kind of work, start agents that way with "
+        "`--agent`, `--model` and `--effort` on `drovr new` and `drovr add` (`drovr models` lists the choices); otherwise "
+        "leave those off and drovr's settings apply.\n")
     sid = mode = None
     if kind == "claude":
         # The same approvals the Codex rule file gives, in this folder's own settings so nothing else gets them:
@@ -1449,6 +1558,7 @@ def launch_orchestrator(a):
     terminal = launch("drovr-orchestrator", ORCH, "drovr", "drovr", ["drovr.role=orchestrator"], cmd, replace=True, trust=kind == "codex")
     # A resumed Codex session keeps its old log, which the search by start time would never find: record it.
     write_orch_record(old, {"terminal": terminal, "started": started, "model": model, "kind": kind, **({"effort": effort} if effort else {}),
+                            **({"default": True} if from_default else {}), **({"chosen": chosen} if chosen else {}),
                             **({"mode": mode} if kind == "claude" and mode else {}),
                             **({"session": sid} if sid else {}), **({"log": log} if kind == "codex" and last else {})})
     print(f"orchestrator started ({terminal})")
@@ -1775,8 +1885,8 @@ def cmd_model(a):
     else:
         claude_switch(terminal, pick, want)
     note = {"model": pick["id"], "effort": want, "switched": time.time()}
-    if a.orchestrator:
-        write_json(ORCH / "record.json", {**(read_json(ORCH / "record.json") or {}), **note})
+    if a.orchestrator:  # the person's choice now, kept over the orchestrator setting at its next start
+        write_json(ORCH / "record.json", {k: v for k, v in {**(read_json(ORCH / "record.json") or {}), **note}.items() if k != "default"})
     else:
         update(a.task, lambda t: [x.update(note) for x in t["agents"] if x["terminal"] == terminal] or None)
     print(f"{'orchestrator' if a.orchestrator else a.task + ' ' + a.role}: {pick['id']}{' ' + want if want else ''}")
@@ -2729,7 +2839,7 @@ def main():
 
     s = sub.add_parser("new", help="create a task: worktree, author agent, record")
     s.add_argument("name"); s.add_argument("prompt", nargs="?")
-    s.add_argument("--repo", default="."); s.add_argument("--branch"); s.add_argument("--model")
+    s.add_argument("--repo", default="."); s.add_argument("--branch"); s.add_argument("--model"); s.add_argument("--effort")
     s.add_argument("--agent", choices=AGENTS, help="what the author runs (default: the agent setting)")
     s.add_argument("--guidance", "-g", help="anything special about this task, in plain words")
     s.add_argument("--allow", action="append", choices=["review", "merge"], help="what may happen on this task without you (repeatable)")
@@ -2747,22 +2857,27 @@ def main():
     s.set_defaults(fn=cmd_adopt)
 
     s = sub.add_parser("add", help="add an agent (for example a reviewer) to a task")
-    s.add_argument("task"); s.add_argument("role"); s.add_argument("prompt", nargs="?"); s.add_argument("--model")
+    s.add_argument("task"); s.add_argument("role"); s.add_argument("prompt", nargs="?"); s.add_argument("--model"); s.add_argument("--effort")
     s.add_argument("--agent", choices=AGENTS, help="what it runs (default: the agent setting)")
     s.set_defaults(fn=cmd_add)
 
     s = sub.add_parser("allow", help="switch on what may happen on a task without you: review (the review loop), merge")
     s.add_argument("task"); s.add_argument("what", nargs="+", choices=["review", "merge"]); s.add_argument("--off", action="store_true"); s.set_defaults(fn=cmd_allow)
-    s = sub.add_parser("set", help="your settings: review and merge (on/off, for new tasks), method (squash/merge/rebase), cycles (review rounds without you)")
+    s = sub.add_parser("set", help="your settings: review and merge (on/off, for new tasks), method (squash/merge/rebase), cycles (review rounds without you), agent/orchestrator/summary (codex/claude) and each one's _model and _effort (see drovr models; \"\" for the tool's default)")
     s.add_argument("key", nargs="?"); s.add_argument("value", nargs="?"); s.add_argument("--json", action="store_true"); s.set_defaults(fn=cmd_set)
     s = sub.add_parser("startup", help="whether drovr starts at login, and at boot before anyone logs in: show, or login/boot on/off")
     s.add_argument("what", nargs="?", choices=["login", "boot"]); s.add_argument("value", nargs="?", choices=["on", "off"])
     s.add_argument("--json", action="store_true"); s.set_defaults(fn=cmd_startup)
+    s = sub.add_parser("models", help="the models and efforts Codex and Claude Code offer now, for the *_model and *_effort settings")
+    s.add_argument("--json", action="store_true"); s.set_defaults(fn=cmd_models)
+    s = sub.add_parser("guidance", help="your standing guidance (how you like work done, which agent and model for what): show, or --set FILE (- for stdin; empty for the default)")
+    s.add_argument("--set", metavar="FILE"); s.add_argument("--json", action="store_true"); s.set_defaults(fn=cmd_guidance)
     s = sub.add_parser("guide", help="show the guidance in force for a task, or replace its task-only part")
     s.add_argument("task"); s.add_argument("text", nargs="?"); s.set_defaults(fn=cmd_guide)
 
     s = sub.add_parser("orchestrator", help="bring drovr up: an orchestrator for the steps your guidance allows, and the watcher that hands them to it")
-    s.add_argument("--model"); s.add_argument("--ensure", action="store_true", help="start one only if none is running (same model as last time)")
+    s.add_argument("--model"); s.add_argument("--effort")
+    s.add_argument("--ensure", action="store_true", help="start one only if none is running (same model as last time)")
     s.add_argument("--fresh", action="store_true", help="start it in a new session instead of resuming its last one")
     s.set_defaults(fn=cmd_orchestrator)
     s = sub.add_parser("model", help="show or switch a running agent's model and effort, keeping its conversation (the choices are the tool's own, as it lists them now)")
