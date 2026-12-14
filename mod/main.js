@@ -7,7 +7,7 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, ScrollHandle, Popover } from "gpui-base";
-import { exec, spaces, machines, focused, run, theme, window, checking, props, panes, terminals, terminalRows, shared, setShared, settings, layout, openOverlay, closeOverlay } from "herdr";
+import { exec, spaces, machines, focused, run, theme, window, checking, props, panes, terminals, terminalRows, shared, setShared, settings, layout, openOverlay, closeOverlay, home } from "herdr";
 
 const EVERY = 4000; // ms between looks; reading the records costs no model call
 // The first sentence: what a glance shows. The whole ask is on hover and in `drovr show`.
@@ -140,14 +140,14 @@ function showHome() {
 // a new tab would otherwise start in the focused terminal's folder, a task's worktree as often as not.
 const SHELLS = "Shells";
 function newShell() {
-  const space = spaces().find((s) => !s.machine && s.name === SHELLS);
-  const home = LOCAL.home ? { folder: LOCAL.home } : {};
-  if (space) run("tab.new", { space: space.id, ...home });
-  else run("space.new", { name: SHELLS, machine: "", ...home });
+  // Named so, not one called after where its first terminal is (a folder ~/Shells, say).
+  const space = spaces().find((s) => !s.machine && s.named && s.name === SHELLS);
+  if (space) run("tab.new", { space: space.id, folder: home() });
+  else run("space.new", { name: SHELLS, machine: "", folder: home() });
 }
 
 // This computer's name, for the orchestrator's window: asked once, by the task list.
-const LOCAL = { name: null, home: null };
+const LOCAL = { name: null };
 
 // A machine's orchestrator terminal (null: this computer's), as Herdr lists it.
 const orchOf = (on) => terminals().find((x) => x.name === "drovr-orchestrator"
@@ -324,7 +324,6 @@ export default class Tasks extends View {
       return;
     }
     if (!LOCAL.name) exec("hostname", []).then((r) => { if (r.code === 0) LOCAL.name = r.stdout.trim().split(".")[0] || null; }).catch(() => {});
-    if (!LOCAL.home) exec("sh", ["-c", 'printf %s "$HOME"']).then((r) => { if (r.code === 0 && r.stdout.startsWith("/")) LOCAL.home = r.stdout; }).catch(() => {});
     this.frame = 0;
     // Only redraws while something works, and slowly: mods draw on the window's own thread, so every redraw of
     // the list delays typing in every terminal.
