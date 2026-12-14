@@ -174,6 +174,18 @@ async function deliverText(on, to, text, codex = false) {
   if (r.code !== 0) throw new Error(r.stderr.trim() || "hc send failed");
 }
 
+// Show a tab with one agent's terminal filling it: the live view, the chat pane's bar still under it (./header).
+function openTerminal(space, tab, address) {
+  const pane = panes().find((p) => p.tab === tab && p.terminal === address);
+  if (!pane) return false;
+  try {
+    run("space.select", { id: space });
+    run("tab.select", { id: tab });
+  } catch { return false; }
+  fill(tab, pane.pane);
+  return true;
+}
+
 // Where a task's agents show: the space and tab drovr made for it, or for an adopted session (started
 // wherever you started it, in a tab drovr never made) the tab its agent's terminal is in. Null if neither is open.
 function place(t) {
@@ -378,14 +390,15 @@ export default class Tasks extends View {
 
   // An agent's name in a task: its chat, with the box writing to that agent.
   showAgent(t, a) {
-    setShared(`drovr-pick:${t.on ?? ""}:${t.id}`, { to: a.terminal, term: false, at: Date.now() });
+    setShared(`drovr-pick:${t.on ?? ""}:${t.id}`, { to: a.terminal, at: Date.now() });
     this.openTask(t);
   }
 
-  // An agent's >_ in a task: the same pane, showing that agent's terminal (see the chat pane's terminal view).
+  // An agent's >_ in a task: its live terminal, filling the tab.
   showAgentTerminal(t, a) {
-    setShared(`drovr-pick:${t.on ?? ""}:${t.id}`, { to: a.terminal, term: true, at: Date.now() });
-    this.openTask(t);
+    const at = place(t), pre = t.on ? `${t.on}/` : "";
+    setShared(`drovr-pick:${t.on ?? ""}:${t.id}`, { to: a.terminal, at: Date.now() });
+    this.said = at && openTerminal(at.space, at.tab, pre + a.terminal) ? null : `${t.name}: its terminal isn't open in this window`;
   }
 
   // Run a drovr command on a task (park, resume, allow), on the machine the task lives on.
@@ -628,6 +641,8 @@ export default class Tasks extends View {
             .child(h_flex().pl(16).pr(4).pt(4).gap(10).items_center()
               // Nothing runs on its own on an adopted session: no switches for it.
               .when(!t.adopted, (x) => x.child(toggle("review", "auto review")).child(toggle("merge", "may merge")))
+              // In their place on your own session, a tag saying whose it is: why there is nothing to switch.
+              .when(!!t.adopted, (x) => x.child(div().flex_none().px(6).rounded(4).bg(c.hover).text_size(10.5).text_color(c.muted).child("your session")))
               .child(div().flex_1())
               // An adopted session parks too: set aside in the list while it carries on, its status no longer read.
               .when(live && t.mark !== "parked", (x) => x.child(quiet(`park-${t.key}`, "park", c.dim, (cx) => this.act(t, "park", cx))))
@@ -752,7 +767,7 @@ export default class Tasks extends View {
   }
 
   // ---------- the chat pane: in a task's tab (or the orchestrator's), its chat as bubbles and one box to write ----------
-  // It fills the tab, and shows the picked agent's chat or its terminal (see setTerm).
+  // It fills the tab; the picked agent's live terminal fills it instead while you look at that (see ./header).
 
   initView(cx) {
     this.turns = [];
@@ -763,14 +778,12 @@ export default class Tasks extends View {
     this.screen = ""; // the end of the picked agent's terminal: its model, and any question it is stuck on
     this.notes = false; // the agents' working notes, hidden unless asked for
     this.scroll = ScrollHandle.new();
-    // The terminal view: the picked agent's screen in place of its chat, the box typing straight into it.
-    this.term = false; this.termText = ""; this.termScroll = ScrollHandle.new();
     this.models = {}; this.pickOpen = false; // by terminal: what it runs and what its tool offers (see loadModels)
     // A box that grows with what you write and wraps it. Enter sends; Shift+Enter is a new line.
     this.input = TextareaState.new({ placeholder: "Message", rows: 1 });
     this.input.set_auto_grow(1, 8);
     this.input.set_soft_wrap(true);
-    this.input.on("submit", (e, cx) => { if (!e?.shift) { if (this.term) this.sendRaw(cx); else this.send(cx); } });
+    this.input.on("submit", (e, cx) => { if (!e?.shift) this.send(cx); });
     this.images = []; // pasted images, already beside the agent, named by path when the message goes
     this.input.on("paste_other", (_e, cx) => this.pasteImage(cx)); // a paste with no text: maybe an image
     this.input.on("focus", () => { this.typing = true; });
@@ -782,6 +795,19 @@ export default class Tasks extends View {
     // reads one shared value. The scroll is asked again on the next two checks, since long messages finish their
     // layout after the first one and would leave the chat short of its end.
     cx.timer.every(250, (cx) => {
+      // The bar along the bottom of each pane in this tab (./header) shows who the box writes to and what each agent
+      // is doing, and picks another: told here, and its pick taken back here, through shared state by tab.
+      if (!this.view.popout && this.view.tab) {
+        const pre = this.view.on ? `${this.view.on}/` : "";
+        const barNow = JSON.stringify({ to: this.to, agents: this.agents.map((a) => ({ role: a.role, terminal: a.terminal, state: this.state(a.terminal),
+          address: a.terminal === "drovr-orchestrator" ? (this.orchTerminal() ? pre + this.orchTerminal() : null) : pre + a.terminal })) });
+        if (barNow !== this.barSent) { this.barSent = barNow; setShared(`drovr-bar:${this.view.tab}`, JSON.parse(barNow)); }
+        const want = shared(`drovr-to:${this.view.tab}`);
+        if (want && want.at !== this.wantAt) {
+          this.wantAt = want.at;
+          if (want.to !== this.to && this.agents.some((a) => a.terminal === want.to)) { this.to = want.to; this.screen = ""; this.loadView(cx); cx.notify(); }
+        }
+      }
       // A chat pane just split off for openChat names and fills its tab itself, since openChat couldn't see it yet.
       const fillAt = shared(`drovr-fill:${this.view.tab}`);
       if (fillAt && fillAt !== this.fillAt && Date.now() - fillAt < 10000) {
@@ -817,7 +843,6 @@ export default class Tasks extends View {
     // Often while it is in sight; now and then otherwise, so held messages still go out.
     // While something else fills the tab, the chat is out of sight: only the slow look, for held messages.
     cx.timer.every(EVERY, (cx) => { if (this.inSight() || ++this.ticks % 5 === 0) this.loadView(cx); });
-    cx.timer.every(1000, (cx) => { if (this.term && this.inSight()) this.readTerm(cx); });
     // Chat and terminal are one view switched between, but Herdr's zoom can come undone (a reconnect to the agent's
     // machine, a restart), leaving them side by side. Put the chat back over the tab then, unless someone just switched.
     // Only in the tab you're looking at, and only zoom: focusing a pane switches the window to its tab, and a chat in
@@ -865,52 +890,6 @@ export default class Tasks extends View {
 
   // This view's own pane, found by its tab: there is one chat pane per tab. None for the orchestrator's window.
   mine() { return this.view.popout ? null : panes().find((p) => p.tab === this.view.tab && p.mod === "drovr"); }
-
-  // Chat or terminal: two views of the picked agent in this one pane. The real terminal stays in the tab behind it
-  // (Herdr can't put a live terminal inside a pane of drovr's), shown here as its screen, read every second.
-  setTerm(on, cx) {
-    if (on !== this.term) { this.term = on; this.termText = ""; this.termStick = true; this.atEnd = false; }
-    if (on) this.readTerm(cx);
-    this.input.focus();
-    cx.notify();
-  }
-
-  // The picked agent's screen as hc reads it, on its machine. One read at a time.
-  readTerm(cx) {
-    const to = this.to;
-    if (!to || this.termReading) return;
-    this.termReading = true;
-    const p = this.termScroll;
-    const bottom = !this.termText || p.offset().y + p.viewport_size().height >= p.content_size().height - 40;
-    exec("hc", ["read", to, "--lines", "300"], { on: this.view.on, timeout: 10000 })
-      .then((r) => {
-        if (to !== this.to || !this.term || r.code !== 0 || r.stdout === this.termText) return;
-        this.termText = r.stdout; this.termStick = this.termStick || bottom; // kept where you scrolled to, unless at the end
-        cx.notify();
-      })
-      .catch(() => {})
-      .finally(() => { this.termReading = false; });
-  }
-
-  // In the terminal view the box types into the terminal at once, as you would there yourself: no holding until the
-  // agent finishes, and to the orchestrator without the task named in front.
-  sendRaw(cx) {
-    const text = this.input.value();
-    if (!text.trim() || !this.to) return;
-    this.input.set_value("");
-    exec("hc", ["send", this.to, "--", text], { on: this.view.on, timeout: 30000 })
-      .then((r) => { this.said = r.code === 0 ? null : r.stderr.trim() || "hc send failed"; })
-      .catch((e) => { this.said = String(e?.message ?? e); })
-      .finally(() => { this.termStick = true; this.readTerm(cx); cx.notify(); });
-  }
-
-  // The live terminal, over the tab, for what the screen view can't do (a full-screen menu, the mouse).
-  peek() {
-    const id = this.to === "drovr-orchestrator" ? this.orchTerminal() : this.to;
-    if (!id) return;
-    try { run("terminal.peek", { terminal: `${this.view.on ? `${this.view.on}/` : ""}${id}` }); this.paneSaid = null; }
-    catch (e) { this.paneSaid = `can't show its terminal: ${e?.message ?? e}`; }
-  }
 
   // The clipboard's image, read on this computer and sent beside the agent (on its machine) with hc put.
   pasteImage(cx) {
@@ -990,7 +969,6 @@ export default class Tasks extends View {
     if (pick && pick.at !== this.picked) {
       this.picked = pick.at;
       if (pick.to) { this.to = pick.to; this.screen = ""; }
-      if (pick.term !== undefined) this.setTerm(!!pick.term, cx);
       cx.notify();
     }
     this.loadModels(cx);
@@ -1220,18 +1198,19 @@ export default class Tasks extends View {
 
   keys(key, cx) {
     exec("hc", ["keys", this.to, key], { on: this.view.on, timeout: 10000 })
-      .then(() => { this.loadView(cx); if (this.term) { this.termStick = true; this.readTerm(cx); } }).catch(() => {});
+      .then(() => this.loadView(cx)).catch(() => {});
   }
 
   // The model under the box, as the agent's own status line shows it; click it for the others its tool offers and
   // the efforts this one takes. Only between turns: a switch mid-turn would cut the turn off.
-  modelPicker(c, sz, shownModel, state) {
+  modelPicker(c, sz, shownModel, state, look) {
     const m = this.models[this.to] ?? {}, d = m.data;
     const cur = d?.models?.find((x) => x.id === d.model);
     const label = m.busy ? "switching…" : cur ? `${cur.name}${d.effort ? ` ${d.effort}` : ""}` : shownModel ?? d?.model ?? "";
     const can = !!d?.models?.length && !m.busy && ["idle", "done"].includes(state);
-    const trigger = div().id("model-trigger").text_color(m.busy ? c.accent : c.muted)
-      .when(can, (el) => el.cursor_pointer().hover((x) => x.text_color(c.foreground))).child(label + (can ? " ▾" : ""));
+    // A button while it can switch; plain text mid-turn or switching, when a click would do nothing.
+    const trigger = (can ? look(div().id("model-trigger")) : div().id("model-trigger").text_color(m.busy ? c.accent : c.muted))
+      .child(label + (can ? " ▾" : ""));
     if (!can) { this.pickOpen = false; return trigger; } // shut, so it does not open by itself once the turn ends
     const row = (id, text, on, fn) => div().id(id).px(sz(8)).py(sz(3)).rounded(4).cursor_pointer()
       .text_color(on ? c.accent : c.foreground).when(on, (el) => el.bg(c.selected)).hover((el) => el.bg(c.hover))
@@ -1329,6 +1308,12 @@ export default class Tasks extends View {
     const small = (id, text, fn, on = false) => div().id(id).flex_none().px(6).py(1).rounded(4).cursor_pointer().text_size(sz(11))
       .text_color(on ? c.foreground : c.accent).when(on, (el) => el.bg(c.selected)).hover((el) => el.bg(c.hover))
       .on_click((_e, cx) => { fn(cx); cx.notify(); }).child(text);
+    // A button that looks like one: a bordered chip, lit while it is on.
+    const btnLook = (el, on = false) => el.flex_none().px(sz(8)).py(sz(2)).rounded(5).border_1()
+      .border_color(on ? c.accent : c.border).bg(on ? c.selected : c.chrome).text_color(on ? c.foreground : c.muted)
+      .cursor_pointer().hover((x) => x.bg(c.hover).text_color(c.foreground));
+    const btn = (id, text, fn, on = false) => btnLook(div().id(id), on).on_click((_e, cx) => { fn(cx); cx.notify(); }).child(text);
+    const bar = headerSwitch() && !this.view.popout; // the pane's bottom bar carries who and chat | live
     // The terminal's font, so the chat reads like the panes beside it.
     return v_flex().id("drovr-view").size_full().bg(c.background).text_color(c.foreground).text_size(sz(13))
       // The box is where typing goes. A plain click anywhere in the chat puts the cursor back in it; a drag (selecting
@@ -1358,15 +1343,7 @@ export default class Tasks extends View {
       // Its name, where no pane header says it (outside the drovr layout). The orchestrator's window has a title bar.
       .when(!headerSwitch() && !this.view.popout, (el) => el.child(h_flex().px(12).pt(8).pb(6).gap(6).items_center().border_b_1().border_color(c.input).bg(c.chrome)
         .child(div().flex_1().min_w(0).truncate().font_semibold().child(this.view.kind === "orchestrator" ? "Orchestrator" : this.view.name))))
-      // The terminal view: the agent's screen, kept at its end as it changes unless you've scrolled up.
-      .when(this.term, (el) => {
-        const rows = this.termText.replace(/\s+$/, "").split("\n");
-        if (this.termStick && this.termText) { this.termScroll.scroll_to_item(rows.length - 1); this.termStick = false; }
-        return el.child(div().id("view-term").flex_1().min_h(0).px(sz(12)).py(sz(8)).overflow_y_scrollbar().track_scroll(this.termScroll)
-          .text_size(sz(12.5)).text_color(c.foreground)
-          .children(this.termText ? rows.map((l) => div().whitespace_nowrap().child(l || " ")) : [div().text_color(c.dim).child("reading its screen…")]));
-      })
-      .when(!this.term, (el) => el.child(div().id("view-body").flex_1().min_h(0).px(sz(12)).pb(sz(10)).overflow_y_scrollbar().text_size(sz(13))
+      .child(div().id("view-body").flex_1().min_h(0).px(sz(12)).pb(sz(10)).overflow_y_scrollbar().text_size(sz(13))
         .track_scroll(this.scroll)
         // Each message keyed by what it is, not where it sits: the chat is the last 30 turns, so a new turn shifts
         // every position, and position keys made every message lay out again, jumping the scroll up.
@@ -1392,15 +1369,12 @@ export default class Tasks extends View {
             .when(g.to === "drovr-orchestrator" && this.view.kind === "task", (x) => x.child(div().text_size(sz(11)).text_color(c.accent).child(`▸ ${this.view.name}`)))
             .child(g.text))))
         .child(div().id("view-end").h(1))
-        ))
+        )
       // The agent's own screen while it is stuck on a question or an approval, with keys to answer it.
-      .when(asking && !this.term, (el) => el.child(v_flex().mx(10).mt(6).p(8).rounded(6).bg(c.chrome).border_1().border_color(c.accent)
+      .when(asking, (el) => el.child(v_flex().mx(10).mt(6).p(8).rounded(6).bg(c.chrome).border_1().border_color(c.accent)
         .child(div().font_family("monospace").text_size(sz(11)).text_color(c.muted).children(lines.slice(-14).map((l) => div().child(l))))
         .child(h_flex().pt(6).gap(4).flex_wrap()
           .children(["1", "2", "3", "y", "n", "enter", "esc", "up", "down"].map((k) => small(`key-${k}`, k, (cx) => this.keys(k, cx)))))))
-      // Keys the terminal may want that a line of text can't give it.
-      .when(this.term, (el) => el.child(h_flex().px(sz(10)).pt(sz(6)).gap(4).flex_wrap()
-        .children(["esc", "enter", "up", "down", "tab", "ctrl+c", "1", "2", "3", "y", "n"].map((k) => small(`tkey-${k}`, k, (cx) => this.keys(k, cx))))))
       .when(!!this.said, (el) => el.child(div().px(12).py(4).text_size(sz(12)).text_color(c.blocked).child(this.said)))
       .when(!!this.paneSaid, (el) => el.child(div().px(12).py(4).text_size(sz(12)).text_color(c.blocked).child(this.paneSaid)))
       .when(!!this.models[this.to]?.said, (el) => el.child(div().px(12).py(4).text_size(sz(12)).text_color(c.blocked).child(this.models[this.to].said)))
@@ -1412,30 +1386,29 @@ export default class Tasks extends View {
             .child(div().child(`image ${n + 1}`))
             .child(div().id(`unpaste-${n}`).cursor_pointer().text_color(c.dim).hover((x) => x.text_color(c.foreground))
               .on_click((_e, cx) => { this.images.splice(n, 1); cx.notify(); }).child("×"))))))
-        // In the terminal view the box types into the terminal: its prompt says so, in the accent colour.
-        .child(h_flex().w_full().px(sz(8)).py(sz(6)).items_start().rounded(4).bg(c.hover).when(this.term, (x) => x.border_1().border_color(c.accent))
-          .child(div().flex_none().pr(sz(8)).pt(sz(2)).text_color(this.term ? c.accent : c.dim).child(this.term ? ">_" : "›"))
+        .child(h_flex().w_full().px(sz(8)).py(sz(6)).items_start().rounded(4).bg(c.hover)
+          .child(div().flex_none().pr(sz(8)).pt(sz(2)).text_color(c.dim).child("›"))
           .child(div().flex_1().min_w(0).child(Textarea.new(this.input).w_full().bg(c.hover).text_size(sz(13)).text_color(c.foreground))))
-        .child(h_flex().px(sz(2)).gap(sz(8)).items_center().text_size(sz(11.5)).text_color(c.dim)
-          .children(this.agents.map((a) => div().id(`to-${a.terminal}`).cursor_pointer()
-            .text_color(a.terminal === this.to ? c.accent : c.dim).hover((x) => x.text_color(c.foreground))
-            .on_click((_e, cx) => { this.to = a.terminal; this.screen = ""; this.termText = ""; this.termStick = true; this.loadView(cx); if (this.term) this.readTerm(cx); cx.notify(); }).child(a.role)))
+        // Under the box, what you can do with this message and this agent, as buttons. Who it goes to, what each agent
+        // is doing, and chat or live are in the bar along the pane's bottom edge (./header), which stays when the live
+        // terminal fills the tab; outside the drovr layout there is no such bar, so they are here instead.
+        .child(h_flex().px(sz(2)).gap(sz(6)).items_center().flex_wrap().text_size(sz(11.5)).text_color(c.dim)
+          .when(!bar, (el) => el
+            .children(this.agents.map((a) => btn(`to-${a.terminal}`, a.role, (cx) => { this.to = a.terminal; this.screen = ""; this.loadView(cx); }, a.terminal === this.to)))
+            .when(!!state, (el) => el.child(div().text_color(state === "working" ? c.accent : state === "blocked" ? c.blocked : c.dim).child(state))))
           // From a task, the orchestrator gets the message about that task: shown as "▸ task" beside it.
           .when(this.to === "drovr-orchestrator" && this.view.kind === "task", (el) => el.child(div().text_color(c.muted).child(`▸ ${this.view.name}`)))
-          .when(!!(state || model || this.models[this.to]?.data), (el) => el.child(div().text_color(c.dim).child("·")))
-          .when(!!state, (el) => el.child(div().text_color(state === "working" ? c.accent : state === "blocked" ? c.blocked : c.dim).child(state)))
-          .when(!!(model || this.models[this.to]?.data), (el) => el.child(this.modelPicker(c, sz, model, state)))
+          // Your own session's model is yours to change there: shown, with a tag saying whose it is, not as a picker.
+          .when(!!this.task?.adopted && this.to !== "drovr-orchestrator", (el) => el
+            .when(!!model, (x) => x.child(div().text_color(c.muted).child(model)))
+            .child(div().px(sz(6)).rounded(4).bg(c.hover).text_size(sz(10.5)).text_color(c.muted).child("your session")))
+          .when(!(this.task?.adopted && this.to !== "drovr-orchestrator") && !!(model || this.models[this.to]?.data), (el) => el.child(this.modelPicker(c, sz, model, state, btnLook)))
           .child(div().flex_1())
           // Mid-turn, Enter sends now to an agent and waits for the orchestrator; this button is the other choice.
-          .when(state === "working" && !this.term, (el) => el
+          .when(state === "working", (el) => el
             .child(this.holdsByDefault()
-              ? small("view-now", "send now", (cx) => this.send(cx, true))
-              : small("view-wait", "send when done", (cx) => this.send(cx, false))))
-          .when(!this.term, (el) => el.child(small("view-notes", "notes", () => { this.notes = !this.notes; this.atEnd = false; }, this.notes)))
-          .when(this.term, (el) => el.child(small("view-live", "live ↗", () => this.peek())))
-          // The one switch: this agent's chat, or its terminal.
-          .child(h_flex().gap(1).p(1).rounded(5).bg(c.hover)
-            .child(small("view-mode-chat", "chat", (cx) => this.setTerm(false, cx), !this.term))
-            .child(small("view-mode-term", ">_", (cx) => this.setTerm(true, cx), this.term)))));
+              ? btn("view-now", "Send now", (cx) => this.send(cx, true))
+              : btn("view-wait", "Send when done", (cx) => this.send(cx, false))))
+          .child(btn("view-notes", `${this.notes ? "☑" : "☐"} notes`, () => { this.notes = !this.notes; this.atEnd = false; }, this.notes))));
   }
 }

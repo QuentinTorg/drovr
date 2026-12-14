@@ -87,7 +87,7 @@ if lists is None:
     sys.exit("drovr: this version's main layout has no 'sidebar-lists'; add a block with {\"mod\": \"drovr\"} to a layout yourself")
 spaces = [c for c in lists["children"] if c.get("id") == "spaces"]
 lists["children"] = [{"id": "drovr", "type": "block", "size": {"weight": 2}, "min": 90, "content": {"mod": "drovr"}}] + spaces
-# Each pane's header is drovr's: in a task's tab just its folder, as the chat pane switches chat and terminal itself.
+# Each pane's header is drovr's, along its bottom: in a task's tab the bar for its agents and Chat | Live.
 def tab_blocks(node):
     if (node.get("content") or {}).get("tab"):
         yield node
@@ -95,9 +95,10 @@ def tab_blocks(node):
         yield from tab_blocks(child)
 for block in tab_blocks(layout):
     pane = block["content"].setdefault("pane", {})
-    header = pane.setdefault("header", {"height": 30, "position": "top", "reveal": "always"})
+    header = pane.setdefault("header", {"height": 30, "position": "bottom", "reveal": "always"})
     header["content"] = {"mod": "drovr-pane"}
     header["reveal"] = "always"
+    header["position"] = "bottom"  # under the chat's box, and still there when an agent's live terminal fills the tab
     pane["lone"] = True  # a zoomed tab shows one pane: it still needs the switch
 (layouts / "drovr.json").write_text(json.dumps(layout, indent=2) + "\n")
 PY

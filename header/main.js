@@ -1,10 +1,10 @@
-// drovr's pane header, drawn on every pane of the `drovr` layout (see ./install). In a task's tab, where the chat pane
-// fills the tab and switches between chat and terminal itself, it shows only the task's folder. Elsewhere it is a
-// plain header: the program, name, folder and status, and on hover the split, zoom and close buttons. Props from the app: { pane, terminal }.
+// drovr's pane header, drawn along the bottom of every pane of the `drovr` layout (see ./install). In a task's tab it
+// is the bar for talking to its agents: who the chat's box writes to, and Chat | Live. Elsewhere it is a plain
+// header: the program, name, folder and status, and on hover the split, zoom and close buttons. Props from the app: { pane, terminal }.
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { panes, props, run, theme, home } from "herdr";
+import { panes, props, run, theme, home, shared, setShared } from "herdr";
 
 const CHAT = "drovr"; // the chat pane is the drovr mod
 
@@ -12,6 +12,15 @@ function folder(cwd) {
   if (!cwd) return "";
   const h = home();
   return cwd === h ? "~" : cwd.startsWith(h + "/") ? "~" + cwd.slice(h.length) : cwd;
+}
+
+// Show only this pane of its tab: un-zoom whichever other pane fills it, zoom this one, give it the keyboard.
+// The chat pane keeps the tab that way unless a choice was just made (drovr-toggled).
+function fill(tab, pane) {
+  setShared(`drovr-toggled:${tab}`, Date.now());
+  for (const p of panes()) if (p.tab === tab && p.zoomed && p.pane !== pane) run("pane.zoom", { pane: p.pane });
+  if (!panes().find((p) => p.pane === pane)?.zoomed) run("pane.zoom", { pane });
+  run("pane.focus", { pane });
 }
 
 export default class Header extends View {
@@ -36,16 +45,56 @@ export default class Header extends View {
     const chat = tab.find((x) => x.mod === CHAT);
     const terms = tab.filter((x) => x.terminal);
     const bar = h_flex().id(`dh-${p.pane}`).size_full().px(10).gap(8).items_center().bg(t.background)
-      .border_b(1).border_color(t.border).text_size(12)
+      .border_t(1).border_color(t.border).text_size(12)
       .on_hover((hovered, cx) => { this.hovered = hovered; cx.notify(); });
     const status = (el, st) => el
       .when(st === "working", (x) => x.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
       .when(st === "blocked", (x) => x.child(div().flex_none().px(6).h(18).flex().items_center().rounded(5).bg(t.blocked + "26")
         .text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")));
 
-    // A task's tab: its chat pane fills it, with the chat | terminal switch at its bottom beside the agents. Here just
-    // where its work is.
-    if (chat && terms.length) return bar.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(folder(terms[0].cwd)));
+    // A task's tab: one bar along the bottom of whichever pane fills it, the chat or an agent's live terminal. Who the
+    // box writes to, each with what it is doing, then Chat | Live. In Live that agent's real terminal fills the tab
+    // and the box goes; Chat brings it back. The chat pane tells the bar its agents (drovr-bar) and takes picks back
+    // (drovr-to). The orchestrator isn't in the tab: its live terminal opens over the tab instead.
+    if (chat && terms.length) {
+      const info = shared(`drovr-bar:${p.tab}`) ?? { agents: [] };
+      const zoomed = tab.find((x) => x.zoomed);
+      const live = !!zoomed?.terminal;
+      const liveAgent = live ? info.agents.find((a) => a.address === zoomed.terminal) : null;
+      const to = liveAgent?.terminal ?? info.to;
+      const goLive = (a) => {
+        const pane = a?.address && tab.find((x) => x.terminal === a.address);
+        if (pane) fill(p.tab, pane.pane);
+        else if (a?.address) try { run("terminal.peek", { terminal: a.address }); } catch {}
+      };
+      const pick = (a, cx) => {
+        cx.stop_propagation();
+        setShared(`drovr-to:${p.tab}`, { to: a.terminal, at: Date.now() });
+        if (live) goLive(a);
+        cx.notify();
+      };
+      const chip = (a) => {
+        const on = a.terminal === to;
+        return h_flex().id(`dh-to-${p.pane}-${a.terminal}`).flex_none().gap(5).items_center().px(8).h(20).rounded(5).border_1()
+          .border_color(on ? t.accent : t.border).bg(on ? t.selected : t.chrome).text_color(on ? t.foreground : t.muted)
+          .cursor_pointer().hover((x) => x.bg(t.hover).text_color(t.foreground))
+          .on_click((_e, cx) => pick(a, cx))
+          // What it is doing, on its own button: turning while it works, a red ? while it asks you something.
+          .when(a.state === "working", (x) => x.child(svg("mods/workspace-chrome/spinner.svg").size(11).flex_none().text_color(t.working).spin(900)))
+          .when(a.state === "blocked", (x) => x.child(div().flex_none().font_semibold().text_color(t.blocked).child("?")))
+          .child(a.role);
+      };
+      const seg = (id, label, on, fn) => div().id(id).flex_none().px(10).h(20).flex().items_center().rounded(4).cursor_pointer()
+        .text_color(on ? t.foreground : t.muted).when(on, (x) => x.bg(t.selected)).hover((x) => x.bg(t.hover))
+        .on_click((_e, cx) => { cx.stop_propagation(); fn(); cx.notify(); }).child(label);
+      return h_flex().id(`dh-${p.pane}`).size_full().px(10).gap(6).items_center().bg(t.background)
+        .border_t(1).border_color(t.border).text_size(12)
+        .children(info.agents.map(chip))
+        .child(div().flex_1())
+        .child(h_flex().flex_none().gap(1).p(1).rounded(5).border_1().border_color(t.border)
+          .child(seg(`dh-chat-${p.pane}`, "Chat", !live, () => { fill(p.tab, chat.pane); setShared(`drovr-focus:${p.tab}`, Date.now()); }))
+          .child(seg(`dh-live-${p.pane}`, "Live", live, () => goLive(info.agents.find((a) => a.terminal === to)))));
+    }
 
     const prog = p.program;
     const pic = prog?.icon ? (prog.tint ? svg(prog.icon).size(14).flex_none().text_color(t.dim) : image(prog.icon).w(14).h(14).flex_none()) : null;
