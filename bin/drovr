@@ -102,8 +102,11 @@ def allowed():
     return {
         "review": "The review loop runs without me: the orchestrator sends finished work to the reviewer and the reviewer's findings "
                   "back to the author, until the reviewer has nothing left.",
-        "merge": "The orchestrator may merge this task's pull requests, with `drovr merge <task> <its url>`"
-                 + ("" if how == "rebase" else ", which keeps nothing in the message but the pull request's title")
+        # Said outright: agents are often told elsewhere not to take a draft out of draft or merge without the
+        # person's word, and without this they took the switch for something less than that and left it.
+        "merge": "The person has said you may merge this task's pull requests, drafts included: merge with `drovr merge <task> <its url>`, "
+                 "which takes a draft out of draft first"
+                 + ("" if how == "rebase" else " and keeps nothing in the message but the pull request's title")
                  + ". Merge only a pull request "
                  "whose base is the repo's default branch, and only once its review has passed and its checks, if the repo has any, pass. "
                  "Do not delete branches. In a stack, merge the bottom one; then have the author point the next pull request at the "
@@ -2362,11 +2365,17 @@ def cmd_merge(a):
     if len(urls) > 1:  # the same number in the repo and a submodule: a merge can't be undone, so never guess
         sys.exit(f"drovr: '{task['id']}' has more than one #{a.pr}; give its URL: {', '.join(urls)}")
     url = urls[0]
+    # Asked of GitHub now: the task's record of it can be minutes old.
+    pr = json.loads(sh("gh", "pr", "view", url, "--json", "title,isDraft").stdout)
+    # GitHub won't merge a draft. Merging is allowed, which is the person's word to take it out of draft too.
+    if pr.get("isDraft"):
+        r = sh("gh", "pr", "ready", url, check=False, timeout=60)
+        if r.returncode:
+            sys.exit(f"drovr: gh could not take {url} out of draft: {(r.stderr or r.stdout).strip()}")
     how = settings()["method"]
     cmd = ["gh", "pr", "merge", url, f"--{how}"]
     if how != "rebase":  # a rebase keeps each commit's own message
-        title = sh("gh", "pr", "view", url, "--json", "title", "-q", ".title").stdout.strip()
-        cmd += ["--subject", title, "--body", ""]
+        cmd += ["--subject", pr["title"].strip(), "--body", ""]
     r = sh(*cmd, check=False, timeout=120)
     if r.returncode:
         sys.exit(f"drovr: gh could not merge {url}: {(r.stderr or r.stdout).strip()}")
