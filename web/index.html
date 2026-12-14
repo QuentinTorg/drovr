@@ -171,7 +171,13 @@
   .btn.mergego { background:#238636; color:#fff; font-weight:600; padding:8px 16px; } .btn.mergego.muted { background:#30363d; color:var(--fg); }
   .btn.mergego.danger { background:#da3633; } .btn[disabled] { opacity:.6; }
   .thumbwrap { display:block; margin:6px 0; } .thumb { max-width:min(100%, 360px); max-height:260px; border-radius:8px; border:1px solid var(--line); display:block; }
-  .mdimg { max-width:100%; border-radius:8px; border:1px solid var(--line); display:block; margin:6px 0; }
+  .mdimg { max-width:100%; border-radius:8px; border:1px solid var(--line); display:block; margin:6px 0; cursor:zoom-in; }
+  #viewer { position:fixed; inset:0; z-index:50; background:rgba(0,0,0,.92); }
+  #viewer[hidden] { display:none; }
+  #viewer .pan { position:absolute; inset:0; overflow:auto; display:flex; padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
+  #viewer img { margin:auto; max-width:100%; max-height:100%; object-fit:contain; cursor:zoom-in; }
+  #viewer.full img { max-width:none; max-height:none; cursor:zoom-out; }
+  #viewer button { position:absolute; z-index:1; top:calc(env(safe-area-inset-top) + 8px); right:12px; width:40px; height:40px; border-radius:50%; background:rgba(40,40,40,.8); color:#fff; border:0; font-size:22px; }
   .fileimg { max-width:100%; border-radius:8px; border:1px solid var(--line); display:block; margin:0 auto; }
   .seclabel { font-size:15px; font-weight:600; margin:22px 0 4px; display:flex; gap:8px; align-items:baseline; }
   label.chk { display:flex; gap:6px; align-items:center; }
@@ -255,7 +261,7 @@ function md(text, prs = [], task = null, repo = null) {
     const ok = /^https:\/\/[^/\s"'<>]+\/[^/\s"'<>]+\/[^/\s"'<>]+\/(blob|raw)\/[^\s"'<>]+$/.test(src);
     if (!/^https?:\/\//i.test(src)) return "<p>image</p>"; // a link only to a web address, never javascript: or the like
     if (!task || !ok) return `<p><a href="${esc(src)}" target="_blank" rel="noopener">image</a></p>`;
-    return `<p><a href="${esc(src)}" target="_blank" rel="noopener"><img class="mdimg" loading="lazy" alt="image" src="/api/repoimg?task=${encodeURIComponent(task)}&amp;url=${encodeURIComponent(src)}" onerror="this.replaceWith(this.alt)"></a></p>`;
+    return `<p><img class="mdimg" data-act="viewimg" loading="lazy" alt="image" src="/api/repoimg?task=${encodeURIComponent(task)}&amp;url=${encodeURIComponent(src)}" onerror="this.replaceWith(this.alt)"></p>`;
   };
   const aside = (src) => `\n\n\u0001${imgs.push(src) - 1}\u0001\n\n`;
   const setAside = (s) => s.replace(/\u0001/g, "") // none but these
@@ -989,6 +995,7 @@ document.addEventListener("click", async (ev) => {
   if (!b) return;
   const d = b.dataset, r = route();
   switch (d.act) {
+    case "viewimg": viewImage(b.src); break;
     case "open": S.open = S.open === d.task ? null : d.task; S.confirm = null; if (window.innerWidth >= 900 && S.open) go(d.task); render(); break;
     case "chat": go(d.task); break;
     case "orch": go("orchestrator"); break;
@@ -1222,6 +1229,18 @@ async function pasteFrom(reading) {
     if (!n) throw new Error("no image on the clipboard");
   } catch (e) { S.err = e.name === "NotAllowedError" ? "clipboard not allowed" : e.message; renderChat(); }
 }
+// An image in a pull request, seen whole: tapped, it fills the screen; tapped again, it is shown at its own size, to
+// pan around in; tapping beside it, or ×, closes it. Outside the chat, so a redraw doesn't close it.
+document.body.insertAdjacentHTML("beforeend", '<div id="viewer" hidden><button type="button" aria-label="close">×</button><div class="pan"><img alt=""></div></div>');
+function viewImage(src) {
+  const v = $("#viewer"), img = v.querySelector("img");
+  img.src = src; v.classList.remove("full"); v.hidden = false;
+}
+$("#viewer").addEventListener("click", (ev) => {
+  const v = $("#viewer");
+  if (ev.target.tagName === "IMG") v.classList.toggle("full");
+  else { v.hidden = true; v.querySelector("img").removeAttribute("src"); }
+});
 // The picker lives outside the chat, so a redraw while it is open cannot lose what you pick.
 document.body.insertAdjacentHTML("beforeend", '<input type="file" id="pick" accept="image/*" multiple hidden>');
 $("#pick").addEventListener("change", (ev) => { [...ev.target.files].forEach(attach); ev.target.value = ""; });
