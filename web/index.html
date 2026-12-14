@@ -1311,6 +1311,9 @@ document.addEventListener("focusin", (ev) => { if (ev.target.id === "box" && S.t
 // The question, focused: the keys that answer it go to the terminal, as they would typed there.
 document.addEventListener("keydown", (ev) => {
   if (!ev.target.closest?.("#chat .asking") || ev.ctrlKey || ev.altKey || ev.metaKey || ev.isComposing) return;
+  // Enter or Space on one of its buttons (an option, a key) is a press of that button, as the browser would make it:
+  // the agent gets the option you're on, not the one its own marker is on.
+  if ((ev.key === "Enter" || ev.key === " ") && ev.target.matches?.("button")) return;
   const k = { ArrowUp: "up", ArrowDown: "down", Enter: "enter", Escape: "esc" }[ev.key] ?? (/^[0-9]$/.test(ev.key) ? ev.key : null);
   // Any other letter starts a message: into the box, where the key itself lands.
   if (!k) { if (ev.key.length === 1 && $("#box") && !$("#box").disabled) $("#box").focus(); return; }
