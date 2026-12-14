@@ -42,9 +42,10 @@ for kv in (
 
 STATUS_SCHEMA = {
     "type": "object", "additionalProperties": False,
-    "required": ["ask", "next", "summary", "reviews", "ready", "prs"],
+    "required": ["ask", "next", "step", "summary", "reviews", "ready", "prs"],
     "properties": {
         "ask": {"type": "string"},
+        "step": {"type": "string", "enum": ["review", "other"]},
         "ready": {"type": "boolean"},
         "next": {"type": "string", "enum": ["you", "orchestrator", "author", "reviewer", "nobody"]},
         "summary": {"type": "string"},
@@ -1026,7 +1027,10 @@ def refresh(task_id, settle, tries=2, force=False):
     # The newest message by when it was sent, not by when its turn ended: a long turn would hide a later message.
     asks = [m for t in turns for m in t["msgs"] if m["kind"] == "to" and m["to"] != "orchestrator" and m["from"] in ("person", "orchestrator")]
     last = max(asks, key=lambda m: _epoch(m["ts"] or ""))["from"] if asks else None
-    if status["next"] == "orchestrator" and last == "person":
+    # Except the review loop's own hand-offs where the person has switched it on: work to the reviewer and findings
+    # back are what the switch is for, and push no plan of the orchestrator's into the conversation.
+    loop = "review" in (task.get("allow") or []) and status.get("step") == "review"
+    if status["next"] == "orchestrator" and last == "person" and not loop:
         status["next"] = "you"
     if task.get("adopted") and status["next"] == "orchestrator":  # an adopted session is never stepped on: what it needs goes to the person
         status["next"] = "you"
