@@ -682,7 +682,6 @@ export default class Tasks extends View {
               // Nothing runs on its own on an adopted session: no switches for it.
               .when(!t.adopted, (x) => x.child(toggle("review", "auto review")).child(toggle("merge", "may merge")))
               // In their place on your own session, a tag saying whose it is: why there is nothing to switch.
-              .when(!!t.adopted, (x) => x.child(div().flex_none().px(6).rounded(4).bg(c.hover).text_size(10.5).text_color(c.muted).child("your session")))
               .child(div().flex_1())
               // An adopted session parks too: set aside in the list while it carries on, its status no longer read.
               .when(live && t.mark !== "parked", (x) => x.child(quiet(`park-${t.key}`, "park", c.dim, (cx) => this.act(t, "park", cx))))
@@ -885,6 +884,9 @@ export default class Tasks extends View {
         if (want && want.at !== this.wantAt) {
           this.wantAt = want.at;
           if (want.to !== this.to && this.agents.some((a) => a.terminal === want.to)) { this.to = want.to; this.screen = ""; this.loadView(cx); cx.notify(); }
+          // Picked in the bar, a view of its own that a click may give the keyboard to: back to the box, while the chat
+          // fills the tab, so you can type to the one you just picked.
+          if (this.inSight() && this.mine()?.zoomed) this.input.focus();
         }
       }
       // A chat pane just split off for openChat names and fills its tab itself, since openChat couldn't see it yet.
@@ -1637,11 +1639,7 @@ export default class Tasks extends View {
             .when(!!state, (el) => el.child(div().text_color(state === "working" ? c.accent : state === "blocked" ? c.blocked : c.dim).child(state))))
           // From a task, the orchestrator gets the message about that task: shown as "▸ task" beside it.
           .when(this.to === "drovr-orchestrator" && this.view.kind === "task", (el) => el.child(div().text_color(c.muted).child(`▸ ${this.view.name}`)))
-          // Your own session's model is yours to change there: shown, with a tag saying whose it is, not as a picker.
-          .when(!!this.task?.adopted && this.to !== "drovr-orchestrator", (el) => el
-            .when(!!model, (x) => x.child(div().text_color(c.muted).child(model)))
-            .child(div().px(sz(6)).rounded(4).bg(c.hover).text_size(sz(10.5)).text_color(c.muted).child("your session")))
-          .when(!(this.task?.adopted && this.to !== "drovr-orchestrator") && !!(model || this.models[this.to]?.data), (el) => el.child(this.modelPicker(c, sz, model, state, btnLook)))
+          .when(!!(model || this.models[this.to]?.data), (el) => el.child(this.modelPicker(c, sz, model, state, btnLook)))
           .child(div().flex_1())
           // Mid-turn, Enter sends now to an agent and waits for the orchestrator; this button is the other choice.
           .when(state === "working", (el) => el
