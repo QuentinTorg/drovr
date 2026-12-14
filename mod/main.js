@@ -5,8 +5,8 @@
 // The orchestrator shows only when you click it, in a window of its own over everything, named with its machine.
 // The data is `drovr ls --json`, asked of this computer and every connected machine.
 
-import { View, div, image, svg } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, ScrollHandle, Popover } from "gpui-base";
+import { View, div, image, svg, list } from "gpui-kit";
+import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, ScrollHandle, Popover, Scrollbar } from "gpui-base";
 import { exec, spaces, machines, focused, run, theme, window, checking, props, panes, terminals, terminalRows, shared, setShared, settings, layout, openOverlay, closeOverlay, home } from "herdr";
 
 const EVERY = 4000; // ms between looks; reading the records costs no model call
@@ -219,6 +219,26 @@ function place(t) {
 // Through Herdr when there's a context: it asks the desktop properly, so the browser comes to the front. A browser
 // started by xdg-open as a program of its own is kept behind the window you are in (GNOME's focus guard).
 const openUrl = (url, cx) => /^https?:\/\//i.test(url) && (cx?.open_url ? cx.open_url(url) : exec(opener(), [url]).catch(() => {}));
+// A pull request's link opens drovr's own view of it (see popPR), fetched on `on`, the machine whose gh knows that
+// server; anything else, and a pull request that can't be shown, the browser.
+const PR_LINK = /^https?:\/\/[^/]+\/[^/]+\/[^/]+\/pull\/\d+\/?$/i;
+const openLink = (url, cx, on = null, prs = []) => (PR_LINK.test(url) && !popPR(url.replace(/\/$/, ""), on, prs) ? true : openUrl(url, cx));
+
+// A pull request in a dialog over everything, drawn as the phone page draws it: title and state, description, checks,
+// review and conflicts, files, and the diff. One at a time, like the orchestrator's window. Null, or what went wrong.
+function popPR(url, on, prs = []) {
+  try {
+    const before = shared("drovr-pr-dialog");
+    if (before) try { closeOverlay(before); } catch {} // already closed (a click outside it)
+    setShared("drovr-pr-dialog", openOverlay({ kind: "dialog", width: 0.7, height: 0.85,
+      layout: { type: "column", children: [{ type: "block", content: { mod: "drovr", props: { prView: { url, on, prs } } } }] } }));
+  } catch (e) { return `can't open it: ${e?.message ?? e}`; }
+  return null;
+}
+const PR_FIELDS = "title,body,state,isDraft,author,baseRefName,headRefName,reviewDecision,latestReviews,statusCheckRollup,mergeable,additions,deletions,files,url,number";
+// A check's result as the phone page reads it: ok, bad, or still waiting.
+const checkResult = (k) => k.__typename === "StatusContext" ? (k.state === "SUCCESS" ? "ok" : k.state === "FAILURE" || k.state === "ERROR" ? "bad" : "wait")
+  : k.status !== "COMPLETED" ? "wait" : ["SUCCESS", "NEUTRAL", "SKIPPED"].includes(k.conclusion) ? "ok" : "bad";
 
 // "#599" -> its link, for numbers only one of the task's pull requests has: a task with pull requests in several
 // repos can have two #30s, and a bare number can't say which.
@@ -296,6 +316,8 @@ export default class Tasks extends View {
     if (this.home) return;
     this.bar = props()?.orchBar ?? null; // the title bar of the orchestrator's window
     if (this.bar) return;
+    this.pr = props()?.prView ?? null; // a pull request's window (see popPR)
+    if (this.pr) { if (!checking()) this.loadPR(cx); return; }
     // drovr's row at the foot of the sidebar, beside Herdr's own Settings (see ./install), and the window it opens:
     // the settings were a fold at the end of the task list, easy to lose under a long list.
     this.footer = !!props()?.footer;
@@ -604,6 +626,94 @@ export default class Tasks extends View {
     });
   }
 
+  // Fetched on the machine that named it, once; "↻" fetches again.
+  async loadPR(cx) {
+    const { url, on } = this.pr;
+    this.prBusy = true; cx.notify();
+    try {
+      const r = await exec("gh", ["pr", "view", url, "--json", PR_FIELDS], { on, timeout: 60000 });
+      if (r.code !== 0) throw new Error(r.stderr.trim().split("\n")[0] || "gh pr view failed");
+      const pr = JSON.parse(r.stdout);
+      // The diff on its own: one that can't be fetched (too big, too slow) still leaves the rest to read.
+      try {
+        const d = await exec("gh", ["pr", "diff", url, "--color", "never"], { on, timeout: 90000 });
+        const limit = 600000; // enough for a reviewable change; the rest is cut, and said so
+        pr.diff = d.code === 0 ? d.stdout.slice(0, limit).replace(/\n$/, "").split("\n") : [];
+        pr.diffCut = d.code === 0 && d.stdout.length > limit;
+        pr.diffError = d.code === 0 ? null : d.stderr.trim().split("\n")[0] || "gh pr diff failed";
+      } catch (e) { pr.diff = []; pr.diffCut = false; pr.diffError = String(e?.message ?? e); }
+      this.prData = pr; this.prErr = null;
+    } catch (e) { this.prErr = String(e?.message ?? e); }
+    this.prBusy = false; cx.notify();
+  }
+
+  renderPR() {
+    const c = theme(), d = this.prData, { url, on, prs } = this.pr;
+    const close = () => { const id = props()?.overlay; if (id) closeOverlay(id); };
+    const btn = (id, label, fn, tip) => div().id(id).flex_none().px(6).rounded(4).cursor_pointer().text_color(c.dim)
+      .hover((el) => el.bg(c.hover).text_color(c.foreground)).when(!!tip, (el) => el.tooltip(tip)).on_click((_e, cx) => fn(cx)).child(label);
+    const [label, color] = !d ? ["", c.dim] : d.state === "MERGED" ? ["Merged", c.accent] : d.state === "CLOSED" ? ["Closed", c.blocked]
+      : d.isDraft ? ["Draft", c.dim] : ["Open", c.done];
+    const bar = h_flex().flex_none().h(36).px(12).gap(8).items_center().bg(c.chrome).border_b_1().border_color(c.border).text_size(12)
+      .child(div().flex_none().font_semibold().text_color(c.foreground).child(d ? `#${d.number}` : "Pull request"))
+      .when(!!d, (el) => el.child(div().flex_none().px(6).rounded(4).border_1().border_color(color).text_color(color).text_size(11).child(label)))
+      .child(div().flex_1().min_w(0).truncate().text_color(c.muted).child(d ? `${d.baseRefName} ← ${d.headRefName}` : url))
+      .child(btn("pr-reload", this.prBusy ? "…" : "↻", (cx) => { if (!this.prBusy) cx.spawn(async (cx) => this.loadPR(cx)); }, "fetch again"))
+      .child(btn("pr-browser", "↗", (cx) => openUrl(url, cx), "open in the browser"))
+      .child(btn("pr-close", "×", close));
+    const note = (text, col = c.dim) => div().px(16).py(12).text_size(13).text_color(col).child(text);
+    if (!d) return v_flex().size_full().bg(c.background).child(bar).child(note(this.prErr ? `GitHub could not be reached: ${this.prErr}` : "Fetching it…", this.prErr ? c.blocked : c.dim));
+    // Two views: what it is (a plain scroll, links live) and its diff (a list drawing only the rows on screen, which
+    // allows no handlers in them: so nothing to click there).
+    const diffOn = this.prTab === "diff";
+    const tab = (k, text) => div().id(`pr-tab-${k}`).flex_none().px(8).py(2).rounded(5).cursor_pointer().text_size(12)
+      .text_color((k === "diff") === diffOn ? c.foreground : c.dim).when((k === "diff") === diffOn, (el) => el.bg(c.selected))
+      .hover((el) => el.bg(c.hover)).on_click((_e, cx) => { this.prTab = k; cx.notify(); }).child(text);
+    const tabs = h_flex().flex_none().px(12).py(6).gap(4).border_b_1().border_color(c.border)
+      .child(tab("overview", "Overview")).child(tab("diff", `Diff · ${(d.files ?? []).length} files`))
+      .child(div().text_size(12).text_color(c.done).pl(6).child(`+${d.additions}`)).child(div().text_size(12).text_color(c.blocked).child(`−${d.deletions}`));
+    const card = (id, el) => div().px(16).pt(12).child(v_flex().id(id).p(10).gap(6).rounded(6).border_1().border_color(c.border).text_size(13).child(el));
+    const mark = { ok: ["✓", c.done], bad: ["✕", c.blocked], wait: ["●", c.dim], none: ["–", c.dim] };
+    const status = ([k, title, sub]) => h_flex().gap(8).items_start()
+      .child(div().flex_none().w(14).text_color(mark[k][1]).child(mark[k][0]))
+      .child(v_flex().flex_1().min_w(0).child(div().text_color(c.foreground).child(title)).when(!!sub, (el) => el.child(div().text_size(12).text_color(c.dim).child(sub))));
+    const checks = (d.statusCheckRollup ?? []).map(checkResult);
+    const failed = checks.filter((x) => x === "bad").length, running = checks.filter((x) => x === "wait").length;
+    const known = (prs ?? []).find((p) => p.url === d.url || p.url === url);
+    const overview = () => v_flex().id("pr-overview").flex_1().min_h(0).overflow_y_scrollbar().pb(16)
+      .child(div().px(16).pt(14).text_size(18).font_semibold().text_color(c.foreground).child(d.title))
+      .when(!!d.body, (el) => el.child(card("pr-desc", v_flex().gap(4)
+        .child(div().text_size(12).text_color(c.dim).child(d.author?.login ?? ""))
+        .child(TextView.markdown("pr-desc-md", mdLinked(d.body, prs ?? [])).selectable(true).on_link_click((u, cx) => openLink(u, cx, on, prs))))))
+      .when(d.state === "OPEN", (el) => el.child(card("pr-status", v_flex().gap(8)
+        .child(status(!checks.length ? ["none", "No checks"] : failed ? ["bad", "Checks failing", `${failed} failing${running ? `, ${running} running` : ""}`]
+          : running ? ["wait", "Checks running", `${running} of ${checks.length}`] : ["ok", "Checks passed"]))
+        .child(status(d.reviewDecision === "APPROVED" ? ["ok", "Approved"] : d.reviewDecision === "CHANGES_REQUESTED" ? ["bad", "Changes requested"]
+          : known?.review === "passed" ? ["ok", "Reviewer agent passed it"] : d.reviewDecision === "REVIEW_REQUIRED" ? ["wait", "Review required"] : ["none", "No review required"]))
+        .child(status(d.mergeable === "CONFLICTING" ? ["bad", "Conflicts"] : d.mergeable === "MERGEABLE" ? ["ok", "No conflicts"] : ["none", "Checking for conflicts"])))))
+      .child(card("pr-files", v_flex().gap(2)
+        .children((d.files ?? []).map((f, i) => h_flex().id(`pr-file-${i}`).gap(8).text_size(12).font_family("monospace")
+          .child(div().flex_1().min_w(0).truncate().text_color(c.foreground).child(f.path))
+          .child(div().flex_none().text_color(c.done).child(`+${f.additions}`)).child(div().flex_none().text_color(c.blocked).child(`−${f.deletions}`))))));
+    // Plain rows only, padding rather than margins (a row is measured on its own).
+    const lines = d.diff.filter((l) => !/^(\+\+\+|---|index |new file mode|deleted file mode|similarity|rename )/.test(l));
+    const row = (l) => {
+      const file = l.startsWith("diff --git"), hunk = l.startsWith("@@"), add = l.startsWith("+"), del = l.startsWith("-");
+      const text = div().px(16).whitespace_nowrap().overflow_hidden().font_family("monospace").text_size(12)
+        .when(file, (el) => el.py(4).bg(c.chrome).font_semibold().text_color(c.foreground))
+        .when(hunk, (el) => el.text_color(c.accent)).when(add, (el) => el.text_color(c.done)).when(del, (el) => el.text_color(c.blocked))
+        .when(!file && !hunk && !add && !del, (el) => el.text_color(c.muted))
+        .child(file ? l.replace(/^diff --git a\/(.*) b\/.*$/, "$1") : l || " ");
+      return file ? div().pt(10).child(text) : text;
+    };
+    const diff = () => !lines.length ? note(d.diffError ? `The diff could not be fetched: ${d.diffError}` : "No changes", d.diffError ? c.blocked : c.dim)
+      : v_flex().flex_1().min_h(0).relative()
+        .child(list("pr-diff", lines.length + (d.diffCut ? 1 : 0), (i) => `d${i}`,
+          (i) => i < lines.length ? row(lines[i]) : note("… the rest is cut; ↗ opens all of it")))
+        .child(Scrollbar.vertical("pr-diff").absolute().inset_0());
+    return v_flex().size_full().bg(c.background).child(bar).child(tabs).child(diffOn ? diff() : overview());
+  }
+
   // The orchestrator dialog's title bar: what it is and whose, the Chat | Terminal switch, and ×.
   renderBar() {
     const c = theme(), { on, mode, machine } = this.bar;
@@ -627,6 +737,7 @@ export default class Tasks extends View {
     if (this.footer) return this.renderFooter();
     if (this.home) return div().size_full().bg(theme().background);
     if (this.bar) return this.renderBar();
+    if (this.pr) return this.renderPR();
     const c = theme();
     const here = focused()?.tab; // the open task's row is lit while its tab is the shown one
     const orchs = orchestrators();
@@ -664,7 +775,7 @@ export default class Tasks extends View {
       .when(!OPEN(p), (el) => el.line_through())
       .hover((el) => el.underline())
       .tooltip([p.state, OPEN(p) && p.review === "passed" && "review passed", p.wait !== p.state && p.wait].filter(Boolean).join(", "))
-      .on_click((_e, cx) => { this.linked = Date.now(); cx.stop_propagation(); openUrl(p.url, cx); })
+      .on_click((_e, cx) => { this.linked = Date.now(); cx.stop_propagation(); openLink(p.url, cx, t.on ?? null, t.prs); })
       .child(label(t, p));
     // The whole word is the target, not just its text: padding all round, and the press is kept from the row.
     // A small, plain button for what is rarely done.
@@ -741,7 +852,7 @@ export default class Tasks extends View {
           .children(prs.map((p) => pr(t, p)))))
         .when(open && !!s.summary, (el) => el.child(div().pl(16).pt(3).text_size(12).text_color(c.muted)
           .child(TextView.markdown(`summary-${t.key}`, linked(s.summary, t.prs))
-            .on_link_click((url, cx) => { this.linked = Date.now(); cx.stop_propagation(); openUrl(url, cx); }))))
+            .on_link_click((url, cx) => { this.linked = Date.now(); cx.stop_propagation(); openLink(url, cx, t.on ?? null, t.prs); }))))
         // Its agents by role; a click on a running one goes to its terminal.
         .when(open, (el) => el.child(h_flex().pl(16).pt(3).gap(8).flex_wrap().text_size(11).text_color(c.dim)
           .when(!(t.agents ?? []).length, (x) => x.child("no agents"))
@@ -1829,7 +1940,8 @@ export default class Tasks extends View {
     // A turn still running counts in whole minutes, as it is only redrawn once a minute.
     const running = (a) => { const t = took(a); return !t || t.endsWith("s") && !t.includes("m") ? "" : ` for ${t.replace(/ \d+s$/, "")}`; };
     const gutter = (mark, color) => div().flex_none().w(sz(16)).text_color(color).child(mark);
-    const md = (i, text) => TextView.markdown(`msg-${i}`, mdLinked(text, this.task?.prs)).selectable(true).on_link_click((url, cx) => openUrl(url, cx));
+    const md = (i, text) => TextView.markdown(`msg-${i}`, mdLinked(text, this.task?.prs)).selectable(true)
+      .on_link_click((url, cx) => openLink(url, cx, this.view.on ?? null, this.task?.prs));
     const keys = {};
     const keyOf = (m) => { const k = `${m.ts}|${m.kind}|${m.from ?? m.role ?? ""}`; keys[k] = (keys[k] ?? 0) + 1; return `${k}|${keys[k]}`; };
     const bubble = (m, i) => {
