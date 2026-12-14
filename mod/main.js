@@ -851,6 +851,9 @@ export default class Tasks extends View {
     this.input.set_soft_wrap(true);
     this.input.on("submit", (e, cx) => { if (!e?.shift) this.send(cx); });
     this.images = []; // pasted images, already beside the agent, named by path when the message goes
+    this.marks = {}; // by that path: its "[image N]" in the box, where the path goes when the message does
+    this.uploading = 0; // pastes still on their way to the agent; their markers are in the box already
+    this.pending = []; // and those markers, so a paste meanwhile never takes one of their numbers
     this.previews = {}; // by that path: a copy here, under Herdr's folder, the only place a mod can show an image from
     this.input.on("paste_other", (_e, cx) => this.pasteImage(cx)); // a paste with no text: maybe an image
     this.input.on("focus", () => { this.typing = true; });
@@ -858,7 +861,8 @@ export default class Tasks extends View {
     this.askFocus = cx.focus_handle(); // the question's card, which takes the arrows, Enter, Esc and digits for the agent
     // What's in the box outlives the panel: an update reinstalls it, which starts every pane again, and a half-written
     // message lost that way had to be typed again. Kept in shared state by pane, put back when it starts empty.
-    const draft = shared(this.draftKey());
+    // Without its images, though: they aren't kept with it, so their markers would go out as the words "[image N]".
+    const draft = shared(this.draftKey())?.replace(/ ?\[image \d+\]/g, "");
     if (draft) { this.input.set_value(draft); this.drafted = draft; }
     if (checking()) return;
     if (this.view.popout) this.focusUntil = Date.now() + 1500; // the window doesn't take the keyboard by itself
@@ -991,6 +995,19 @@ export default class Tasks extends View {
   pasteImage(cx) {
     const to = this.to === "drovr-orchestrator" ? this.orchTerminal() : this.to;
     if (!to) return;
+    // Its marker where the cursor is, at once, so the image goes out at the place you pasted it (see send), not wherever
+    // the cursor has got to by the time it reaches the agent's machine. Taken out again if no image arrives there.
+    // Numbered past every marker in the box and every image still pasted (its marker may have been deleted), so two
+    // images never share one.
+    const v = this.input.value(), sel = this.input.selected_range();
+    const used = [...[...v.matchAll(/\[image (\d+)\]/g)].map((x) => x[1]), ...this.images.map((p) => this.marks[p]?.match(/\d+/)?.[0]), ...(this.pending ?? []).map((m) => m.match(/\d+/)[0])];
+    const mark = `[image ${Math.max(0, ...used.map(Number).filter((n) => n > 0)) + 1}]`;
+    const at = Math.min(sel.start, v.length), end = Math.min(Math.max(sel.end, at), v.length);
+    const text = `${at && !/\s$/.test(v.slice(0, at)) ? " " : ""}${mark}${!/^\s/.test(v.slice(end)) ? " " : ""}`;
+    this.input.set_value(v.slice(0, at) + text + v.slice(end));
+    this.input.set_selected_range({ start: at + text.length, end: at + text.length });
+    this.uploading++;
+    (this.pending ??= []).push(mark); // its number taken while on its way, even if its marker is deleted meanwhile
     cx.spawn(async (cx) => {
       let local = "";
       try {
@@ -1009,11 +1026,15 @@ export default class Tasks extends View {
         if (put.code !== 0) throw new Error(put.stderr.trim() || "could not send the image");
         const there = JSON.parse(put.stdout).path;
         this.images.push(there);
+        this.marks[there] = mark;
         if (out[0]) this.previews[there] = out[0];
         this.said = null;
       } catch (e) {
         this.said = String(e?.message ?? e);
+        this.input.set_value(this.input.value().replace(new RegExp(` ?${mark.replace(/[[\]]/g, "\\$&")}`), "")); // no image: no marker
       } finally {
+        this.uploading--;
+        this.pending = (this.pending ?? []).filter((m) => m !== mark);
         if (local) exec("rm", ["-rf", local.replace(/\/[^/]*$/, "")]).catch(() => {});
       }
       cx.notify();
@@ -1181,8 +1202,21 @@ export default class Tasks extends View {
   send(cx, now = !this.holdsByDefault()) {
     // Pasted images go as their paths on the agent's machine, one per line, which agents open as images.
     const images = [...this.images];
-    const message = [this.input.value().trim(), ...images].filter(Boolean).join("\n");
+    // Each image at its marker, as its path on a line of its own (so the agent's tool still takes it as an image);
+    // one whose marker was typed over goes at the end, as before.
+    let typed = this.input.value().trim();
+    const rest = [];
+    for (const p of images) {
+      const m = this.marks[p], at = m ? typed.indexOf(m) : -1;
+      if (at < 0) { rest.push(p); continue; }
+      // A line break each side only where the marker wasn't already at one, so the rest keeps its spacing.
+      const before = typed.slice(0, at).replace(/[ \t]+$/, ""), after = typed.slice(at + m.length).replace(/^[ \t]+/, "");
+      typed = `${before}${before && !before.endsWith("\n") ? "\n" : ""}${p}${after && !after.startsWith("\n") ? "\n" : ""}${after}`;
+    }
+    const message = [typed.trim(), ...rest].filter(Boolean).join("\n");
     if (!message || !this.to) return;
+    // A marker whose image is still on its way would go as the words "[image N]".
+    if (this.uploading > 0) { this.said = "an image is still on its way to the agent; send once it shows above the box"; cx.notify(); return; }
     if (!now && this.state(this.to) === "working") { // kept here, out of the agent's prompt, until it finishes
       this.held = [...this.held, { to: this.to, text: message }];
       this.input.set_value(""); this.keepDraft(); // sent: not to come back after a reload
@@ -1197,7 +1231,11 @@ export default class Tasks extends View {
     // Messages go out one at a time, in order: Enter again while one is still going adds the next behind it.
     const shown = this.turnsOrch === (this.to === "drovr-orchestrator" || this.view.kind === "orchestrator") ? this.turns : [];
     const after = shown.flatMap((t) => t.msgs).filter((m) => m.kind === "to").map((m) => String(m.ts ?? "")).sort().pop() ?? "";
-    this.outbox = [...this.outbox, { to: this.to, text: message, typed: this.input.value().trim(), images, after }];
+    // typed: what to find in the agent's log once it lands, which has the paths, not the markers, so the first stretch
+    // of text between them; raw: the box as it was, to put back if it fails.
+    const raw = this.input.value().trim();
+    const typedPart = raw.split(/\[image \d+\]/).map((x) => x.trim()).find(Boolean) ?? "";
+    this.outbox = [...this.outbox, { to: this.to, text: message, typed: typedPart, raw, images, after }];
     this.input.set_value(""); this.keepDraft(); this.images = []; this.toEnd(3); // sent: not to come back after a reload
     cx.notify();
     this.flush(cx);
@@ -1221,7 +1259,7 @@ export default class Tasks extends View {
         this.outbox = this.outbox.filter((x) => x.to !== m.to);
         if (rest.length) this.held = [...this.held, ...[m, ...rest].map((x) => ({ to: x.to, text: x.text, failed: true }))];
         else if (m.to === this.to && !this.input.value().trim() && !this.images.length) {
-          this.input.set_value(m.typed); this.images = m.images; // back in the box, to change and send again
+          this.input.set_value(m.raw ?? m.typed); this.images = m.images; // back in the box, to change and send again
         } else {
           // You have moved on (another agent, or a new message): it waits with the held ones, where "send now",
           // × and a click to change it all work, rather than in a box now meant for something else.
@@ -1551,11 +1589,16 @@ export default class Tasks extends View {
       // (click to change), what that agent is doing, and its model.
       .child(v_flex().px(sz(10)).pt(sz(8)).pb(sz(8)).gap(sz(4)).border_t_1().border_color(c.input)
         .when(this.images.length > 0, (el) => el.child(h_flex().gap(sz(6)).flex_wrap().text_size(sz(11.5))
-          // Each as a small picture of itself, as on the phone page; just its number if there's no copy to show.
+          // Each as a small picture of itself, as on the phone page, named as its marker in the box; just the name if
+          // there's no copy to show.
           .children(this.images.map((p, n) => h_flex().gap(sz(4)).p(sz(3)).items_start().rounded(5).bg(c.hover).text_color(c.muted)
-            .child(this.previews[p] ? image(this.previews[p]).h(sz(72)).max_w(sz(180)).rounded(3) : div().px(sz(3)).child(`image ${n + 1}`))
+            .child(this.previews[p] ? image(this.previews[p]).h(sz(72)).max_w(sz(180)).rounded(3) : div().px(sz(3)).child(this.marks[p]?.slice(1, -1) ?? `image ${n + 1}`))
             .child(div().id(`unpaste-${n}`).px(sz(3)).cursor_pointer().text_color(c.dim).hover((x) => x.text_color(c.foreground))
-              .on_click((_e, cx) => { this.images.splice(n, 1); cx.notify(); }).child("×"))))))
+              .on_click((_e, cx) => {
+                const m = this.marks[p]; // its marker goes with it
+                if (m) this.input.set_value(this.input.value().replace(new RegExp(` ?${m.replace(/[[\]]/g, "\\$&")}`), ""));
+                this.images.splice(n, 1); cx.notify();
+              }).child("×"))))))
         .child(h_flex().w_full().px(sz(8)).py(sz(6)).items_start().rounded(4).bg(c.hover)
           .child(div().flex_none().pr(sz(8)).pt(sz(2)).text_color(c.dim).child("›"))
           .child(div().flex_1().min_w(0).child(Textarea.new(this.input).w_full().bg(c.hover).text_size(sz(13)).text_color(c.foreground))))

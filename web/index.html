@@ -225,7 +225,7 @@
 "use strict";
 // One page, two screens: the task list, and one task's chats (a tab per agent, the orchestrator, and + for another).
 // Where you are lives in the address (#t/<task>/<role>, #orchestrator) so back and reload keep it.
-const S = { models: {}, attach: [], tasks: [], orch: {}, held: {}, open: null, sort: localStorage.sort || "status", confirm: null, err: null,
+const S = { models: {}, attach: [], boxes: {}, tasks: [], orch: {}, held: {}, open: null, sort: localStorage.sort || "status", confirm: null, err: null,
             chat: [], chatKey: null, screen: "", notes: false, busy: false };
 const $ = (sel) => document.querySelector(sel);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -1222,10 +1222,25 @@ document.addEventListener("click", async (ev) => {
       if (f && now) switchModel(f.r, f.agent, d.act === "pick-model" ? d.v : now.model, d.act === "pick-effort" ? d.v : undefined);
       break;
     }
-    case "term": S.term = !S.term; S.mod = null; S.screen = ""; S.jump = true; renderChat(); loadScreen(); break;
+    case "term": {
+      // The terminal view has a box of its own: the message you were writing, and its images, wait for you in the chat
+      // rather than going into the terminal, and what you typed at the terminal waits there.
+      // Kept by chat, so one task's waiting message never turns up in another's box.
+      const box = $("#box"), at = `${r.task}/${shownRole(r)}:`;
+      S.boxes[at + (S.term ? "term" : "chat")] = box?.value ?? "";
+      S.term = !S.term; S.mod = null; S.screen = ""; S.jump = true; renderChat();
+      const now = $("#box");
+      // Taken out once it is back in the box: left saved, a message sent from here came back later (see routed).
+      if (now && !(S.term && S.direct)) { const k = at + (S.term ? "term" : "chat"); now.value = (S.boxes[k] ?? "").replaceAll(ZW, ""); delete S.boxes[k]; grow(now); }
+      loadScreen(); break;
+    }
     case "mod": S.mod = S.mod === d.key ? null : d.key; renderChat(); break;
     case "att-pick": $("#pick").click(); break; // the phone's own menu: photo library, camera, files
-    case "unattach": URL.revokeObjectURL(S.attach[d.i]?.url); S.attach.splice(Number(d.i), 1); renderChat(); break;
+    case "unattach": {
+      const a = S.attach[d.i], box = $("#box");
+      if (box && a?.mark) { box.value = unmark(box.value, a.mark); grow(box); } // its marker goes with it
+      URL.revokeObjectURL(a?.url); S.attach.splice(Number(d.i), 1); renderChat(); break;
+    }
     case "direct": S.direct = !!d.on; S.mod = null; S.err = null; renderChat(); $("#box")?.focus(); break;
     case "tkey": { // with ctrl or alt held, the named key goes with it
       const k = S.mod && !d.key.includes("+") ? `${S.mod}+${d.key}` : d.key;
@@ -1439,7 +1454,16 @@ document.addEventListener("submit", async (ev) => {
     try {
       // Attached images go as their paths on the computer, one per line, which agents open as images.
       const paths = await Promise.all(atts.map((a) => a.done));
-      const text = [typed, ...paths].filter(Boolean).join("\n");
+      // Each where its marker is; any whose marker was typed over, at the end, as before.
+      let text = typed;
+      const rest = [];
+      // A line break each side only where the marker wasn't already at one, so the rest of the text keeps its spacing.
+      atts.forEach((a, i) => {
+        if (!text.includes(a.mark)) { rest.push(paths[i]); return; }
+        text = text.replace(new RegExp(`[ \\t]*${a.mark.replace(/[[\]]/g, "\\$&")}[ \\t]*`), (m, at, all) =>
+          `${at && all[at - 1] !== "\n" ? "\n" : ""}${paths[i]}${at + m.length < all.length && all[at + m.length] !== "\n" ? "\n" : ""}`);
+      });
+      text = [text.trim(), ...rest].filter(Boolean).join("\n");
       // The plain Send (shown while the agent was idle) has no value: it follows the default, as Enter does. The
       // buttons are drawn when typing starts, so the agent may be working by the time it is tapped.
       await api("/api/send", { task: r.task === "orchestrator" ? null : r.task, to: agent.terminal, text, hold: ev.submitter?.value ? ev.submitter.value === "wait" : agent.role === "orchestrator" });
@@ -1473,8 +1497,22 @@ async function asUploadable(file) {
   c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
   return new Promise((ok) => c.toBlob(ok, "image/jpeg", 0.9));
 }
+// Each image leaves a marker, "[image 2]", in the box where the cursor was, and goes out at that place: its path on a
+// line of its own there (on its own line, so the agent's tool still takes it as an image), not all at the end.
+// Numbered past every marker in the box and every image still attached (its marker may have been deleted), so two
+// images never share one.
+const nextMark = (v) => `[image ${Math.max(0, ...[...v.matchAll(/\[image (\d+)\]/g), ...S.attach.map((a) => a.mark.match(/\d+/))].map((m) => Number(m[1] ?? m[0]))) + 1}]`;
+// One marker out of the box, and the space before it; numbers never repeat, so it is exactly that image's.
+const unmark = (v, mark) => v.replace(new RegExp(` ?${mark.replace(/[[\]]/g, "\\$&")}`), "");
 function attach(file) {
-  const a = { url: URL.createObjectURL(file), path: null };
+  const box = $("#box");
+  const a = { url: URL.createObjectURL(file), path: null, mark: nextMark(box?.value ?? "") };
+  if (box) {
+    const at = box.selectionStart ?? box.value.length, end = box.selectionEnd ?? at, v = box.value;
+    const text = `${at && !/\s$/.test(v.slice(0, at)) ? " " : ""}${a.mark}${!/^\s/.test(v.slice(end)) ? " " : ""}`;
+    box.setRangeText(text, at, end, "end");
+    grow(box);
+  }
   a.done = (async () => {
     const blob = await asUploadable(file);
     const r = await fetch("/api/upload", { method: "POST", headers: { "Content-Type": blob.type, "X-Drovr": "1" }, body: blob });
@@ -1483,7 +1521,13 @@ function attach(file) {
     a.path = j.path; renderChat();
     return j.path;
   })();
-  a.done.catch((e) => { S.attach = S.attach.filter((x) => x !== a); S.err = e.message; renderChat(); });
+  a.done.catch((e) => {
+    if (!S.attach.includes(a)) return; // already dropped by leaving the chat: its marker went then, and this is another chat
+    S.attach = S.attach.filter((x) => x !== a); S.err = e.message;
+    const box = $("#box"); if (box) { box.value = unmark(box.value, a.mark); grow(box); } // not left to go out as text
+    unmarkSaved(a.mark); // nor in the chat's message kept while the terminal is shown
+    renderChat();
+  });
   S.attach.push(a); renderChat();
 }
 // An image in a pull request, seen whole: tapped, it fills the screen; tapped again, it is shown at its own size, to
@@ -1511,7 +1555,23 @@ document.addEventListener("paste", (ev) => {
 
 // Arriving anywhere draws it afresh, from the top: the pull request, issue and file views share a container, and each
 // one's "already drawn" and "keep your place" checks would otherwise take what another view left there for its own.
-function routed() { S.prDrawn = S.issueDrawn = S.fileDrawn = S.prShown = S.issueShown = null; if (route()?.task) markSeen(route().task); S.attach.forEach((a) => URL.revokeObjectURL(a.url)); S.attach = []; S.chat = []; S.screen = ""; S.err = null; S.chatHtml = null; if (!route()) S.term = false; render(); tick(); if (S.term) loadScreen(); }
+// A marker taken out of every message kept aside while a terminal was shown (see "term"), whichever chat it was for.
+function unmarkSaved(mark) { for (const k of Object.keys(S.boxes)) if (k.endsWith(":chat")) S.boxes[k] = unmark(S.boxes[k], mark); }
+function routed() {
+  // The box's text carries over to where you go, but its images don't: their markers stay behind with them.
+  const box = $("#box");
+  for (const a of S.attach) { if (box) box.value = unmark(box.value, a.mark); unmarkSaved(a.mark); }
+  S.prDrawn = S.issueDrawn = S.fileDrawn = S.prShown = S.issueShown = null; if (route()?.task) markSeen(route().task); S.attach.forEach((a) => URL.revokeObjectURL(a.url)); S.attach = []; S.chat = []; S.screen = ""; S.err = null; S.chatHtml = null; if (!route()) S.term = false; render();
+  // Back at a chat whose message was set aside while its terminal showed (see "term"): it is put back, if the box is
+  // empty, so it isn't left behind where only that chat's terminal switch would find it.
+  const now = route(), box2 = $("#box"), k = now?.task && `${now.task}/${shownRole(now)}:chat`;
+  // If the box already holds text carried over from where you were, both stay: the set-aside message first, then that.
+  // Kept saved instead, the next terminal switch here would have written over it.
+  if (k && !S.term && box2 && S.boxes[k]) {
+    const kept = S.boxes[k].replaceAll(ZW, ""), carried = box2.value;
+    box2.value = carried.trim() ? `${kept}\n${carried}` : kept; grow(box2); delete S.boxes[k];
+  }
+  tick(); if (S.term) loadScreen(); }
 window.addEventListener("popstate", routed);
 // In-page links (pull requests, files) go through nav too, so they record what is behind them.
 document.addEventListener("click", (ev) => {
