@@ -1408,6 +1408,19 @@ def heard_since(agent, since):
 
 def retry_wakes():
     """Send steps that never reached the orchestrator, and flag steps it was given but did not take."""
+    # Loop windows (see refresh) close first, even with no orchestrator running: when the orchestrator's turn on that
+    # step has ended (a later turn counted, busy again or not: a step is only handed over while it is free), or its
+    # terminal is gone or started over, or the step went elsewhere before it was ever handed over. Nothing it sends
+    # after that is the loop's.
+    live_now = terminals()
+    for task in all_tasks():
+        lo, s = task.get("loop_open"), task.get("status") or {}
+        if not lo:
+            continue
+        me = live_now.get(lo.get("terminal") or "")
+        if ("turn" in lo and (not me or me.get("turn", 0) != lo["turn"])) or ("turn" not in lo and s.get("next") != "orchestrator"):
+            update(task["id"], lambda t, lo=lo: False if t.get("loop_open") != lo else
+                   t.update(loop_sends=(t.get("loop_sends") or []) + [[lo["at"], time.time()]], loop_open=None))
     rec = orchestrator()
     if not rec:
         return
@@ -1433,18 +1446,8 @@ def retry_wakes():
             st.update(fields)
         return update(task["id"], apply)
 
-    live_now = terminals()
     for task in all_tasks():
         s = task.get("status") or {}
-        # A loop window (see refresh) closes when the orchestrator's turn on that step has ended, or it is gone, or the
-        # step went elsewhere before it was ever handed over: nothing it sends after that is the loop's.
-        lo = task.get("loop_open")
-        if lo:
-            me = live_now.get(lo.get("terminal") or "")
-            if ("turn" in lo and (not me or (me.get("state") in ("idle", "done") and me.get("turn", 0) > lo["turn"]))) \
-                    or ("turn" not in lo and s.get("next") != "orchestrator"):
-                update(task["id"], lambda t: None if t.get("loop_open") != lo else
-                       t.update(loop_sends=(t.get("loop_sends") or []) + [[lo["at"], time.time()]], loop_open=None))
         if s.get("next") != "orchestrator":
             continue
         finished, moved = look(task, s)
