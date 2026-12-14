@@ -780,6 +780,10 @@ export default class Tasks extends View {
     this.input.on("paste_other", (_e, cx) => this.pasteImage(cx)); // a paste with no text: maybe an image
     this.input.on("focus", () => { this.typing = true; });
     this.input.on("blur", () => { this.typing = false; });
+    // What's in the box outlives the panel: an update reinstalls it, which starts every pane again, and a half-written
+    // message lost that way had to be typed again. Kept in shared state by pane, put back when it starts empty.
+    const draft = shared(this.draftKey());
+    if (draft) { this.input.set_value(draft); this.drafted = draft; }
     if (checking()) return;
     if (this.view.popout) this.focusUntil = Date.now() + 1500; // the window doesn't take the keyboard by itself
     this.ticks = 0;
@@ -822,6 +826,8 @@ export default class Tasks extends View {
     // Often while it is in sight; now and then otherwise, so held messages still go out.
     // While its terminal fills the tab instead, the chat is out of sight: only the slow look, for held messages.
     cx.timer.every(EVERY, (cx) => { if (this.inSight() || ++this.ticks % 5 === 0) this.loadView(cx); });
+    // Saved now and then rather than on each key: every shared write redraws every drovr pane.
+    cx.timer.every(1000, () => this.keepDraft());
     // Chat and terminal are one view switched between, but Herdr's zoom can come undone (a reconnect to the agent's
     // machine, a restart), leaving them side by side. Put the chat back over the tab then, unless someone just switched.
     // Only in the tab you're looking at, and only zoom: focusing a pane switches the window to its tab, and a chat in
@@ -859,6 +865,15 @@ export default class Tasks extends View {
     const p = this.scroll;
     return p.offset().y + p.viewport_size().height >= p.content_size().height - 40;
   }
+
+  draftKey() { return this.view.popout ? `drovr-draft:orch:${this.view.on ?? ""}` : `drovr-draft:${this.view.tab}`; }
+  keepDraft() {
+    if (!this.view || !this.input || checking()) return; // the task list has no box
+    const now = this.input.value();
+    if (now !== (this.drafted ?? "")) { this.drafted = now; setShared(this.draftKey(), now || null); }
+  }
+  // The last moment before a reinstall or a closed window: keep what's in the box.
+  async close() { this.keepDraft(); }
 
   // Messages held until their agent finishes, each with the terminal it is for. Kept in Herdr's shared state, not
   // on the view, so a reload of the panel (an update, say) doesn't lose them.
@@ -1082,7 +1097,7 @@ export default class Tasks extends View {
     if (!message || !this.to) return;
     if (!now && this.state(this.to) === "working") { // kept here, out of the agent's prompt, until it finishes
       this.held = [...this.held, { to: this.to, text: message }];
-      this.input.set_value("");
+      this.input.set_value(""); this.keepDraft(); // sent: not to come back after a reload
       this.images = [];
       this.toEnd(3); // it shows at the end of the chat
       cx.notify();
@@ -1095,7 +1110,7 @@ export default class Tasks extends View {
     const shown = this.turnsOrch === (this.to === "drovr-orchestrator" || this.view.kind === "orchestrator") ? this.turns : [];
     const after = shown.flatMap((t) => t.msgs).filter((m) => m.kind === "to").map((m) => String(m.ts ?? "")).sort().pop() ?? "";
     this.outbox = [...this.outbox, { to: this.to, text: message, typed: this.input.value().trim(), images, after }];
-    this.input.set_value(""); this.images = []; this.toEnd(3);
+    this.input.set_value(""); this.keepDraft(); this.images = []; this.toEnd(3); // sent: not to come back after a reload
     cx.notify();
     this.flush(cx);
   }
