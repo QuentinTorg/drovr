@@ -931,11 +931,6 @@ export default class Tasks extends View {
   // ---------- the agent's model and effort, switched in the same conversation ----------
   // The choices are what the agent's own tool lists now, read by drovr on the agent's computer, so a new model shows
   // up without this changing. drovr switches Codex in place and starts Claude again on the same session.
-  // Its turn, as its own stop key would; hc knows which that is for each tool.
-  stop(cx) {
-    exec("hc", ["interrupt", this.to], { on: this.view.on, timeout: 20000 }).then(() => this.loadView(cx)).catch(() => {});
-  }
-
   modelWho(to = this.to) {
     if (to === "drovr-orchestrator") return ["--orchestrator"];
     const a = this.agents.find((x) => x.terminal === to);
@@ -1203,6 +1198,21 @@ export default class Tasks extends View {
 
   keys(key, cx) {
     exec("hc", ["keys", this.to, key], { on: this.view.on, timeout: 10000 }).then(() => this.loadView(cx)).catch(() => {});
+  }
+
+  // Its turn, as its own stop key would; hc knows which that is for each tool. Only while hc says it works, looked at
+  // now: the bar is drawn from a look a few seconds old, and Esc at an idle prompt does other things (a second one opens
+  // Claude's rewind, or Codex's edit of the last message). One at a time, for the same reason.
+  async stop(cx) {
+    if (this.stopping) return;
+    const to = this.to, on = this.view.on;
+    this.stopping = true;
+    try {
+      const r = await exec("hc", ["get", "--json", to], { on, timeout: 5000 });
+      if (r.code === 0 && JSON.parse(r.stdout)?.status?.state === "working") await exec("hc", ["interrupt", to], { on, timeout: 20000 });
+    } catch {}
+    this.stopping = false;
+    this.loadView(cx);
   }
 
   // The model under the box, as the agent's own status line shows it; click it for the others its tool offers and

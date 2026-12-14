@@ -479,8 +479,21 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, {"ok": True}) if code == 0 else self.reply(400, {"error": err})
             if path == "/api/stop":  # its turn, as its own stop key would (Esc, for both tools); hc knows which
                 to = self.target(body.get("task"), body.get("to"))
-                code, _, err = run("hc", "interrupt", to, timeout=20)
-                return self.reply(200, {"ok": True}) if code == 0 else self.reply(400, {"error": err or "could not stop it"})
+                # Only while it works: the button was drawn from a look a few seconds old, and Esc at an idle prompt
+                # does other things (a second one opens Claude's rewind, or Codex's edit of the last message).
+                if terminals().get(to) != "working":
+                    return self.reply(409, {"error": "it has already stopped"})
+                code, out, err = run("hc", "interrupt", "--json", to, timeout=20)
+                try:
+                    outcome = json.loads(out).get("outcome")
+                except (ValueError, AttributeError):
+                    outcome = None
+                if code != 0:
+                    return self.reply(400, {"error": err or "could not stop it"})
+                # Claude takes Esc with a message queued as "send that now" and carries on; a second Stop ends it.
+                if outcome == "still_working":
+                    return self.reply(409, {"error": "still working: it took in a message you queued instead; stop again to end it"})
+                return self.reply(200, {"ok": True})
             if path == "/api/run":  # the terminal view: the whole line pasted at once, then Enter
                 to = self.target(body.get("task"), body.get("to"))
                 text = str(body.get("text") or "")
