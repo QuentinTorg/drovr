@@ -1209,7 +1209,12 @@ export default class Tasks extends View {
     this.stopping = true;
     try {
       const r = await exec("hc", ["get", "--json", to], { on, timeout: 5000 });
-      if (r.code === 0 && JSON.parse(r.stdout)?.status?.state === "working") await exec("hc", ["interrupt", to], { on, timeout: 20000 });
+      // Working, and not only keeping a shell alive at its prompt (see shellsOnly).
+      if (r.code === 0 && JSON.parse(r.stdout)?.status?.state === "working" && !(await shellsOnly(on, to))) {
+        const out = await exec("hc", ["interrupt", "--json", to], { on, timeout: 20000 });
+        // Claude takes Esc with a message queued as "send that now" and carries on; a second stop ends it.
+        this.said = JSON.parse(out.stdout || "{}")?.outcome === "still_working" ? "still working: it took in a message you queued instead; stop again to end it" : null;
+      }
     } catch {}
     this.stopping = false;
     this.loadView(cx);
