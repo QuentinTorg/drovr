@@ -890,7 +890,8 @@ export default class Tasks extends View {
         }
       }
       // The bar's Terminal view: the picked agent's screen in place of the chat, the box still under it.
-      if (this.termView() && ++this.mirrorTick % 2 === 0) this.readMirror(cx);
+      // Only while it is on screen: a tab left in Terminal, or hidden behind direct, needn't keep reading.
+      if (this.termView() && ++this.mirrorTick % 2 === 0 && this.inSight()) this.readMirror(cx);
       // A chat pane just split off for openChat names and fills its tab itself, since openChat couldn't see it yet.
       const fillAt = shared(`drovr-fill:${this.view.tab}`);
       if (fillAt && fillAt !== this.fillAt && Date.now() - fillAt < 10000) {
@@ -985,11 +986,11 @@ export default class Tasks extends View {
     } else if (!this.mirrorReading && Date.now() - (this.mirrorReadAt ?? 0) > 1500) {
       this.mirrorReading = true;
       this.mirrorReadAt = Date.now();
-      const on = this.view.on;
+      const on = this.view.on, to = this.to; // as picked when asked: another pick while it reads mustn't take this screen
       cx.spawn(async (cx) => {
         try {
           const r = await exec("hc", ["read", term, "--lines", "60"], { on, timeout: 10000 });
-          if (r.code === 0) { this.mirror = { to: this.to, lines: r.stdout.replace(/\s+$/, "").split("\n") }; cx.notify(); }
+          if (r.code === 0) { this.mirror = { to, lines: r.stdout.replace(/\s+$/, "").split("\n") }; cx.notify(); }
         } catch {}
         this.mirrorReading = false;
       });
