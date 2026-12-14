@@ -890,11 +890,19 @@ if (window.visualViewport) {
 // At most a third of what the keyboard leaves visible (iOS keeps innerHeight full height under the keyboard, so a cap
 // on that let the box cover the screen and push Send under the keyboard); past that the box scrolls inside.
 // A chat that was at its end stays there as the box grows, so the last message stays right above it.
+// Measured on a hidden copy, and the box touched only when its height is to change: collapsing the box itself to
+// measure it moved the text under iOS's autocorrect on every key, which left its underlines and suggestions behind.
+let ruler = null;
 function grow(el) {
-  const sc = $("#chat .scroll"), atEnd = sc && sc.scrollHeight - sc.scrollTop - sc.clientHeight < 60;
   const room = window.visualViewport?.height ?? window.innerHeight;
-  el.style.height = "auto";
-  el.style.height = Math.min(el.scrollHeight + el.offsetHeight - el.clientHeight, Math.max(room / 3, 60)) + "px";
+  const cs = getComputedStyle(el);
+  if (!ruler) { ruler = document.createElement("textarea"); ruler.setAttribute("aria-hidden", "true"); ruler.tabIndex = -1; document.body.append(ruler); }
+  ruler.style.cssText = `position:absolute;left:-9999px;top:0;visibility:hidden;height:0;overflow:hidden;box-sizing:${cs.boxSizing};width:${el.offsetWidth}px;font:${cs.font};letter-spacing:${cs.letterSpacing};padding:${cs.padding};border:${cs.borderWidth} solid;white-space:${cs.whiteSpace};word-break:${cs.wordBreak}`;
+  ruler.value = el.value || " ";
+  const want = Math.round(Math.min(ruler.scrollHeight + el.offsetHeight - el.clientHeight, Math.max(room / 3, 60)));
+  if (Math.abs(want - el.offsetHeight) < 1) return;
+  const sc = $("#chat .scroll"), atEnd = sc && sc.scrollHeight - sc.scrollTop - sc.clientHeight < 60;
+  el.style.height = want + "px";
   if (atEnd) sc.scrollTop = sc.scrollHeight;
 }
 
