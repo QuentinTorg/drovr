@@ -2371,14 +2371,15 @@ def cmd_merge(a):
     # not merged in the same breath: many repos run their checks only once a pull request is out of draft, and
     # merging straight away would land it before they had run.
     if pr.get("isDraft"):
+        # Kept before asking, by this computer's clock, so that nothing that goes wrong from here (a ready that hangs
+        # but lands) leaves it out of draft with no record; if it stays a draft, the next ready stamps it again. Then
+        # GitHub's own clock, which the checks' times are on: its last update, read straight after, if that read shows
+        # it out of draft (an older copy would give the draft's time).
         asked = time.time()
+        update(task["id"], lambda t: t.update(readied={**(t.get("readied") or {}), url: asked}))
         r = sh("gh", "pr", "ready", url, check=False, timeout=60)
         if r.returncode:
             sys.exit(f"drovr: gh could not take {url} out of draft: {(r.stderr or r.stdout).strip()}")
-        # Kept at once, by this computer's clock taken before asking, so that nothing that goes wrong from here
-        # leaves it out of draft with no record. Then GitHub's own clock, which the checks' times are on: its last
-        # update, read straight after, if that read shows it out of draft (an older copy would give the draft's time).
-        update(task["id"], lambda t: t.update(readied={**(t.get("readied") or {}), url: asked}))
         try:
             u = json.loads(sh("gh", "pr", "view", url, "--json", "isDraft,updatedAt", check=False, timeout=60).stdout)
             if u.get("isDraft") is False:
