@@ -102,9 +102,12 @@ def allowed():
     return {
         "review": "The review loop runs without me: the orchestrator sends finished work to the reviewer and the reviewer's findings "
                   "back to the author, until the reviewer has nothing left.",
-        "merge": "The orchestrator may merge this task's pull requests, with `drovr merge <task> <its url>`"
-                 + ("" if how == "rebase" else ", which keeps nothing in the message but the pull request's title")
-                 + ". Merge only a pull request "
+        # Said outright: agents are often told elsewhere not to take a draft out of draft or merge without the
+        # person's word, and without this they took the switch for something less than that and left it.
+        "merge": "The person has said you may merge this task's pull requests, drafts included: merge with `drovr merge <task> <its url>`, which merges it"
+                 + ("" if how == "rebase" else " keeping nothing in the message but the pull request's title")
+                 + ". On a draft it only takes it out of draft, so its checks can run: run it again once they pass; it refuses while they "
+                 "run or fail, and until checks have started since it left draft. Merge only a pull request "
                  "whose base is the repo's default branch, and only once its review has passed and its checks, if the repo has any, pass. "
                  "Do not delete branches. In a stack, merge the bottom one; then have the author point the next pull request at the "
                  "default branch, rebase it so it no longer carries the merged commits, resolve any conflicts and push. It is then "
@@ -2362,11 +2365,59 @@ def cmd_merge(a):
     if len(urls) > 1:  # the same number in the repo and a submodule: a merge can't be undone, so never guess
         sys.exit(f"drovr: '{task['id']}' has more than one #{a.pr}; give its URL: {', '.join(urls)}")
     url = urls[0]
+    # Asked of GitHub now: the task's record of it can be minutes old.
+    pr = json.loads(sh("gh", "pr", "view", url, "--json", "title,isDraft,statusCheckRollup").stdout)
+    # GitHub won't merge a draft. Merging is allowed, which is the person's word to take it out of draft too, but
+    # not merged in the same breath: many repos run their checks only once a pull request is out of draft, and
+    # merging straight away would land it before they had run.
+    if pr.get("isDraft"):
+        # Kept before asking, by this computer's clock, so that nothing that goes wrong from here (a ready that hangs
+        # but lands) leaves it out of draft with no record; if it stays a draft, the next ready stamps it again. Then
+        # GitHub's own clock, which the checks' times are on: its last update, read straight after, if that read shows
+        # it out of draft (an older copy would give the draft's time).
+        asked = time.time()
+        update(task["id"], lambda t: t.update(readied={**(t.get("readied") or {}), url: asked}))
+        r = sh("gh", "pr", "ready", url, check=False, timeout=60)
+        if r.returncode:
+            sys.exit(f"drovr: gh could not take {url} out of draft: {(r.stderr or r.stdout).strip()}")
+        try:
+            u = json.loads(sh("gh", "pr", "view", url, "--json", "isDraft,updatedAt", check=False, timeout=60).stdout)
+            if u.get("isDraft") is False:
+                at = datetime.fromisoformat(u["updatedAt"].replace("Z", "+00:00")).timestamp()
+                update(task["id"], lambda t: t.update(readied={**(t.get("readied") or {}), url: at}))
+        except (subprocess.TimeoutExpired, ValueError, KeyError, AttributeError, TypeError):
+            pass
+        print(f"took {url} out of draft; not merged yet: its checks may only run now. Merge it once they pass")
+        refresh_prs(load(task["id"]))
+        return
+    # Kept here, not left to whoever asks: GitHub blocks a merge on checks only where the repo requires them.
+    # Taken out of draft by drovr: only checks started since count. What ran on the draft (often all skipped, in
+    # repos that test only what is out of draft) would otherwise pass for done.
+    readied = (task.get("readied") or {}).get(url)
+    rollup = pr.get("statusCheckRollup") or []
+    if readied:
+        def started(c):
+            at = c.get("startedAt") or c.get("createdAt") or c.get("completedAt")
+            try:
+                return datetime.fromisoformat(at.replace("Z", "+00:00")).timestamp()
+            except (AttributeError, ValueError):
+                return 0
+        # Unfinished ones always count (as running): a queued check may carry no start time yet. Finished ones count
+        # if they started once it had left draft (both times GitHub's; see above).
+        rollup = [c for c in rollup if (c.get("conclusion") or c.get("state") or c.get("status")) in RUNNING or started(c) >= readied]
+        if not rollup:
+            since = int(time.time() - readied)
+            sys.exit(f"drovr: no checks have started on {url} since it left draft {since}s ago; "
+                     + ("try again in a few minutes" if since < 900 else "the person decides whether to merge it without them"))
+    checks = {c.get("conclusion") or c.get("state") or c.get("status") for c in rollup}
+    if checks & BAD:
+        sys.exit(f"drovr: {url} has failing checks; not merged")
+    if checks & RUNNING:
+        sys.exit(f"drovr: {url}'s checks are still running; merge it once they pass")
     how = settings()["method"]
     cmd = ["gh", "pr", "merge", url, f"--{how}"]
     if how != "rebase":  # a rebase keeps each commit's own message
-        title = sh("gh", "pr", "view", url, "--json", "title", "-q", ".title").stdout.strip()
-        cmd += ["--subject", title, "--body", ""]
+        cmd += ["--subject", pr["title"].strip(), "--body", ""]
     r = sh(*cmd, check=False, timeout=120)
     if r.returncode:
         sys.exit(f"drovr: gh could not merge {url}: {(r.stderr or r.stdout).strip()}")
