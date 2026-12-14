@@ -876,10 +876,18 @@ if (window.visualViewport) {
     $("#app").style.height = `${visualViewport.height}px`; home();
     const box = $("#box"); if (box) grow(box);
     if (atEnd) sc.scrollTop = sc.scrollHeight;
-    // With the keyboard up the home-bar margin sits above the keyboard as a gap; drop it then.
-    document.body.classList.toggle("kb", visualViewport.height < window.innerHeight - 120);
+    // With the keyboard up the home-bar margin sits above the keyboard as a gap; drop it then. Told by a text field
+    // having the keyboard and the view being short of the screen: on the Home Screen iOS shrinks innerHeight with the
+    // keyboard too, so comparing the two never saw it there.
+    const typing = document.activeElement?.matches?.("textarea, input:not([type=file])");
+    document.body.classList.toggle("kb", !!typing && visualViewport.height < Math.max(window.innerHeight, screen.height) - 120);
   };
   visualViewport.addEventListener("resize", fit);
+  // The keyboard may open or shut before the view's size says so, or without it changing at all. Never while a finger
+  // is on Send: moving the row under it would lose the tap (see sendLift).
+  const refit = () => setTimeout(() => { if (!sendTouch) fit(); }, 50);
+  document.addEventListener("focusin", refit);
+  document.addEventListener("focusout", refit);
   // Only when the page has really moved: scrolling it back on every viewport event while the keyboard is up moved
   // the page under a finger mid-tap, and iOS drops a tap whose target moved, so Send sometimes did nothing.
   const home = () => { if (window.scrollX || window.scrollY) window.scrollTo(0, 0); };
