@@ -300,6 +300,7 @@ export default class Tasks extends View {
       this.guideBox = TextareaState.new({ placeholder: "e.g. Claude Opus, high, for design and reviews; Codex medium for small fixes", rows: 4 });
       this.guideBox.set_auto_grow(3, 12);
       this.guideBox.on("focus", () => { this.guideEditing = true; });
+      this.guideBox.on("change", (_e, cx) => cx.notify()); // so Save shows once it differs
       this.guideBox.on("blur", (_e, cx) => { this.guideEditing = false; this.saveGuide(cx); });
     } // machine -> its drovr settings, read while the settings window is open
     this.said = null; // what the last park or resume answered, if it failed
@@ -388,7 +389,8 @@ export default class Tasks extends View {
         const [set, web, st, models, guide] = await Promise.all([get(["set"], 10000), get(["web", "status"], 15000), get(["startup"], 10000),
           wantList ? get(["models"], 15000) : null, get(["guidance"], 10000)]);
         if (models && !models.unavailable) { (this.modelLists ??= {})[key] = models; (this.modelsAt ??= {})[key] = Date.now(); }
-        if (guide) (this.guides ??= {})[key] = guide;
+        // Not a look begun before a save of the guidance finished: it may hold the text from before.
+        if (guide && (this.guideSavedAt ?? 0) < asked) (this.guides ??= {})[key] = guide;
         if (!fresh(key)) return;
         // A look that failed (the machine slow or away) keeps what was last seen.
         if (set && !set.unavailable) this.settings[key] = set;
@@ -534,30 +536,38 @@ export default class Tasks extends View {
 
   // The guidance box shows the machines' standing guidance, unless you're writing in it: then it's yours until it
   // loses the keyboard, when it is saved to every machine the card covers (see saveGuide).
+  // Never over what you wrote and haven't saved (the box no longer what it was last shown), nor while a save is going.
   fillGuide() {
-    if (!this.guideBox || this.guideEditing) return;
+    if (!this.guideBox || this.guideEditing || this.guideSaving) return;
+    if (this.guideShown !== undefined && this.guideBox.value() !== this.guideShown) return;
     const text = this.guides?.[this.guideMachines()[0]]?.text ?? "";
     if (this.guideBox.value() !== text) this.guideBox.set_value(text);
+    this.guideShown = text;
   }
 
   // The machines whose drovr keeps standing guidance, as last heard from.
   guideMachines() { return Object.keys(this.settings ?? {}).filter((m) => this.guides?.[m] && !this.guides[m].unavailable); }
 
   saveGuide(cx) {
+    // Only what you changed: the box as it was shown is no change, even where the machines' texts differ.
     const text = this.guideBox.value(), ms = this.guideMachines();
-    if (ms.every((m) => this.guides[m].text === text)) return;
+    if (this.guideSaving || text === this.guideShown) return;
     this.said = null;
     this.guideSaving = true;
+    let failed = false;
     cx.notify();
     cx.spawn(async (cx) => {
       await Promise.all(ms.map(async (m) => {
         try {
           // exec has no stdin: the text goes in as an argument to a pipe.
           const r = await exec("sh", ["-c", 'printf %s "$1" | drovr guidance --set - --json', "sh", text], { on: m || null, timeout: 15000 });
-          if (r.code !== 0) this.tell(m, r.stderr.trim().replace(/^drovr: /, "") || "could not save the guidance");
+          if (r.code !== 0) { failed = true; this.tell(m, r.stderr.trim().replace(/^drovr: /, "") || "could not save the guidance"); }
           else this.guides[m] = JSON.parse(r.stdout);
-        } catch (e) { this.tell(m, String(e?.message ?? e)); }
+        } catch (e) { failed = true; this.tell(m, String(e?.message ?? e)); }
       }));
+      // Saved everywhere: that is what's shown now. Not saved somewhere: the box keeps your text, to try again.
+      this.guideSavedAt = Date.now();
+      if (!failed) this.guideShown = text;
       this.guideSaving = false;
       cx.notify();
     });
@@ -851,7 +861,13 @@ export default class Tasks extends View {
       if (gm.length) cards.push(v_flex().mx(14).mt(12).px(14).py(12).gap(8).rounded(10).border_1().border_color(c.border).bg(c.chrome)
         .child(h_flex().gap(8).items_center()
           .child(div().flex_1().font_semibold().text_size(14).child("Guidance"))
-          .child(div().text_size(11.5).text_color(c.dim).child(this.guideSaving ? "saving…" : this.guideEditing ? "saved when you click away" : "")))
+          // Saved with the button, or when the box loses the keyboard, if it does: a click on the window's plain parts
+          // may not take it away.
+          .child(this.guideSaving ? div().text_size(11.5).text_color(c.dim).child("saving…")
+            : this.guideBox.value() !== (this.guideShown ?? this.guideBox.value())
+              ? div().id("guide-save").px(10).h(22).flex().items_center().rounded(5).cursor_pointer().bg(c.accent).text_color("#ffffff").text_size(12)
+                .hover((x) => x.opacity(0.85)).on_click((_e, cx) => { cx.stop_propagation(); this.saveGuide(cx); }).child("Save")
+              : div()))
         .child(div().text_size(11.5).text_color(texts.some((t) => t !== texts[0]) ? c.blocked : c.dim)
           .child(texts.some((t) => t !== texts[0]) ? `differs between machines; this is ${gm[0] || "this computer"}'s, and saving puts it on all`
             : "In your words, how you like work done: which tool, model and thinking level for what kind of job. The orchestrator follows it when it starts agents."))
@@ -900,16 +916,19 @@ export default class Tasks extends View {
         const flip = (k, hint) => row(...hint, sw(`set-${k}-${id}`, val(k) === true, (cx) => setAll(k, val(k) === true ? "off" : "on", cx), differs(k)));
         // What runs each job, on the machines whose drovr has such settings.
         const runs = ms.filter((m) => this.settings[m]?.agent);
-        const pick = (k) => seg(`set-${k}-${id}`, ["codex", "claude"], val(k, runs), (o, cx) => setAll(k, o, cx, runs));
+        const pick = (k) => seg(`set-${k}-${id}`, ["codex", "claude"], val(k, runs), (o, cx) => { this.modelMenu = null; setAll(k, o, cx, runs); });
         // A job's tool, and under it its model and thinking level: the model a button opening the tool's list.
         const runsRow = (k, label) => {
           const tool = val(k, runs), withModels = runs.filter((m) => "agent_model" in this.settings[m]);
-          const list = tool && withModels.map((m) => this.modelLists?.[m]?.[tool]).find((l) => l?.length);
-          if (!tool || !withModels.length || !list) return [row(label, differs(k, runs) ? "differs" : null, pick(k))];
+          // Only what every machine's tool lists, each model with the levels all of them take.
+          const lists = tool ? withModels.map((m) => this.modelLists?.[m]?.[tool]).filter((l) => l?.length) : [];
+          const list = lists.length ? lists[0].filter((x) => lists.every((l) => l.some((y) => y.id === x.id)))
+            .map((x) => ({ ...x, efforts: (x.efforts ?? []).filter((e) => lists.every((l) => l.find((y) => y.id === x.id).efforts?.includes(e))) })) : null;
           const model = val(`${k}_model`, withModels), effort = val(`${k}_effort`, withModels);
-          const mixed = differs(`${k}_model`, withModels) || differs(`${k}_effort`, withModels);
+          if (!tool || !withModels.length || !list?.length) return [row(label, differs(k, runs) ? "differs" : model ? `model ${model}` : null, pick(k))];
+          const mixedModel = differs(`${k}_model`, withModels), mixedEffort = differs(`${k}_effort`, withModels);
           const cur = list.find((x) => x.id === model);
-          const menu = `${k}-${id}`, open = this.modelMenu === menu;
+          const menu = `${k}-${tool}-${id}`, open = this.modelMenu === menu;
           const chip = (cid, text, on, fn) => div().id(cid).flex_none().px(9).h(22).flex().items_center().rounded(5).cursor_pointer().text_size(12)
             .border_1().border_color(on ? c.accent : c.border).bg(on ? c.selected : c.background).text_color(on ? c.foreground : c.muted)
             .hover((x) => x.text_color(c.foreground)).on_click((_e, cx) => { cx.stop_propagation(); fn(cx); }).child(text);
@@ -917,10 +936,11 @@ export default class Tasks extends View {
           return [
             row(label, differs(k, runs) ? "differs" : null, pick(k)),
             h_flex().px(14).pb(8).gap(6).items_center().flex_wrap()
-              .child(chip(`model-${menu}`, `${mixed ? "differs" : cur ? cur.name : model ? model : "its default model"} ${open ? "▴" : "▾"}`, open,
+              .child(chip(`model-${menu}`, `${mixedModel ? "differs" : cur ? cur.name : model ? model : "its default model"} ${open ? "▴" : "▾"}`, open,
                 (cx) => { this.modelMenu = open ? null : menu; cx.notify(); }))
               // Its thinking levels, once a model is picked (a level belongs to a model).
-              .when(!!cur?.efforts?.length, (x) => x.child(seg(`effort-${menu}`, ["default", ...cur.efforts], effort || "default",
+              // Where machines differ in it, none picked, so any is a change for all.
+              .when(!!cur?.efforts?.length, (x) => x.child(seg(`effort-${menu}`, ["default", ...cur.efforts], mixedEffort ? null : effort || "default",
                 (o, cx) => setAll(`${k}_effort`, o === "default" ? "" : o, cx, withModels)))),
             open && h_flex().px(14).pb(10).gap(6).flex_wrap()
               .child(chip(`pick-${menu}-default`, "its default", !model, (cx) => choose("", cx)))
