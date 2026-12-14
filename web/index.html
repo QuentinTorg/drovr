@@ -185,7 +185,7 @@
 "use strict";
 // One page, two screens: the task list, and one task's chats (a tab per agent, the orchestrator, and + for another).
 // Where you are lives in the address (#t/<task>/<role>, #orchestrator) so back and reload keep it.
-const S = { models: {}, attach: [], tasks: [], orch: {}, held: {}, open: null, sort: localStorage.sort || "status", confirm: null, err: null,
+const S = { models: {}, attach: [], boxes: {}, tasks: [], orch: {}, held: {}, open: null, sort: localStorage.sort || "status", confirm: null, err: null,
             chat: [], chatKey: null, screen: "", notes: false, busy: false };
 const $ = (sel) => document.querySelector(sel);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -979,11 +979,15 @@ document.addEventListener("click", async (ev) => {
     case "back": backTo(""); break;
     case "notes": S.notes = !S.notes; renderChat(); break;
     case "term": {
-      // The terminal has no images: theirs go, markers too, rather than reach the shell as text.
-      const box = $("#box"); if (box) for (const a of S.attach) box.value = unmark(box.value, a.mark);
-      S.attach.forEach((a) => URL.revokeObjectURL(a.url)); S.attach = [];
+      // The terminal view has a box of its own: the message you were writing, and its images, wait for you in the chat
+      // rather than going into the terminal, and what you typed at the terminal waits there.
+      const box = $("#box");
+      S.boxes[S.term ? "term" : "chat"] = box?.value ?? "";
+      S.term = !S.term; S.mod = null; S.screen = ""; S.jump = true; renderChat();
+      const now = $("#box");
+      if (now && !(S.term && S.direct)) { now.value = (S.boxes[S.term ? "term" : "chat"] ?? "").replaceAll(ZW, ""); grow(now); }
+      loadScreen(); break;
     }
-      S.term = !S.term; S.mod = null; S.screen = ""; S.jump = true; renderChat(); loadScreen(); break;
     case "mod": S.mod = S.mod === d.key ? null : d.key; renderChat(); break;
     case "att-pick": $("#pick").click(); break; // the phone's own menu: photo library, camera, files
     case "unattach": {
@@ -1245,7 +1249,8 @@ document.addEventListener("paste", (ev) => {
 // one's "already drawn" and "keep your place" checks would otherwise take what another view left there for its own.
 function routed() {
   // The box's text carries over to where you go, but its images don't: their markers stay behind with them.
-  const box = $("#box"); if (box) for (const a of S.attach) box.value = unmark(box.value, a.mark);
+  const box = $("#box");
+  for (const a of S.attach) { if (box) box.value = unmark(box.value, a.mark); S.boxes.chat = unmark(S.boxes.chat ?? "", a.mark); }
   S.prDrawn = S.issueDrawn = S.fileDrawn = S.prShown = S.issueShown = null; if (route()?.task) markSeen(route().task); S.attach.forEach((a) => URL.revokeObjectURL(a.url)); S.attach = []; S.chat = []; S.screen = ""; S.err = null; S.chatHtml = null; if (!route()) S.term = false; render(); tick(); if (S.term) loadScreen(); }
 window.addEventListener("popstate", routed);
 // In-page links (pull requests, files) go through nav too, so they record what is behind them.
