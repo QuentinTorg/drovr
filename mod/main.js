@@ -889,9 +889,6 @@ export default class Tasks extends View {
           if (this.inSight() && this.mine()?.zoomed) this.input.focus();
         }
       }
-      // The bar's Terminal view: the picked agent's screen in place of the chat, the box still under it.
-      // Only while it is on screen: a tab left in Terminal, or hidden behind direct, needn't keep reading.
-      if (this.termView() && ++this.mirrorTick % 2 === 0 && this.inSight()) this.readMirror(cx);
       // A chat pane just split off for openChat names and fills its tab itself, since openChat couldn't see it yet.
       const fillAt = shared(`drovr-fill:${this.view.tab}`);
       if (fillAt && fillAt !== this.fillAt && Date.now() - fillAt < 10000) {
@@ -929,6 +926,10 @@ export default class Tasks extends View {
       const asking = !!this.to && this.state(this.to) === "blocked";
       if (!asking && this.asking && this.askFocus.is_focused()) this.input.focus();
       this.asking = asking;
+      // The bar's Terminal view: the picked agent's screen in place of the chat, the box still under it.
+      // Only while it is on screen: a tab left in Terminal, or hidden behind direct, needn't keep reading.
+      // Last in the tick, and never let it throw: the focus and pick handling above must run whatever the read does.
+      if (this.termView() && ++this.mirrorTick % 2 === 0 && this.inSight()) try { this.readMirror(cx); } catch {}
     });
     // Often while it is in sight; now and then otherwise, so held messages still go out.
     // While something else fills the tab, the chat is out of sight: only the slow look, for held messages.
@@ -970,7 +971,8 @@ export default class Tasks extends View {
 
   // The bar's Terminal view (./header), as against Chat: the box stays, so a message still goes in whole, images and
   // all, while you watch the agent's own screen. Typing straight into the terminal is the bar's "direct" instead.
-  termView() { return !this.view.popout && !!this.view.tab && !!shared(`drovr-term:${this.view.tab}`); }
+  // Only where the bar is drawn: in another layout the bar's Terminal can't be switched back, so the chat shows.
+  termView() { return !this.view.popout && !!this.view.tab && headerSwitch() && !!shared(`drovr-term:${this.view.tab}`); }
 
   // The screen as text, read from Herdr's own view of the terminal: its pane is in this tab (hidden), so the read is
   // local and cheap even for an agent on another machine. The orchestrator has no pane here: read through hc.
@@ -1557,7 +1559,7 @@ export default class Tasks extends View {
       .border_color(on ? c.accent : c.border).bg(on ? c.selected : c.chrome).text_color(on ? c.foreground : c.muted)
       .cursor_pointer().hover((x) => x.bg(c.hover).text_color(c.foreground));
     const btn = (id, text, fn, on = false) => btnLook(div().id(id), on).on_click((_e, cx) => { fn(cx); cx.notify(); }).child(text);
-    const bar = headerSwitch() && !this.view.popout; // the pane's bottom bar carries who and chat | live
+    const bar = headerSwitch() && !this.view.popout; // the pane's bottom bar carries who, Chat | Terminal and direct
     // The terminal's font, so the chat reads like the panes beside it.
     return v_flex().id("drovr-view").size_full().bg(c.background).text_color(c.foreground).text_size(sz(13))
       // The box is where typing goes. A plain click anywhere in the chat puts the cursor back in it; a drag (selecting
@@ -1673,7 +1675,7 @@ export default class Tasks extends View {
           .child(div().flex_none().pr(sz(8)).pt(sz(2)).text_color(c.dim).child("›"))
           .child(div().flex_1().min_w(0).child(Textarea.new(this.input).w_full().bg(c.hover).text_size(sz(13)).text_color(c.foreground))))
         // Under the box, what you can do with this message and this agent, as buttons. Who it goes to, what each agent
-        // is doing, and chat or live are in the bar along the pane's bottom edge (./header), which stays when the live
+        // is doing, Chat | Terminal and direct are in the bar along the pane's bottom edge (./header), which stays when the live
         // terminal fills the tab; outside the drovr layout there is no such bar, so they are here instead.
         .child(h_flex().px(sz(2)).gap(sz(6)).items_center().flex_wrap().text_size(sz(11.5)).text_color(c.dim)
           .when(!bar, (el) => el
