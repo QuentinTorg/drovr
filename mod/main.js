@@ -95,7 +95,7 @@ function fill(tab, pane) {
   return step("focus", "pane.focus", { pane });
 }
 
-// Whether the shown layout draws drovr's pane header (./header): the bar under the panes, with Chat | Live.
+// Whether the shown layout draws drovr's pane header (./header): the bar under the panes, with Chat | Terminal.
 function headerSwitch() {
   const walk = (n) => !n || n.hidden ? false : n.content?.pane?.header?.content?.mod === "drovr-pane" || (n.children ?? []).some(walk);
   try { return walk(layout()); } catch { return false; }
@@ -972,7 +972,7 @@ export default class Tasks extends View {
   // The bar's Terminal view (./header), as against Chat: the box stays, so a message still goes in whole, images and
   // all, while you watch the agent's own screen. Typing straight into the terminal is the bar's "direct" instead.
   // Only where the bar is drawn: in another layout the bar's Terminal can't be switched back, so the chat shows.
-  termView() { return !this.view.popout && !!this.view.tab && headerSwitch() && !!shared(`drovr-term:${this.view.tab}`); }
+  termView() { return !this.view.popout && !!this.view.tab && !!shared(`drovr-term:${this.view.tab}`) && headerSwitch(); }
 
   // The screen as text, read from Herdr's own view of the terminal: its pane is in this tab (hidden), so the read is
   // local and cheap even for an agent on another machine. The orchestrator has no pane here: read through hc.
