@@ -1491,7 +1491,7 @@ def launch_orchestrator(a):
     old = read_json(ORCH / "record.json") or {}
     for t in here_terminals():
         if t.get("name") == "drovr-orchestrator" and t.get("status"):  # one runs that its starter died before recording
-            write_orch_record(old, {**{k: old[k] for k in ("model", "effort", "mode", "kind", "session", "switched", "default") if k in old},
+            write_orch_record(old, {**{k: old[k] for k in ("model", "effort", "mode", "kind", "session", "switched", "chosen", "default") if k in old},
                                     "terminal": t["address"], "started": time.time()})
             return
     # The tool it runs: the setting, unless the caller names one.
@@ -1501,15 +1501,22 @@ def launch_orchestrator(a):
     # the setting; else the model and effort set for the orchestrator, so a change to that setting takes at its next start.
     told = getattr(a, "effort", None)
     from_default = False
+    # When the person chose what it runs, to set against when they last chose its setting: a switch, or a start that
+    # named it, carried over restarts that kept it (a restart is not a choice). Taken now, before the setting's time
+    # is read, so a setting chosen while this starts is newer than this start.
+    decided = time.time()
+    chose = lambda r: max(r.get("switched") or 0, r.get("chosen") or 0) or r.get("started") or 1
+    chosen = None
     if a.model:
-        model, effort = a.model, told
+        model, effort, chosen = a.model, told, decided
     elif (same and (old.get("model") or old.get("effort")) and not old.get("default")
-          and (old.get("switched") or old.get("started") or 1) > ((read_json(ORCH / "setting-chosen.json") or {}).get("at") or 0)):
-        model, effort = old.get("model"), told or old.get("effort")
+          and chose(old) > ((read_json(ORCH / "setting-chosen.json") or {}).get("at") or 0)):
+        model, effort, chosen = old.get("model"), told or old.get("effort"), decided if told else chose(old)
     else:
         dm, de = job_default("orchestrator", kind)
         # An effort named here is the caller's choice, kept across restarts as a named model is: not the default.
         model, effort, from_default = dm, told or de, bool(dm or de) and not told
+        chosen = decided if told else None
     ORCH.mkdir(parents=True, exist_ok=True)
     if kind == "claude" and (why := claude_trusts(ORCH, own=True)):
         sys.exit(f"drovr: could not record that Claude Code trusts {ORCH}: {why}")
@@ -1551,7 +1558,7 @@ def launch_orchestrator(a):
     terminal = launch("drovr-orchestrator", ORCH, "drovr", "drovr", ["drovr.role=orchestrator"], cmd, replace=True, trust=kind == "codex")
     # A resumed Codex session keeps its old log, which the search by start time would never find: record it.
     write_orch_record(old, {"terminal": terminal, "started": started, "model": model, "kind": kind, **({"effort": effort} if effort else {}),
-                            **({"default": True} if from_default else {}),
+                            **({"default": True} if from_default else {}), **({"chosen": chosen} if chosen else {}),
                             **({"mode": mode} if kind == "claude" and mode else {}),
                             **({"session": sid} if sid else {}), **({"log": log} if kind == "codex" and last else {})})
     print(f"orchestrator started ({terminal})")
