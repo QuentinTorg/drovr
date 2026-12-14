@@ -522,10 +522,10 @@ export default class Tasks extends View {
         this.changed ??= {};
         const r = await exec("drovr", ["web", action, "--json"], { on: on || null, timeout: 60000 });
         this.changed[on] = Date.now(); // a look begun before now may have read the old value: see lookSettings
-        if (r.code !== 0) this.said = this.whose(on) + (r.stderr.trim().replace(/^drovr: /, "") || `could not turn it ${action}`);
+        if (r.code !== 0) this.tell(on, r.stderr.trim().replace(/^drovr: /, "") || `could not turn it ${action}`);
         else (this.web ??= {})[on] = JSON.parse(r.stdout);
       } catch (e) {
-        this.said = String(e?.message ?? e);
+        this.tell(on, String(e?.message ?? e));
       }
       this.webBusy[on] = false;
       cx.notify();
@@ -552,17 +552,19 @@ export default class Tasks extends View {
         try {
           // exec has no stdin: the text goes in as an argument to a pipe.
           const r = await exec("sh", ["-c", 'printf %s "$1" | drovr guidance --set - --json', "sh", text], { on: m || null, timeout: 15000 });
-          if (r.code !== 0) this.said = this.whose(m) + (r.stderr.trim().replace(/^drovr: /, "") || "could not save the guidance");
+          if (r.code !== 0) this.tell(m, r.stderr.trim().replace(/^drovr: /, "") || "could not save the guidance");
           else this.guides[m] = JSON.parse(r.stdout);
-        } catch (e) { this.said = this.whose(m) + String(e?.message ?? e); }
+        } catch (e) { this.tell(m, String(e?.message ?? e)); }
       }));
       this.guideSaving = false;
       cx.notify();
     });
   }
 
-  // Which machine a failed change was on, when the window shows more than one.
+  // A failed change, said under the title: named by its machine when the window shows more than one, and added to
+  // the others when several machines are changed at once, so one machine's "run this with sudo" isn't lost to another's.
   whose(on) { return Object.keys(this.settings ?? {}).length > 1 ? `${on || "this computer"}: ` : ""; }
+  tell(on, msg) { this.said = [this.said, this.whose(on) + msg].filter(Boolean).join("\n"); }
 
   // Change one setting on one machine.
   set(on, key, value, cx) {
@@ -572,10 +574,10 @@ export default class Tasks extends View {
         this.changed ??= {};
         const r = await exec("drovr", ["set", key, String(value), "--json"], { on: on || null, timeout: 10000 });
         this.changed[on] = Date.now(); // a look begun before now may have read the old value: see lookSettings
-        if (r.code !== 0) this.said = this.whose(on) + (r.stderr.trim().replace(/^drovr: /, "") || `could not change ${key}`);
+        if (r.code !== 0) this.tell(on, r.stderr.trim().replace(/^drovr: /, "") || `could not change ${key}`);
         else if (this.settings) this.settings[on] = JSON.parse(r.stdout);
       } catch (e) {
-        this.said = String(e?.message ?? e);
+        this.tell(on, String(e?.message ?? e));
       }
       cx.notify();
     });
@@ -867,12 +869,13 @@ export default class Tasks extends View {
             .text_color(o === cur ? c.foreground : c.muted).when(o === cur, (x) => x.bg(c.selected).font_semibold())
             .when(o !== cur, (x) => x.hover((y) => y.text_color(c.foreground)))
             .on_click((_e, cx) => { cx.stop_propagation(); if (o !== cur) fn(o, cx); }).child(o)));
-        const step = (id, n, lo, hi, fn) => h_flex().flex_none().items_center().rounded(6).border_1().border_color(c.border)
-          .child(div().id(`${id}-less`).w(24).h(20).flex().items_center().justify_center().cursor_pointer().text_color(n > lo ? c.foreground : c.dim)
-            .hover((x) => x.bg(c.hover)).on_click((_e, cx) => { cx.stop_propagation(); if (n > lo) fn(n - 1, cx); }).child("−"))
+        // Where machines differ (n undefined), − and + go from the lowest and highest of them.
+        const step = (id, n, lo, hi, fn, low = n, high = n) => h_flex().flex_none().items_center().rounded(6).border_1().border_color(c.border)
+          .child(div().id(`${id}-less`).w(24).h(20).flex().items_center().justify_center().cursor_pointer().text_color(low > lo ? c.foreground : c.dim)
+            .hover((x) => x.bg(c.hover)).on_click((_e, cx) => { cx.stop_propagation(); if (low > lo) fn(low - 1, cx); }).child("−"))
           .child(div().w(26).flex().justify_center().text_size(12).font_semibold().child(n === undefined ? "–" : `${n}`))
-          .child(div().id(`${id}-more`).w(24).h(20).flex().items_center().justify_center().cursor_pointer().text_color(n < hi ? c.foreground : c.dim)
-            .hover((x) => x.bg(c.hover)).on_click((_e, cx) => { cx.stop_propagation(); if (n < hi) fn(n + 1, cx); }).child("+"));
+          .child(div().id(`${id}-more`).w(24).h(20).flex().items_center().justify_center().cursor_pointer().text_color(high < hi ? c.foreground : c.dim)
+            .hover((x) => x.bg(c.hover)).on_click((_e, cx) => { cx.stop_propagation(); if (high < hi) fn(high + 1, cx); }).child("+"));
         const row = (label, hint, control) => h_flex().px(14).py(8).gap(12).items_center().border_t_1().border_color(c.border)
           .child(v_flex().flex_1().min_w(0).gap(1).child(div().text_size(13).child(label))
             .when(!!hint, (x) => x.child(div().text_size(11.5).text_color(hint === "differs" ? c.blocked : c.dim).child(hint))))
@@ -889,11 +892,13 @@ export default class Tasks extends View {
         // How it starts, on the machines whose drovr can say.
         const known = ms.filter((m) => this.startup?.[m] && !this.startup[m].unavailable);
         const old = ms.filter((m) => this.startup?.[m]?.unavailable);
+        const unknown = ms.filter((m) => !this.startup?.[m]); // not heard from yet: the switch leaves them be
         const start = (k) => { const vals = known.map((m) => this.startup[m][k]); return { on: vals.length > 0 && vals.every(Boolean), mixed: vals.some(Boolean) && !vals.every(Boolean) }; };
         const startRow = (k, label, hint) => { const s = start(k); return row(label, s.mixed && known.length > 1 ? "differs" : hint,
           sw(`start-${k}-${id}`, s.on, (cx) => known.forEach((m) => this.startupSet(m, k, s.on ? "off" : "on", cx)), s.mixed && known.length > 1)); };
         // The phone page, on the machines with Tailscale.
-        const webs = ms.filter((m) => this.web?.[m]?.tailscale);
+        const loaded = ms.filter((m) => this.web?.[m]); // not heard from yet: judged without them, and left be
+        const webs = loaded.filter((m) => this.web[m].tailscale);
         const lives = webs.filter((m) => this.web[m].running && this.web[m].serving);
         const busy = ms.some((m) => this.webBusy?.[m]);
         return v_flex().mx(14).mt(12).pb(4).rounded(10).border_1().border_color(c.border).bg(c.chrome)
@@ -905,7 +910,8 @@ export default class Tasks extends View {
             flip("merge", ["May merge", differs("merge") ? "differs" : "once its review passes and checks are green"]),
             row("Merge by", differs("method") ? "differs" : null, seg(`set-method-${id}`, methods, val("method"), (o, cx) => setAll("method", o, cx))),
             row("Review rounds without you", differs("cycles") ? "differs" : "before it asks you",
-              step(`set-cycles-${id}`, val("cycles"), 1, 20, (n, cx) => setAll("cycles", n, cx)))))
+              ((cs) => step(`set-cycles-${id}`, val("cycles"), 1, 20, (n, cx) => setAll("cycles", n, cx), Math.min(...cs), Math.max(...cs)))(
+                ms.map((m) => this.settings[m]?.cycles).filter((x) => typeof x === "number")))))
           // A new agent's default only; one agent can still be the other.
           .when(runs.length > 0, (el) => el.child(group("Runs on",
             ...[["agent", "New agents"], ["orchestrator", "Orchestrator"], ["summary", "Summaries"]]
@@ -916,12 +922,13 @@ export default class Tasks extends View {
           .child(group("Starts",
             ...(known.length === 0 ? [row("Starting on its own", null, dim(old.length ? "needs a newer drovr" : "…"))]
               : [startRow("login", "At login", null), startRow("boot", "At boot, before login", "also brings its agents back after a reboot")]),
-            old.length > 0 && known.length > 0 && div().px(14).pb(6).text_size(11.5).text_color(c.dim).child(`not on ${old.map(named).join(", ")}: needs a newer drovr there`)))
+            old.length > 0 && known.length > 0 && div().px(14).pb(6).text_size(11.5).text_color(c.dim).child(`not on ${old.map(named).join(", ")}: needs a newer drovr there`),
+            unknown.length > 0 && known.length > 0 && div().px(14).pb(6).text_size(11.5).text_color(c.dim).child(`not yet known on ${unknown.map(named).join(", ")}, so left as it is there`)))
           // The phone page: on each machine's tailnet address, for its Tailscale account only.
           .child(group("Phone page",
-            row("Phone page", !ms.every((m) => this.web?.[m]) ? null : webs.length === 0 ? "needs Tailscale"
+            row("Phone page", loaded.length === 0 ? null : webs.length === 0 ? "needs Tailscale"
               : lives.length > 0 && lives.length < webs.length ? "differs" : lives.length ? null : "for your phone, over Tailscale",
-              !ms.every((m) => this.web?.[m]) || busy ? dim("…") : webs.length === 0 ? dim("off")
+              loaded.length === 0 || busy ? dim("…") : webs.length === 0 ? dim("off")
                 : sw(`web-${id}`, lives.length === webs.length, (cx) => webs.forEach((m) => this.webSwitch(m, lives.length === webs.length ? "off" : "on", cx)),
                   lives.length > 0 && lives.length < webs.length)),
             lives.length > 0 && h_flex().px(14).pb(8).gap(12).flex_wrap().children(lives.map((m) => div().id(`web-open-${m}`).text_size(12).text_color(c.accent).cursor_pointer()
@@ -1002,7 +1009,7 @@ export default class Tasks extends View {
         .child(div().flex_1().font_semibold().text_size(15).child("drovr settings"))
         .child(div().id("drovr-settings-close").px(6).rounded(4).cursor_pointer().text_color(c.dim).hover((x) => x.bg(c.hover).text_color(c.foreground))
           .on_click(() => { const id = props()?.overlay; if (id) closeOverlay(id); }).child("×")))
-      .when(!!this.said, (el) => el.child(div().mx(14).mt(10).px(10).py(6).rounded(6).bg(c.blocked + "1f").text_size(12).text_color(c.blocked).child(this.said)))
+      .when(!!this.said, (el) => el.child(div().mx(14).mt(10).px(10).py(6).rounded(6).bg(c.blocked + "1f").text_size(12).text_color(c.blocked).children(this.said.split("\n").map((l) => div().child(l)))))
       .child(v_flex().pb(14).children(rows.length ? rows : [div().px(16).py(10).text_size(12).text_color(c.dim).child("…")]));
   }
 
@@ -1015,10 +1022,10 @@ export default class Tasks extends View {
         this.changed ??= {};
         const r = await exec("drovr", ["startup", what, value, "--json"], { on: on || null, timeout: 15000 });
         this.changed[on] = Date.now(); // a look begun before now may have read the old value: see lookSettings
-        if (r.code !== 0) this.said = this.whose(on) + (r.stderr.trim().replace(/^drovr: /, "") || `could not change it`);
+        if (r.code !== 0) this.tell(on, r.stderr.trim().replace(/^drovr: /, "") || `could not change it`);
         else (this.startup ??= {})[on] = JSON.parse(r.stdout);
       } catch (e) {
-        this.said = String(e?.message ?? e);
+        this.tell(on, String(e?.message ?? e));
       }
       cx.notify();
     });
