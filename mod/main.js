@@ -1322,6 +1322,9 @@ export default class Tasks extends View {
     const keys = {};
     const keyOf = (m) => { const k = `${m.ts}|${m.kind}|${m.from ?? m.role ?? ""}`; keys[k] = (keys[k] ?? 0) + 1; return `${k}|${keys[k]}`; };
     const bubble = (m, i) => {
+      // drovr's own note in a turn, such as "author's turn was interrupted": said as it is, not taken for a Working line.
+      if (m.kind === "state" && m.text) return h_flex().pt(sz(12)).text_color(c.dim)
+        .child(gutter("•", c.dim)).child(div().child(m.text));
       if (m.kind === "state") {
         // Stop beside what it stops: this agent's turn, while hc says it works.
         const term = this.agents.find((a) => a.role === m.role)?.terminal;
