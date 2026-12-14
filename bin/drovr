@@ -42,9 +42,10 @@ for kv in (
 
 STATUS_SCHEMA = {
     "type": "object", "additionalProperties": False,
-    "required": ["ask", "next", "summary", "reviews", "ready", "prs"],
+    "required": ["ask", "next", "step", "summary", "reviews", "ready", "prs"],
     "properties": {
         "ask": {"type": "string"},
+        "step": {"type": "string", "enum": ["review", "other"]},
         "ready": {"type": "boolean"},
         "next": {"type": "string", "enum": ["you", "orchestrator", "author", "reviewer", "nobody"]},
         "summary": {"type": "string"},
@@ -1024,9 +1025,21 @@ def refresh(task_id, settle, tries=2, force=False):
     # conversation with the agent has got to, so stepping in pushed the old plan. Once it sends something itself (you
     # asked it to), the usual steps are its again.
     # The newest message by when it was sent, not by when its turn ended: a long turn would hide a later message.
-    asks = [m for t in turns for m in t["msgs"] if m["kind"] == "to" and m["to"] != "orchestrator" and m["from"] in ("person", "orchestrator")]
+    # Not what it sent when woken only for a review hand-off while you were talking (see below): that is the loop
+    # going on, not it taking the task back from you.
+    # A window runs from the wake to the end of the orchestrator's turn on that step (see retry_wakes); one still open
+    # runs to now.
+    windows = [w for w in task.get("loop_sends") or []] + ([[task["loop_open"]["at"], time.time()]] if task.get("loop_open") else [])
+    by_loop = lambda m: m["from"] == "orchestrator" and any(a <= _epoch(m["ts"] or "") <= b for a, b in windows)
+    asks = [m for t in turns for m in t["msgs"] if m["kind"] == "to" and m["to"] != "orchestrator" and m["from"] in ("person", "orchestrator")
+            and not by_loop(m)]
     last = max(asks, key=lambda m: _epoch(m["ts"] or ""))["from"] if asks else None
-    if status["next"] == "orchestrator" and last == "person":
+    said = max((_epoch(m["ts"] or "") for m in asks if m["from"] == "person"), default=0)
+    # Except the review loop's own hand-offs where the person has switched it on: work to the reviewer and findings
+    # back are what the switch is for, and push no plan of the orchestrator's into the conversation.
+    loop = "review" in (task.get("allow") or []) and status.get("step") == "review"
+    held_loop = status["next"] == "orchestrator" and last == "person" and loop  # woken for the hand-off alone
+    if status["next"] == "orchestrator" and last == "person" and not loop:
         status["next"] = "you"
     if task.get("adopted") and status["next"] == "orchestrator":  # an adopted session is never stepped on: what it needs goes to the person
         status["next"] = "you"
@@ -1047,6 +1060,12 @@ def refresh(task_id, settle, tries=2, force=False):
             status.update(next="you", flagged=True, ready=False, ask=f"{unseen - 1}{CHECKIN}")
             unseen = 0
         t["unseen"], t["status"] = unseen, status
+        # Windows only matter after the person's newest message: older ones go.
+        t["loop_sends"] = [w for w in t.get("loop_sends") or [] if w[1] >= said]
+        # The window in which the orchestrator's sends are the loop's opens with this wake (see retry_wakes for its end).
+        # One already open stays open from its start, to end with the turn on this newer step instead.
+        if held_loop and status["next"] == "orchestrator":
+            t["loop_open"] = {"at": (t.get("loop_open") or {}).get("at") or time.time()}
         t["prs"] = judge(t.get("prs") or [], {r["pr"]: r["verdict"] for r in status.get("reviews") or []})
         t.pop("error", None)
     if update(task_id, apply):
@@ -1360,6 +1379,10 @@ def wake_orchestrator(task_id):
             if st.get("updated") != s["updated"] or st.get("handing") != s["handing"]:
                 return False
             st.update(handed=sent, turns=turns)
+            # A loop window's end is the orchestrator's turn after this one: its count now, to tell (see retry_wakes).
+            lo = t.get("loop_open")
+            if sent and lo and "turn" not in lo:
+                lo.update(terminal=rec["terminal"], turn=turns.get(rec["terminal"], 0))
         update(task_id, done)
 
 
@@ -1385,6 +1408,19 @@ def heard_since(agent, since):
 
 def retry_wakes():
     """Send steps that never reached the orchestrator, and flag steps it was given but did not take."""
+    # Loop windows (see refresh) close first, even with no orchestrator running: when the orchestrator's turn on that
+    # step has ended (a later turn counted, busy again or not: a step is only handed over while it is free), or its
+    # terminal is gone or started over, or the step went elsewhere before it was ever handed over. Nothing it sends
+    # after that is the loop's.
+    live_now = terminals()
+    for task in all_tasks():
+        lo, s = task.get("loop_open"), task.get("status") or {}
+        if not lo:
+            continue
+        me = live_now.get(lo.get("terminal") or "")
+        if ("turn" in lo and (not me or me.get("turn", 0) != lo["turn"])) or ("turn" not in lo and s.get("next") != "orchestrator"):
+            update(task["id"], lambda t, lo=lo: False if t.get("loop_open") != lo else
+                   t.update(loop_sends=(t.get("loop_sends") or []) + [[lo["at"], time.time()]], loop_open=None))
     rec = orchestrator()
     if not rec:
         return
