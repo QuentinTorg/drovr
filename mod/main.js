@@ -898,15 +898,11 @@ export default class Tasks extends View {
         }
       }
       if (this.settle > 0) { this.settle--; this.atEnd = false; cx.notify(); }
-      // A question just appeared: the keyboard goes to its card, so it can be answered with the arrows and Enter. Not
-      // from the box while it holds the keyboard or anything you wrote. Answered, the keyboard goes back to the box.
+      // The card never takes the keyboard by itself: whatever had it (this box, the orchestrator's window over the tab,
+      // another pane) can't be told apart reliably, and a key meant for it would answer a question you may not see.
+      // Click the card to answer by keys. Answered, the keyboard goes back to the box if the card had it.
       const asking = !!this.to && this.state(this.to) === "blocked";
-      // Only while the keyboard is in this pane already: a dialog over the tab (the orchestrator's) or another pane has
-      // it otherwise, and taking it from there would send your next key to a question you can't see. In the popout
-      // window, only from its own box.
-      const ours = this.view.popout ? this.typing : !this.typing && !!this.mine() && focused()?.pane === this.mine().pane;
-      if (asking && !this.asking && this.inSight() && ours && !this.input.value().trim()) this.askFocus.focus();
-      else if (!asking && this.asking && this.askFocus.is_focused()) this.input.focus();
+      if (!asking && this.asking && this.askFocus.is_focused()) this.input.focus();
       this.asking = asking;
     });
     // Often while it is in sight; now and then otherwise, so held messages still go out.
