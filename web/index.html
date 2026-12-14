@@ -85,6 +85,13 @@
   .who { font-size:12px; color:var(--dim); margin:12px 4px 3px; }
   .who b { color:var(--muted); font-weight:600; }
   .bub { max-width:min(85%, 760px); padding:8px 12px; border-radius:14px; background:var(--hover); overflow-wrap:anywhere; }
+  .mdtable { overflow-x:auto; margin:6px 0; max-width:100%; }
+  .mdtable table { border-collapse:collapse; font-size:13px; }
+  .mdtable th, .mdtable td { border:1px solid var(--line); padding:4px 8px; text-align:left; vertical-align:top; overflow-wrap:normal; word-break:normal; min-width:4ch; max-width:min(70vw, 320px); }
+  .mdtable th { background:var(--hover); font-weight:600; }
+  .mdtable .short { white-space:nowrap; }
+  /* A reply with a table takes the chat's full width: the table needs the room more than the bubble needs its margin. */
+  .bub:has(.mdtable) { max-width:min(100%, 760px); }
   .bub.reply { background:var(--panel); border:1px solid var(--line); }
   .mine { align-self:flex-end; text-align:right; } .bub.mine { background:var(--you); text-align:left; }
   .note { font-size:13px; color:var(--dim); margin:6px 4px; }
@@ -247,9 +254,20 @@ function md(text, prs = [], task = null, repo = null) {
   const parts = String(text ?? "").split(/```[^\n]*\n?([\s\S]*?)```/);
   return parts.map((part, i) => {
     if (i % 2) return `<pre><code>${esc(part)}</code></pre>`;
-    return esc(part).split(/\n{2,}/).map((p) => `<p>${p
-      .replace(/^#{1,4} +(.+)$/gm, '<b class="mdh">$1</b>')
-      .replace(/^[-*] +/gm, "• ")
+    return esc(part).split(/\n{2,}/).map((p) => tabled(p).map((x) => x.table ? table(x.table)
+      : `<p>${inline(x.text.replace(/^#{1,4} +(.+)$/gm, '<b class="mdh">$1</b>').replace(/^[-*] +/gm, "• ")).replace(/\n/g, "<br>")}</p>`).join("")).join("");
+  }).join("");
+  // A table as a table, scrolling sideways when it is wider than the chat: wrapped as text, its rows were unreadable.
+  function table(rows) {
+    const [head, align, ...body] = rows;
+    const al = align.map((c) => c.startsWith(":") && c.endsWith(":") ? "center" : c.endsWith(":") ? "right" : "");
+    // Short values (a size, a name) stay on one line; only long text wraps, and the table scrolls if it must.
+    const cell = (tag, c, i) => `<${tag}${c.length <= 12 ? ' class="short"' : ""}${al[i] ? ` style="text-align:${al[i]}"` : ""}>${inline(c)}</${tag}>`;
+    return `<div class="mdtable"><table><thead><tr>${head.map((c, i) => cell("th", c, i)).join("")}</tr></thead>`
+      + `<tbody>${body.map((r) => `<tr>${head.map((_, i) => cell("td", r[i] ?? "", i)).join("")}</tr>`).join("")}</tbody></table></div>`;
+  }
+  function inline(p) {
+    return p
       // Bold first, as plain tags that the pass below can't mistake for anything, so code and links work inside it.
       .replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>")
       .replace(INLINE, (m, code, bold, label, href, pre, bare, pre2, n, pre3, path) =>
@@ -259,9 +277,29 @@ function md(text, prs = [], task = null, repo = null) {
         : bare ? pre + link(bare, bare)
         : n ? (num[n] ? pre2 + (task ? `<a href="${prHref(task, num[n])}">#${n}</a>` : `<a href="${esc(num[n].url)}" target="_blank" rel="noopener">#${n}</a>`)
           : task ? pre2 + `<a href="${issueHref(task, repo ? `https://${repo}/issues/${n}` : n)}">#${n}</a>` : m)
-        : task || UPLOAD.test(path) ? pre3 + pathLink(task ?? "-", path, path) : m)
-      .replace(/\n/g, "<br>")}</p>`).join("");
-  }).join("");
+        : task || UPLOAD.test(path) ? pre3 + pathLink(task ?? "-", path, path) : m);
+  }
+}
+// A paragraph's lines split into text and tables. A table is a row of cells between pipes, then a row of dashes
+// (colons for alignment), then its rows; text may run straight into it without a blank line.
+function tabled(p) {
+  const lines = p.split("\n"), out = [];
+  const cells = (l) => l.trim().replace(/^\|/, "").replace(/(?<!\\)\|$/, "").split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|"));
+  const isRow = (l) => /^\s*\|.*\|\s*$/.test(l) || /(?<!\\)\|/.test(l ?? "") && !/^\s*$/.test(l);
+  // Its row of dashes has a pipe too, as GitHub asks: a bare --- under a line ending in one is a rule, not a table.
+  const isRule = (l) => (l ?? "").includes("|") && (l ?? "").trim().replace(/^\|/, "").replace(/\|$/, "").split("|").every((c) => /^ *:?-+:? *$/.test(c));
+  let text = [];
+  for (let i = 0; i < lines.length; i++) {
+    const head = lines[i];
+    if (isRow(head) && isRule(lines[i + 1]) && cells(head).length === cells(lines[i + 1]).length) {
+      if (text.length) out.push({ text: text.join("\n") }), text = [];
+      const rows = [cells(head), cells(lines[i + 1])];
+      for (i += 2; i < lines.length && isRow(lines[i]); i++) rows.push(cells(lines[i]));
+      i--; out.push({ table: rows });
+    } else text.push(head);
+  }
+  if (text.length || !out.length) out.push({ text: text.join("\n") });
+  return out;
 }
 
 function route() {
