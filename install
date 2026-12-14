@@ -105,7 +105,7 @@ if foot is not None and isinstance(foot.get("children"), list) and not find(layo
     kids = foot["children"]
     at = next((i for i, c in enumerate(kids) if c.get("id") == "sidebar-footer"), len(kids))
     kids.insert(at, {"id": "sidebar-drovr-settings", "type": "block", "size": {"px": 36}, "content": {"mod": "drovr", "props": {"footer": True}}})
-# Each pane's header is drovr's, which in a task's tab is the Chat | Terminal switch, on whichever is shown.
+# Each pane's header is drovr's, along its bottom: in a task's tab the bar for its agents, Chat | Terminal and direct.
 def tab_blocks(node):
     if (node.get("content") or {}).get("tab"):
         yield node
@@ -113,9 +113,10 @@ def tab_blocks(node):
         yield from tab_blocks(child)
 for block in tab_blocks(layout):
     pane = block["content"].setdefault("pane", {})
-    header = pane.setdefault("header", {"height": 30, "position": "top", "reveal": "always"})
+    header = pane.setdefault("header", {"height": 30, "position": "bottom", "reveal": "always"})
     header["content"] = {"mod": "drovr-pane"}
     header["reveal"] = "always"
+    header["position"] = "bottom"  # under the chat's box, and still there when an agent's live terminal fills the tab
     pane["lone"] = True  # a zoomed tab shows one pane: it still needs the switch
 (layouts / "drovr.json").write_text(json.dumps(layout, indent=2) + "\n")
 PY
