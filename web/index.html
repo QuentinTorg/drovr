@@ -720,7 +720,7 @@ function renderChat() {
   for (const turn of S.chat) {
     if (turn.role !== role) continue;
     // With notes hidden, a turn still running keeps its newest one: what it is up to now. Once done, only the answer.
-    const now = turn.done ? null : turn.msgs.findLast((m) => m.kind === "note");
+    const now = turn.done ? null : [...turn.msgs].reverse().find((m) => m.kind === "note"); // not findLast: older phones
     for (const m of turn.msgs) if (S.notes || m.kind !== "note" || m === now) items.push(m);
     if (!turn.done) items.push({ kind: "state", text: `${turn.role} is working…` });
   }
