@@ -171,6 +171,7 @@
   .btn.mergego { background:#238636; color:#fff; font-weight:600; padding:8px 16px; } .btn.mergego.muted { background:#30363d; color:var(--fg); }
   .btn.mergego.danger { background:#da3633; } .btn[disabled] { opacity:.6; }
   .thumbwrap { display:block; margin:6px 0; } .thumb { max-width:min(100%, 360px); max-height:260px; border-radius:8px; border:1px solid var(--line); display:block; }
+  .mdimg { max-width:100%; border-radius:8px; border:1px solid var(--line); display:block; margin:6px 0; }
   .fileimg { max-width:100%; border-radius:8px; border:1px solid var(--line); display:block; margin:0 auto; }
   .seclabel { font-size:15px; font-weight:600; margin:22px 0 4px; display:flex; gap:8px; align-items:baseline; }
   label.chk { display:flex; gap:6px; align-items:center; }
@@ -245,9 +246,20 @@ function md(text, prs = [], task = null, repo = null) {
   const link = (href, label) => (task && byUrl[href] ? `<a href="${prHref(task, byUrl[href])}">${label}</a>`
     : ISSUE.test(href) ? `<a href="${issueHref(task ?? "orchestrator", href)}">${label}</a>` : `<a href="${href}" target="_blank" rel="noopener">${label}</a>`);
   const parts = String(text ?? "").split(/```[^\n]*\n?([\s\S]*?)```/);
+  // Images, as HTML (<img src>) or Markdown (![](…)), set aside before the text is escaped and drawn back in at the
+  // end: a file in one of the task's repos comes through the computer's GitHub login, which a private repo needs.
+  const imgs = [];
+  const shown = (src) => {
+    const via = task && /^https:\/\/[^/]+\/[^/]+\/[^/]+\/(blob|raw)\//.test(src) ? `/api/repoimg?task=${encodeURIComponent(task)}&url=${encodeURIComponent(src)}` : src;
+    return `<a href="${esc(src)}" target="_blank" rel="noopener"><img class="mdimg" loading="lazy" alt="image" src="${esc(via)}" onerror="this.replaceWith(this.alt)"></a>`;
+  };
+  const setAside = (s) => s
+    .replace(/<img\b[^>]*?\bsrc=["']([^"']+)["'][^>]*>/gi, (m, src) => `\u0001${imgs.push(src) - 1}\u0001`)
+    .replace(/!\[[^\]]*\]\((\S+?)(?:\s+"[^"]*")?\)/g, (m, src) => `\u0001${imgs.push(src) - 1}\u0001`);
+  const back = (s) => s.replace(/\u0001(\d+)\u0001/g, (m, n) => shown(imgs[n]));
   return parts.map((part, i) => {
     if (i % 2) return `<pre><code>${esc(part)}</code></pre>`;
-    return esc(part).split(/\n{2,}/).map((p) => `<p>${p
+    return back(esc(setAside(part)).split(/\n{2,}/).map((p) => `<p>${p
       .replace(/^#{1,4} +(.+)$/gm, '<b class="mdh">$1</b>')
       .replace(/^[-*] +/gm, "• ")
       // Bold first, as plain tags that the pass below can't mistake for anything, so code and links work inside it.
@@ -260,7 +272,7 @@ function md(text, prs = [], task = null, repo = null) {
         : n ? (num[n] ? pre2 + (task ? `<a href="${prHref(task, num[n])}">#${n}</a>` : `<a href="${esc(num[n].url)}" target="_blank" rel="noopener">#${n}</a>`)
           : task ? pre2 + `<a href="${issueHref(task, repo ? `https://${repo}/issues/${n}` : n)}">#${n}</a>` : m)
         : task || UPLOAD.test(path) ? pre3 + pathLink(task ?? "-", path, path) : m)
-      .replace(/\n/g, "<br>")}</p>`).join("");
+      .replace(/\n/g, "<br>")}</p>`).join(""));
   }).join("");
 }
 
