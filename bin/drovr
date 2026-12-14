@@ -1104,6 +1104,89 @@ def cmd_set(a):
     print(json.dumps(mine) if a.json else "\n".join(f"{k}: {'on' if v is True else 'off' if v is False else v}" for k, v in mine.items()))
 
 
+# drovr's own services (see ./install): the watcher with its orchestrator, and the phone page.
+SERVICES = ("drovr.service", "drovr-web.service")
+
+
+def startup():
+    """Whether drovr starts when the person logs in, and whether it starts at boot without anyone logging in.
+    At boot means both: lingering only starts the user's systemd; drovr comes up with it only if its services are
+    enabled. Off when it can't tell (a tool missing, a state it doesn't know)."""
+    have = [u for u in SERVICES if run_tool("systemctl", "--user", "cat", u).returncode == 0]
+    # Only states that last past a reboot: "enabled-runtime" goes with it, and "linked" or "alias" start nothing.
+    login = bool(have) and all(run_tool("systemctl", "--user", "is-enabled", u).stdout.strip() == "enabled" for u in have)
+    linger = "Linger=yes" in run_tool("loginctl", "show-user", user_name(), "-p", "Linger").stdout
+    return {"login": login, "boot": login and linger, "services": have}
+
+
+def person_session(sid):
+    """Whether a logind session is a person at the computer: at a seat or on a console, or a graphical session with
+    no seat (a remote desktop). Not the user manager's own session (systemd 256 on lists one), Herdr's own connection,
+    or one already closing; those all end once lingering does, so counting them would let "boot off" stop everything
+    with no one there. An ssh login counts only where logind records its terminal (systemd 255 does; some later ones
+    don't, and who can't stand in: there it lists sudo's and tmux's terminals too). Refused wrongly, the message gives
+    the command to run by hand."""
+    r = run_tool("loginctl", "show-session", sid, "-p", "Class", "-p", "State", "-p", "TTY", "-p", "Seat", "-p", "Type")
+    v = dict(line.split("=", 1) for line in r.stdout.splitlines() if "=" in line)
+    return (not r.returncode and v.get("Class") == "user" and v.get("State") != "closing"
+            and bool(v.get("TTY") or v.get("Seat") or v.get("Type") in ("x11", "wayland", "mir")))
+
+
+def user_name():
+    return os.environ.get("USER") or os.getlogin()
+
+
+def run_tool(*cmd):
+    """sh, unchecked, but a missing program is a plain failure rather than a traceback."""
+    try:
+        return sh(*cmd, check=False, timeout=30)
+    except (FileNotFoundError, subprocess.TimeoutExpired) as e:
+        return subprocess.CompletedProcess(cmd, 127, "", f"{cmd[0]}: {'not found' if isinstance(e, FileNotFoundError) else 'timed out'}")
+
+
+def cmd_startup(a):
+    """Start drovr at login (its user services enabled), and at boot as well (systemd keeps this user's services
+    running with no one logged in: lingering). Turning login off leaves what runs now running."""
+    if a.what and a.value is None:
+        sys.exit(f"drovr: say on or off: drovr startup {a.what} on")
+
+    def services(on):
+        have = startup()["services"]
+        if not have and run_tool("systemctl", "--version").returncode:
+            sys.exit("drovr: this computer has no systemctl, which starting it on its own needs")
+        if not have:
+            sys.exit("drovr: its services aren't installed on this computer; run its ./install")
+        r = run_tool("systemctl", "--user", "enable" if on else "disable", *have)
+        if r.returncode:
+            sys.exit(f"drovr: systemctl could not change it: {(r.stderr or r.stdout).strip()}")
+
+    if a.what == "login":
+        services(a.value == "on")
+    elif a.what == "boot":
+        user = user_name()
+        if a.value == "off":
+            # With no one logged in, logind stops this user's systemd the moment lingering ends, and with it
+            # drovr, the phone page and the terminals its agents run in: this very command's way in, too.
+            sessions = run_tool("loginctl", "show-user", user, "-p", "Sessions", "--value")
+            if sessions.returncode:
+                sys.exit(f"drovr: can't tell whether anyone is logged in here, so it stays on: {sessions.stderr.strip()}")
+            if not any(person_session(i) for i in sessions.stdout.split()):
+                sys.exit("drovr: no one is logged in to this computer, so turning that off would stop its agents and "
+                         f"drovr right now; turn it off while logged in to it (at it, or over ssh), or run there: sudo loginctl disable-linger {user}")
+        if a.value == "on":
+            services(True)  # first: at boot means drovr's services start with it, and without them it would start nothing
+        verb = "enable-linger" if a.value == "on" else "disable-linger"
+        r = run_tool("loginctl", verb, user)
+        if r.returncode:
+            err = (r.stderr or r.stdout).strip()
+            # Some systems keep this for root: then one command for the person to run.
+            if re.search(r"denied|not permitted|interactive authentication|authoriz|polkit", err, re.I):
+                sys.exit(f"drovr: this computer wants root for that; run once: sudo loginctl {verb} {user}")
+            sys.exit(f"drovr: loginctl could not change it: {err or 'it failed'}")
+    st = startup()
+    print(json.dumps(st) if a.json else f"start at login: {'on' if st['login'] else 'off'}\nstart at boot, before login: {'on' if st['boot'] else 'off'}")
+
+
 def cmd_guide(a):
     if a.text is not None:
         update(a.task, lambda t: t.update(guidance=a.text))
@@ -2672,6 +2755,9 @@ def main():
     s.add_argument("task"); s.add_argument("what", nargs="+", choices=["review", "merge"]); s.add_argument("--off", action="store_true"); s.set_defaults(fn=cmd_allow)
     s = sub.add_parser("set", help="your settings: review and merge (on/off, for new tasks), method (squash/merge/rebase), cycles (review rounds without you)")
     s.add_argument("key", nargs="?"); s.add_argument("value", nargs="?"); s.add_argument("--json", action="store_true"); s.set_defaults(fn=cmd_set)
+    s = sub.add_parser("startup", help="whether drovr starts at login, and at boot before anyone logs in: show, or login/boot on/off")
+    s.add_argument("what", nargs="?", choices=["login", "boot"]); s.add_argument("value", nargs="?", choices=["on", "off"])
+    s.add_argument("--json", action="store_true"); s.set_defaults(fn=cmd_startup)
     s = sub.add_parser("guide", help="show the guidance in force for a task, or replace its task-only part")
     s.add_argument("task"); s.add_argument("text", nargs="?"); s.set_defaults(fn=cmd_guide)
 
