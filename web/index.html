@@ -878,12 +878,23 @@ if (window.visualViewport) {
     if (atEnd) sc.scrollTop = sc.scrollHeight;
     // With the keyboard up the home-bar margin sits above the keyboard as a gap; drop it then. On the Home Screen iOS
     // shrinks innerHeight with the keyboard too, so there it is told by a text field having the keyboard and the view
-    // being short of the screen. Elsewhere the screen also holds the browser's bars and the system's, so that would
-    // read as a keyboard on any desktop: the view short of the window, as before.
+    // being short of what it was with no field focused, at this width (so a turn of the phone, or an iPad's window
+    // resized, is measured afresh). Not against the screen: iOS doesn't swap its height in landscape, and an iPad's
+    // window can be any part of it, so that read as a keyboard with none up and put Send on the home bar. Elsewhere
+    // the view short of the window, as before.
     const typing = document.activeElement?.matches?.("textarea, input:not([type]), input[type=text], input[type=search]");
     const onHome = window.navigator.standalone || matchMedia("(display-mode: standalone)").matches;
-    const full = onHome ? Math.max(window.innerHeight, screen.height) : window.innerHeight;
+    if (!typing) rest[window.innerWidth] = window.innerHeight;
+    const full = onHome ? rest[window.innerWidth] ?? sideHigh() : window.innerHeight;
     document.body.classList.toggle("kb", !!typing && visualViewport.height < full - 120);
+  };
+  // The view's height with no text field focused, by width; and, before any is known (the page opened with the
+  // keyboard up), the screen's side that is upright now, since iOS reports screen.height as in portrait either way.
+  const rest = {};
+  if (!document.activeElement?.matches?.("textarea, input")) rest[window.innerWidth] = window.innerHeight;
+  const sideHigh = () => {
+    const land = screen.orientation?.type ? screen.orientation.type.startsWith("landscape") : Math.abs(window.orientation ?? 0) === 90;
+    return Math.max(window.innerHeight, land ? Math.min(screen.width, screen.height) : Math.max(screen.width, screen.height));
   };
   visualViewport.addEventListener("resize", fit);
   // The keyboard may open or shut before the view's size says so, or without it changing at all. Never while a finger
