@@ -104,10 +104,9 @@ def allowed():
                   "back to the author, until the reviewer has nothing left.",
         # Said outright: agents are often told elsewhere not to take a draft out of draft or merge without the
         # person's word, and without this they took the switch for something less than that and left it.
-        "merge": "The person has said you may merge this task's pull requests, drafts included: merge with `drovr merge <task> <its url>`, "
-                 "which takes a draft out of draft first"
-                 + ("" if how == "rebase" else " and keeps nothing in the message but the pull request's title")
-                 + ". Merge only a pull request "
+        "merge": "The person has said you may merge this task's pull requests, drafts included: merge with `drovr merge <task> <its url>`, which merges it"
+                 + ("" if how == "rebase" else " keeping nothing in the message but the pull request's title")
+                 + ". On a draft it only takes it out of draft, so its checks can run: run it again once they pass. Merge only a pull request "
                  "whose base is the repo's default branch, and only once its review has passed and its checks, if the repo has any, pass. "
                  "Do not delete branches. In a stack, merge the bottom one; then have the author point the next pull request at the "
                  "default branch, rebase it so it no longer carries the merged commits, resolve any conflicts and push. It is then "
@@ -2367,11 +2366,16 @@ def cmd_merge(a):
     url = urls[0]
     # Asked of GitHub now: the task's record of it can be minutes old.
     pr = json.loads(sh("gh", "pr", "view", url, "--json", "title,isDraft").stdout)
-    # GitHub won't merge a draft. Merging is allowed, which is the person's word to take it out of draft too.
+    # GitHub won't merge a draft. Merging is allowed, which is the person's word to take it out of draft too, but
+    # not merged in the same breath: many repos run their checks only once a pull request is out of draft, and
+    # merging straight away would land it before they had run.
     if pr.get("isDraft"):
         r = sh("gh", "pr", "ready", url, check=False, timeout=60)
         if r.returncode:
             sys.exit(f"drovr: gh could not take {url} out of draft: {(r.stderr or r.stdout).strip()}")
+        print(f"took {url} out of draft; not merged yet: its checks may only run now. Merge it once they pass")
+        refresh_prs(load(task["id"]))
+        return
     how = settings()["method"]
     cmd = ["gh", "pr", "merge", url, f"--{how}"]
     if how != "rebase":  # a rebase keeps each commit's own message
