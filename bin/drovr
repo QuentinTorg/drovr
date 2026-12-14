@@ -1481,14 +1481,38 @@ def model_target(a):
 def claude_switch(terminal, pick, want):
     """Switch Claude Code in place through its /model picker, for this session only (the picker's `s`). Enter on a
     model row would save it as the person's default for every new session, so Enter is pressed only on the "More
-    models" row, which it expands, and on the "Switch model?" warning that may follow. Each key is pressed after
-    looking at the screen, as the list wraps around and its order is the tool's own."""
+    models" row, which it expands, and once on the "Switch model?" warning that may follow. Each key is pressed only
+    once the screen shows the one before it took, and only the bottom of the screen is read: the transcript above can
+    hold the same words (an agent working on drovr prints them)."""
     keys = lambda *k: sh("env", "-u", "HC_TERMINAL_ID", "-u", "HC_TERMINAL_SOCKET", "hc", "keys", terminal, *k, check=False, timeout=15)
     # Its prompt is "❯" and a no-break space; read as a plain one.
-    screen = lambda: sh("hc", "read", terminal, check=False, timeout=15).stdout.replace("\u00a0", " ")
+    screen = lambda *more: sh("hc", "read", terminal, *more, check=False, timeout=15).stdout.replace("\u00a0", " ")
+    def bottom():
+        lines = screen().splitlines()
+        while lines and not lines[-1].strip():
+            lines.pop()
+        return lines
+    row = re.compile(r"^\s*(❯)?\s*(?:\d+\.|([▸▾]))\s+(.+?)(?:\s{2,}|$)")
     def picker():
-        s = screen()
-        return s[s.rindex("Select model"):] if "Select model" in s else None
+        """(rows, cursor, effort, hint) while the picker is what the screen ends with, else None. Rows: (name, more)."""
+        lines = bottom()
+        if not lines or "to navigate" not in lines[-1] or "esc to cancel" not in lines[-1]:
+            return None
+        top = max((i for i, x in enumerate(lines) if x.strip() == "Select model"), default=None)
+        if top is None:
+            return None
+        found = [(m.group(3).replace("✔", "").strip(), m.group(2), bool(m.group(1))) for m in map(row.match, lines[top:]) if m]
+        effort = next((m.group(1).lower() for m in map(re.compile(r"(\w+) effort\b").search, lines[top:]) if m), None)
+        cursor = next((i for i, r in enumerate(found) if r[2]), None)
+        return [(n, more) for n, more, _ in found], cursor, effort, lines[-1]
+    def wait(done, secs=4.0):
+        """The picker once done(picker) holds, read again until it does; None if it never does."""
+        for _ in range(int(secs / 0.2)):
+            p = picker()
+            if p and done(p):
+                return p
+            time.sleep(0.2)
+        return None
     def bail(why):
         # Esc only while the picker is up: with it gone, Esc would stop the turn.
         if picker():
@@ -1496,84 +1520,99 @@ def claude_switch(terminal, pick, want):
         sys.exit(f"drovr: {why}; nothing was switched")
     settings = HOME / ".claude/settings.json"
     kept = settings.read_bytes() if settings.exists() else None
-    # Looked at again just before typing: keys pressed on a question (a permission prompt) would answer it.
-    if (terminals().get(terminal) or {}).get("state") not in ("idle", "done", "working") or asking(terminal):
-        sys.exit("drovr: it is asking something; it needs an answer in its terminal first; nothing was switched")
-    # Typed, then looked at before Enter: text already in its box would make "draft/model", sent as a message. The box
-    # is the last line starting with the prompt; earlier ones are what was asked before, a /model among them.
-    keys(*"/model")
-    time.sleep(0.5)
-    box = [x.strip() for x in screen().splitlines() if x.lstrip().startswith("❯")]
-    if box[-1:] != ["❯ /model"]:
-        keys(*["backspace"] * 6)
-        sys.exit("drovr: its prompt box has text in it, which a switch would send; nothing was switched")
-    keys("enter")
-    for _ in range(10):
-        time.sleep(0.3)
-        if picker():
-            break
-    else:
-        sys.exit("drovr: Claude Code did not open its model picker; look at its terminal")
-    row = re.compile(r"^\s*(❯)?\s*(?:\d+\.|([▸▾]))\s+(.+?)(?:\s{2,}|$)")
-    for _ in range(40):
-        p = picker()
-        if not p:
-            sys.exit("drovr: Claude Code's model picker closed; look at its terminal")
-        rows = [(m.group(3).replace("✔", "").strip(), bool(m.group(1)), m.group(2)) for m in map(row.match, p.splitlines()) if m]
-        at = next((i for i, r in enumerate(rows) if r[1]), None)
-        to = next((i for i, r in enumerate(rows) if r[0] == pick["name"] and not r[2]), None)
-        if to is None:  # among the older models, folded away
-            to = next((i for i, r in enumerate(rows) if r[2] == "▸"), None)
-            if to is None:
-                bail(f"Claude Code's picker does not list {pick['name']}")
-            if at == to and "enter to expand" in p:
-                keys("enter")
-                time.sleep(0.4)
-                continue
-        if at is None:
-            bail("could not tell where Claude Code's picker cursor is")
-        if at == to:
-            break
-        keys("down" if to > at else "up")
-        time.sleep(0.25)
-    else:
-        bail(f"could not reach {pick['name']} in Claude Code's picker")
-    # The effort, stepped with ←/→ (they stop at the ends) until the picker says the one wanted.
-    if want:
-        order = pick["efforts"]
-        for _ in range(len(order) + 2):
-            m = re.search(r"(\w+) effort\b", picker() or "")
-            now = m and m.group(1).lower()
-            if now == want:
+    try:
+        # Looked at again just before typing: keys pressed on a question (a permission prompt) would answer it.
+        if (terminals().get(terminal) or {}).get("state") not in ("idle", "done", "working") or asking(terminal):
+            sys.exit("drovr: it is asking something; it needs an answer in its terminal first; nothing was switched")
+        # Typed, then looked at before Enter: text already in its box would make "draft/model", sent as a message.
+        # The box is the last line starting with the prompt; earlier ones are what was asked before.
+        keys(*"/model")
+        for _ in range(10):  # until it shows, as a busy screen redraws late
+            time.sleep(0.3)
+            box = [x.strip() for x in bottom() if x.lstrip().startswith("❯")]
+            if box[-1:] == ["❯ /model"] or box and box[-1].endswith("/model"):
                 break
-            if now not in order:
-                bail("could not read the effort in Claude Code's picker")
-            keys("right" if order.index(want) > order.index(now) else "left")
-            time.sleep(0.25)
+        if box[-1:] != ["❯ /model"]:
+            keys(*["backspace"] * 6)
+            sys.exit("drovr: its prompt box has text in it, which a switch would send; nothing was switched")
+        keys("enter")
+        p = wait(lambda p: p[1] is not None)
+        if not p:
+            sys.exit("drovr: Claude Code did not open its model picker; look at its terminal")
+        for _ in range(40):
+            rows, at, _, hint = p
+            to = next((i for i, (n, more) in enumerate(rows) if n == pick["name"] and not more), None)
+            if to is None:  # among the older models, folded away
+                to = next((i for i, (_, more) in enumerate(rows) if more == "▸"), None)
+                if to is None:
+                    bail(f"Claude Code's picker does not list {pick['name']}")
+                if at == to:
+                    # Enter here expands the list; on any other row it would save a default. So only on two reads that
+                    # agree the cursor is on this row and that Enter expands it.
+                    again = picker()
+                    if not (again and again[1] == to and "enter to expand" in hint and "enter to expand" in again[3]):
+                        bail("Claude Code's picker moved")
+                    keys("enter")
+                    p = wait(lambda q: any(more == "▾" for _, more in q[0]))
+                    if not p:
+                        bail("Claude Code's picker did not open its older models")
+                    continue
+            if at == to:
+                break
+            keys("down" if to > at else "up")
+            # The next key only once this one shows: one pressed on a screen not yet redrawn would go a row too far.
+            p = wait(lambda q, w=at + (1 if to > at else -1): q[1] == w)
+            if not p:
+                bail("Claude Code's picker did not move as expected")
         else:
-            bail(f"could not set the effort to {want} in Claude Code's picker")
-    p = picker() or ""
-    here = next((m.group(3).replace("✔", "").strip() for m in map(row.match, p.splitlines()) if m and m.group(1)), None)
-    if here != pick["name"] or "s to use this session only" not in p:
-        bail("Claude Code's picker moved")
-    said = f"Set model to {pick['name']} for this session only"
-    before = screen().count(said)
-    keys("s")
-    for _ in range(20):
-        time.sleep(0.4)
-        s = screen()
-        # Switching models with history asks first, warning that the conversation is read again uncached.
-        if "Switch model?" in s and f"❯ 1. Yes, switch to {pick['name']}" in s:
-            keys("enter")
-            continue
-        if s.count(said) > before:
-            break
-    else:
-        sys.exit("drovr: Claude Code did not confirm the switch; look at its terminal")
-    # A guard: the person's default for new sessions is theirs. Put back if anything changed it.
-    if settings.exists() and kept is not None and settings.read_bytes() != kept:
-        settings.write_bytes(kept)
-        sys.exit("drovr: Claude Code changed its default model while switching; it was put back. Look at its terminal")
+            bail(f"could not reach {pick['name']} in Claude Code's picker")
+        # The effort, stepped with ←/→ (they stop at the ends), each step seen before the next.
+        if want:
+            order = pick["efforts"]
+            for _ in range(len(order) + 2):
+                now = p[2]
+                if now == want:
+                    break
+                if now not in order or want not in order:
+                    bail("could not read the effort in Claude Code's picker")
+                keys("right" if order.index(want) > order.index(now) else "left")
+                p = wait(lambda q, was=now: q[2] != was)
+                if not p:
+                    bail("Claude Code's picker did not change the effort")
+            else:
+                bail(f"could not set the effort to {want} in Claude Code's picker")
+        rows, at, _, hint = picker() or ([], None, None, "")
+        if at is None or rows[at][0] != pick["name"] or "s to use this session only" not in hint:
+            bail("Claude Code's picker moved")
+        said = f"Set model to {pick['name']} for this session only"
+        before = screen("--lines", "200").count(said)
+        keys("s")
+        confirmed = False
+        for _ in range(25):
+            time.sleep(0.4)
+            lines = bottom()
+            # Switching models with history asks first, warning that the conversation is read again uncached. Only
+            # that warning as the screen's last thing counts (what is under the rule it is drawn below), answered once.
+            rule = max((i for i, x in enumerate(lines) if x.strip() and not x.strip().strip("▔")), default=-1)
+            box = [x.strip() for x in lines[rule + 1:]]
+            if not confirmed and box and box[-1] == "enter to confirm · esc to cancel" \
+                    and "Switch model?" in box and f"❯ 1. Yes, switch to {pick['name']}" in box:
+                keys("enter")
+                confirmed = True
+                continue
+            if screen("--lines", "200").count(said) > before:
+                break
+        else:
+            sys.exit("drovr: Claude Code did not confirm the switch; look at its terminal")
+    finally:
+        # The person's default for new sessions is theirs: put back if anything changed it, on any way out.
+        now = settings.read_bytes() if settings.exists() else None
+        if now != kept:
+            if kept is None:
+                settings.unlink()
+            else:
+                settings.write_bytes(kept)
+            sys.exit("drovr: Claude Code changed its default model while switching; it was put back. Look at its terminal")
 
 
 def cmd_model(a):
