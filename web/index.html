@@ -719,7 +719,9 @@ function renderChat() {
   const items = [];
   for (const turn of S.chat) {
     if (turn.role !== role) continue;
-    for (const m of turn.msgs) if (S.notes || m.kind !== "note") items.push(m);
+    // With notes hidden, a turn still running keeps its newest one: what it is up to now. Once done, only the answer.
+    const now = turn.done ? null : turn.msgs.findLast((m) => m.kind === "note");
+    for (const m of turn.msgs) if (S.notes || m.kind !== "note" || m === now) items.push(m);
     if (!turn.done) items.push({ kind: "state", text: `${turn.role} is working…` });
   }
   const time = (ts) => (ts ?? "").slice(11, 16);

@@ -1764,8 +1764,11 @@ export default class Tasks extends View {
     for (const t of turns) {
       if (shown && t.role !== shown) continue;
       const asked = t.msgs.find((m) => m.kind === "to");
+      // With notes hidden, a turn still running keeps its newest one (dim, as notes are): what it is up to now.
+      // Once the turn is done, only the answer.
+      const now = t.done ? null : t.msgs.findLast((m) => m.kind === "note");
       for (const m of t.msgs) {
-        if (m.kind === "note" && !this.notes) continue;
+        if (m.kind === "note" && !this.notes && m !== now) continue;
         if (m.kind === "reply") items.push({ kind: "worked", role: t.role, from: asked?.ts, ts: m.ts });
         items.push(m);
       }
