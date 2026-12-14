@@ -1379,11 +1379,34 @@ def last_reply(agent):
 
 
 def asking(terminal):
-    """Whether the terminal shows a question hc doesn't count as blocked (Claude's own popups): typing would answer it."""
+    """Whether the terminal shows a question hc doesn't count as blocked (Claude's own popups, its model picker left
+    open by a switch that failed): typing would answer it, and Enter in the picker would save a default."""
     try:
-        return "Enter to confirm" in sh("hc", "read", terminal, check=False, timeout=15).stdout[-800:]
+        screen = sh("hc", "read", terminal, check=False, timeout=15).stdout
     except subprocess.TimeoutExpired:
         return False
+    return "Enter to confirm" in screen[-800:] or claude_picker(screen) is not None
+
+
+CLAUDE_ROW = re.compile(r"^\s*(❯)?\s*(?:\d+\.|([▸▾]))\s+(.+?)(?:\s{2,}|$)")
+
+
+def claude_picker(screen):
+    """(rows, cursor, effort, hint) while Claude Code's model picker is what the screen ends with, else None. Rows are
+    (name, "▸"/"▾" for the older models' row). Only the bottom counts: the transcript above can hold the same words."""
+    lines = screen.replace("\u00a0", " ").splitlines()
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if not lines or "to navigate" not in lines[-1] or "esc to cancel" not in lines[-1]:
+        return None
+    top = max((i for i, x in enumerate(lines[-30:]) if x.strip() == "Select model"), default=None)
+    if top is None:
+        return None
+    lines = lines[-30:][top:]
+    found = [(m.group(3).replace("✔", "").strip(), m.group(2), bool(m.group(1))) for m in map(CLAUDE_ROW.match, lines) if m]
+    effort = next((m.group(1).lower() for m in map(re.compile(r"(\w+) effort\b").search, lines) if m), None)
+    cursor = next((i for i, r in enumerate(found) if r[2]), None)
+    return [(n, more) for n, more, _ in found], cursor, effort, lines[-1]
 
 
 # ---------- the model and effort an agent runs, switched in the same conversation ----------
@@ -1492,19 +1515,7 @@ def claude_switch(terminal, pick, want):
         while lines and not lines[-1].strip():
             lines.pop()
         return lines
-    row = re.compile(r"^\s*(❯)?\s*(?:\d+\.|([▸▾]))\s+(.+?)(?:\s{2,}|$)")
-    def picker():
-        """(rows, cursor, effort, hint) while the picker is what the screen ends with, else None. Rows: (name, more)."""
-        lines = bottom()
-        if not lines or "to navigate" not in lines[-1] or "esc to cancel" not in lines[-1]:
-            return None
-        top = max((i for i, x in enumerate(lines) if x.strip() == "Select model"), default=None)
-        if top is None:
-            return None
-        found = [(m.group(3).replace("✔", "").strip(), m.group(2), bool(m.group(1))) for m in map(row.match, lines[top:]) if m]
-        effort = next((m.group(1).lower() for m in map(re.compile(r"(\w+) effort\b").search, lines[top:]) if m), None)
-        cursor = next((i for i, r in enumerate(found) if r[2]), None)
-        return [(n, more) for n, more, _ in found], cursor, effort, lines[-1]
+    picker = lambda: claude_picker(screen())
     def wait(done, secs=4.0):
         """The picker once done(picker) holds, read again until it does; None if it never does."""
         for _ in range(int(secs / 0.2)):
@@ -1513,6 +1524,14 @@ def claude_switch(terminal, pick, want):
                 return p
             time.sleep(0.2)
         return None
+    def shut():
+        # A picker that comes up late, after drovr gave up on it, would take the next message's Enter as "save this as
+        # the default". Watched for a while and closed, with Esc only once it is the bottom of the screen.
+        for _ in range(15):
+            if picker():
+                keys("esc")
+                return
+            time.sleep(0.3)
     def bail(why):
         # Esc only while the picker is up: with it gone, Esc would stop the turn.
         if picker():
@@ -1538,6 +1557,7 @@ def claude_switch(terminal, pick, want):
         keys("enter")
         p = wait(lambda p: p[1] is not None)
         if not p:
+            shut()
             sys.exit("drovr: Claude Code did not open its model picker; look at its terminal")
         for _ in range(40):
             rows, at, _, hint = p
@@ -1603,6 +1623,7 @@ def claude_switch(terminal, pick, want):
             if screen("--lines", "200").count(said) > before:
                 break
         else:
+            shut()
             sys.exit("drovr: Claude Code did not confirm the switch; look at its terminal")
     finally:
         # The person's default for new sessions is theirs: put back if anything changed it, on any way out.

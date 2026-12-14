@@ -121,6 +121,10 @@ def send(to, text):
     code, screen, _ = run("hc", "read", to, timeout=15)
     if code == 0 and "Enter to confirm" in screen[-800:] and not codex(to):
         return "it is showing a question; answer it in its terminal first"
+    # Claude's model picker left open (a switch that failed): Enter there would save a model as the person's default.
+    last = next((x for x in reversed(screen.splitlines()) if x.strip()), "")
+    if code == 0 and "to navigate" in last and "esc to cancel" in last and "Select model" in "\n".join(screen.splitlines()[-30:]):
+        return "its model picker is open; close it in its terminal first"
     code, _, err = run("hc", "send", to, "--", text, timeout=120)
     return None if code == 0 else (err or "hc send failed")
 
