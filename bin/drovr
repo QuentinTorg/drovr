@@ -1385,7 +1385,8 @@ def asking(terminal):
         screen = sh("hc", "read", terminal, check=False, timeout=15).stdout
     except subprocess.TimeoutExpired:
         return False
-    return "Enter to confirm" in screen[-800:] or claude_picker(screen) is not None
+    # Any case: its questions say "Enter to confirm", its "Switch model?" warning "enter to confirm".
+    return "enter to confirm" in screen[-800:].lower() or claude_picker(screen) is not None
 
 
 CLAUDE_ROW = re.compile(r"^\s*(❯)?\s*(?:\d+\.|([▸▾]))\s+(.+?)(?:\s{2,}|$)")

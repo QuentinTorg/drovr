@@ -119,7 +119,7 @@ def codex(to):
 def send(to, text):
     # Claude shows some questions without hc counting it as blocked; typed text and Enter would answer them.
     code, screen, _ = run("hc", "read", to, timeout=15)
-    if code == 0 and "Enter to confirm" in screen[-800:] and not codex(to):
+    if code == 0 and "enter to confirm" in screen[-800:].lower() and not codex(to):  # any case: "Switch model?" says it lower
         return "it is showing a question; answer it in its terminal first"
     # Claude's model picker left open (a switch that failed): Enter there would save a model as the person's default.
     last = next((x for x in reversed(screen.splitlines()) if x.strip()), "")
