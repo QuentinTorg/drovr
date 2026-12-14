@@ -372,15 +372,17 @@ export default class Tasks extends View {
         const get = async (args, timeout) => {
           try {
             const r = await exec("drovr", [...args, "--json"], { on, timeout });
-            return r.code === 0 ? JSON.parse(r.stdout) : null;
+            if (r.code === 0) return JSON.parse(r.stdout);
+            // An older drovr there has no such command (argparse says so): said so, rather than "…" for good.
+            return /invalid choice/.test(r.stderr) ? { unavailable: true } : null;
           } catch { return null; }
         };
         const [set, web, st] = await Promise.all([get(["set"], 10000), get(["web", "status"], 15000), get(["startup"], 10000)]);
         if (!fresh(key)) return;
-        if (set) this.settings[key] = set;
-        if (web) (this.web ??= {})[key] = web;
-        // An older drovr there has no startup command: said so, rather than "…" for good.
-        (this.startup ??= {})[key] = st ?? { unavailable: true };
+        // A look that failed (the machine slow or away) keeps what was last seen.
+        if (set && !set.unavailable) this.settings[key] = set;
+        if (web && !web.unavailable) (this.web ??= {})[key] = web;
+        if (st) (this.startup ??= {})[key] = st;
       }));
       this.lookingSettings = false;
       const seen = JSON.stringify([this.settings, this.web, this.startup]);
