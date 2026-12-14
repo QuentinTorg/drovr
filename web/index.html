@@ -1016,11 +1016,21 @@ if (window.visualViewport) {
 // At most a third of what the keyboard leaves visible (iOS keeps innerHeight full height under the keyboard, so a cap
 // on that let the box cover the screen and push Send under the keyboard); past that the box scrolls inside.
 // A chat that was at its end stays there as the box grows, so the last message stays right above it.
+// Measured on a hidden copy, and the box touched only when its height is to change: collapsing the box itself to
+// measure it moved the text under iOS's autocorrect on every key, which left its underlines and suggestions behind.
+let ruler = null;
 function grow(el) {
-  const sc = $("#chat .scroll"), atEnd = sc && sc.scrollHeight - sc.scrollTop - sc.clientHeight < 60;
   const room = window.visualViewport?.height ?? window.innerHeight;
-  el.style.height = "auto";
-  el.style.height = Math.min(el.scrollHeight + el.offsetHeight - el.clientHeight, Math.max(room / 3, 60)) + "px";
+  const cs = getComputedStyle(el);
+  if (!ruler) { ruler = document.createElement("textarea"); ruler.setAttribute("aria-hidden", "true"); ruler.tabIndex = -1; document.body.append(ruler); }
+  // Its exact width, not offsetWidth (whole pixels): half a pixel more and a word that only just fits in the box fits
+  // in the copy, so the box never grows for the line it wrapped onto.
+  ruler.style.cssText = `position:absolute;left:-9999px;top:0;visibility:hidden;height:0;overflow:hidden;box-sizing:${cs.boxSizing};width:${el.getBoundingClientRect().width}px;font:${cs.font};letter-spacing:${cs.letterSpacing};padding:${cs.padding};border:${cs.borderWidth} solid;white-space:${cs.whiteSpace};word-break:${cs.wordBreak}`;
+  ruler.value = el.value || " ";
+  const want = Math.round(Math.min(ruler.scrollHeight + el.offsetHeight - el.clientHeight, Math.max(room / 3, 60)));
+  if (Math.abs(want - el.offsetHeight) < 1) return;
+  const sc = $("#chat .scroll"), atEnd = sc && sc.scrollHeight - sc.scrollTop - sc.clientHeight < 60;
+  el.style.height = want + "px";
   if (atEnd) sc.scrollTop = sc.scrollHeight;
 }
 
@@ -1209,6 +1219,17 @@ document.addEventListener("pointerdown", (ev) => {
 document.addEventListener("keydown", (ev) => { if (S.pick && ev.key === "Escape") closePick(); });
 window.addEventListener("hashchange", () => { if (S.pick) closePick(); });
 document.addEventListener("input", (ev) => { if (ev.target.id === "box") grow(ev.target); });
+// iOS doesn't always say when it changes the text itself (a predicted word, dictation, autocorrect taking a word onto
+// the next line), so the box stayed a line short until the next key, and grew under the finger tapping Send, which
+// lost the tap. Checked often while you type: only a box that is short of its text and of its cap grows.
+const behind = () => {
+  const b = $("#box");
+  if (!b || document.activeElement !== b || sendTouch) return;
+  const room = window.visualViewport?.height ?? window.innerHeight;
+  if (b.scrollHeight > b.clientHeight + 1 && b.offsetHeight < Math.max(room / 3, 60) - 1) grow(b);
+};
+document.addEventListener("selectionchange", behind);
+setInterval(behind, 150);
 // Dragging the chat down into the box puts the keyboard away, for more room to read: iOS lets an app's keyboard follow
 // the finger down, but not a page's, so it goes once the finger reaches the box. Only a drag that started in the chat.
 let dragFrom = null;
