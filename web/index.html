@@ -1002,10 +1002,35 @@ if (window.visualViewport) {
     $("#app").style.height = `${visualViewport.height}px`; home();
     const box = $("#box"); if (box) grow(box);
     if (atEnd) sc.scrollTop = sc.scrollHeight;
-    // With the keyboard up the home-bar margin sits above the keyboard as a gap; drop it then.
-    document.body.classList.toggle("kb", visualViewport.height < window.innerHeight - 120);
+    // With the keyboard up the home-bar margin sits above the keyboard as a gap; drop it then. On the Home Screen iOS
+    // shrinks innerHeight with the keyboard too, so there it is told by a text field having the keyboard and the view
+    // being short of what it was with no field focused, at this width (so a turn of the phone, or an iPad's window
+    // resized, is measured afresh). Not against the screen: iOS doesn't swap its height in landscape, and an iPad's
+    // window can be any part of it, so that read as a keyboard with none up and put Send on the home bar. Elsewhere
+    // the view short of the window, as before.
+    const typing = document.activeElement?.matches?.("textarea, input:not([type]), input[type=text], input[type=search]");
+    const onHome = window.navigator.standalone || matchMedia("(display-mode: standalone)").matches;
+    if (!typing) rest[window.innerWidth] = window.innerHeight;
+    // Only in a window the screen's full width (any phone; an iPad app not split): a narrower iPad window can be
+    // resized while you type, which reads as a keyboard with none up. There the margin stays, a small gap at worst.
+    const full = !onHome ? window.innerHeight : wide() ? rest[window.innerWidth] ?? sideHigh() : Infinity;
+    document.body.classList.toggle("kb", !!typing && full !== Infinity && visualViewport.height < full - 120);
+  };
+  // The view's height with no text field focused, by width; and, before any is known (the page opened with the
+  // keyboard up), the screen's side that is upright now, since iOS reports screen.height as in portrait either way.
+  const rest = {};
+  if (!document.activeElement?.matches?.("textarea, input")) rest[window.innerWidth] = window.innerHeight;
+  const land = () => screen.orientation?.type ? screen.orientation.type.startsWith("landscape") : Math.abs(window.orientation ?? 0) === 90;
+  const wide = () => Math.abs(window.innerWidth - (land() ? Math.max(screen.width, screen.height) : Math.min(screen.width, screen.height))) <= 2;
+  const sideHigh = () => {
+    return Math.max(window.innerHeight, land() ? Math.min(screen.width, screen.height) : Math.max(screen.width, screen.height));
   };
   visualViewport.addEventListener("resize", fit);
+  // The keyboard may open or shut before the view's size says so, or without it changing at all. Never while a finger
+  // is on Send: moving the row under it would lose the tap (see sendLift).
+  const refit = () => setTimeout(() => { if (!sendTouch) fit(); }, 50);
+  document.addEventListener("focusin", refit);
+  document.addEventListener("focusout", refit);
   // Only when the page has really moved: scrolling it back on every viewport event while the keyboard is up moved
   // the page under a finger mid-tap, and iOS drops a tap whose target moved, so Send sometimes did nothing.
   const home = () => { if (window.scrollX || window.scrollY) window.scrollTo(0, 0); };
