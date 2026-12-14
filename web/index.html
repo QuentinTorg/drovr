@@ -548,8 +548,9 @@ function modelPick(r, agent) {
   const cur = d.models.find((x) => x.id === d.model);
   // One it runs that the list lacks (an alias, an old model) still shows as what it runs.
   const label = `${cur?.name ?? d.model ?? ""}${d.effort ? ` ${d.effort}` : ""}`;
-  // Only between turns: a switch mid-turn would cut it off. Plain text while it works or while one is under way.
-  const can = !m.busy && ["idle", "done"].includes(agent.state);
+  // Any time it is running a turn or between them (mid-turn, it carries on with the new model); plain text while it asks
+  // something, where the keys would answer it, or while a switch is under way.
+  const can = !m.busy && ["idle", "done", "working"].includes(agent.state);
   return `<span class="modelpick">${m.busy ? `<span class="spin" style="margin:0 4px"></span>` : ""}${can
     ? `<button type="button" data-act="pick" class="${S.pick === key ? "on" : ""}" aria-haspopup="true">${esc(label)} ▾</button>`
     : `<span class="${m.busy ? "" : "off"}">${esc(label)}</span>`}</span>`;
@@ -607,7 +608,7 @@ function renderChat() {
   // The picker shuts once its agent can't switch, or once the chat shows another: a choice goes to the one it was opened for.
   if (S.pick) {
     const r = route(), a = r && chatAgents(r).find((x) => x.role === shownRole(r)), m = a && S.models[modelKey(r, a)];
-    if (!a || modelKey(r, a) !== S.pick || m?.busy || !["idle", "done"].includes(a.state)) closePick();
+    if (!a || modelKey(r, a) !== S.pick || m?.busy || !["idle", "done", "working"].includes(a.state)) closePick();
   }
   const r = route();
   if (!r) { $("#chat").innerHTML = ""; S.chatHtml = null; return; }

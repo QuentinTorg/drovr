@@ -1321,7 +1321,7 @@ def launch_orchestrator(a):
             write_orch_record(old, {**{k: old[k] for k in ("model", "effort", "mode", "kind", "session", "switched") if k in old},
                                     "terminal": t["address"], "started": time.time()})
             return
-    # The tool it runs: the setting, unless a switch of model is starting the same one again.
+    # The tool it runs: the setting, unless the caller names one.
     kind = getattr(a, "kind", None) or settings()["orchestrator"]
     same = old.get("kind", "codex") == kind  # a model name is one tool's, and an effort its model's
     model, effort = (a.model, getattr(a, "effort", None)) if a.model else (old.get("model") if same else None, getattr(a, "effort", None) or (old.get("effort") if same else None))
@@ -1430,15 +1430,6 @@ def footer(terminal):
     return "\n".join(x for x in lines[rule + 1:] if x.strip()) if rule is not None else ""
 
 
-def claude_mode(terminal, rec, choices, model):
-    """The permission mode to start Claude in again: the one its footer shows, so a switch does not change it. A
-    model without auto mode shows manual whatever was chosen, so then the one drovr saw before is kept."""
-    tail = footer(terminal)
-    seen = next((v for k, v in MODES.items() if k in tail), None)
-    now = next((m for m in choices if m["id"] == model), None)
-    return rec.get("mode") if now and not now.get("auto") and rec.get("mode") else seen or rec.get("mode")
-
-
 def model_in_log(kind, log):
     """(model, effort, when) of the agent's latest turn in its log, or Nones: Codex notes both at each turn, Claude
     Code in each request its main thread makes (not its subagents')."""
@@ -1476,7 +1467,7 @@ def model_target(a):
     if not a.task or not a.role:
         sys.exit("drovr: name a task and role, or --orchestrator")
     task = load(a.task)
-    # Any live terminal: one just started again on a new model shows no agent status for a few seconds. A plain shell
+    # Any live terminal: one just started shows no agent status for a few seconds. A plain shell
     # left after a reboot is never idle or done, so it is never switched.
     live = live_terminals() or set()
     ag = next((x for x in reversed(task["agents"]) if x["role"] == a.role and not x.get("ended") and x["terminal"] in live), None)
@@ -1487,10 +1478,107 @@ def model_target(a):
     return ag, ag.get("kind", "codex"), ag["terminal"], ag.get("log")
 
 
+def claude_switch(terminal, pick, want):
+    """Switch Claude Code in place through its /model picker, for this session only (the picker's `s`). Enter on a
+    model row would save it as the person's default for every new session, so Enter is pressed only on the "More
+    models" row, which it expands, and on the "Switch model?" warning that may follow. Each key is pressed after
+    looking at the screen, as the list wraps around and its order is the tool's own."""
+    keys = lambda *k: sh("env", "-u", "HC_TERMINAL_ID", "-u", "HC_TERMINAL_SOCKET", "hc", "keys", terminal, *k, check=False, timeout=15)
+    # Its prompt is "❯" and a no-break space; read as a plain one.
+    screen = lambda: sh("hc", "read", terminal, check=False, timeout=15).stdout.replace("\u00a0", " ")
+    def picker():
+        s = screen()
+        return s[s.rindex("Select model"):] if "Select model" in s else None
+    def bail(why):
+        # Esc only while the picker is up: with it gone, Esc would stop the turn.
+        if picker():
+            keys("esc")
+        sys.exit(f"drovr: {why}; nothing was switched")
+    settings = HOME / ".claude/settings.json"
+    kept = settings.read_bytes() if settings.exists() else None
+    # Looked at again just before typing: keys pressed on a question (a permission prompt) would answer it.
+    if (terminals().get(terminal) or {}).get("state") not in ("idle", "done", "working") or asking(terminal):
+        sys.exit("drovr: it is asking something; it needs an answer in its terminal first; nothing was switched")
+    # Typed, then looked at before Enter: text already in its box would make "draft/model", sent as a message. The box
+    # is the last line starting with the prompt; earlier ones are what was asked before, a /model among them.
+    keys(*"/model")
+    time.sleep(0.5)
+    box = [x.strip() for x in screen().splitlines() if x.lstrip().startswith("❯")]
+    if box[-1:] != ["❯ /model"]:
+        keys(*["backspace"] * 6)
+        sys.exit("drovr: its prompt box has text in it, which a switch would send; nothing was switched")
+    keys("enter")
+    for _ in range(10):
+        time.sleep(0.3)
+        if picker():
+            break
+    else:
+        sys.exit("drovr: Claude Code did not open its model picker; look at its terminal")
+    row = re.compile(r"^\s*(❯)?\s*(?:\d+\.|([▸▾]))\s+(.+?)(?:\s{2,}|$)")
+    for _ in range(40):
+        p = picker()
+        if not p:
+            sys.exit("drovr: Claude Code's model picker closed; look at its terminal")
+        rows = [(m.group(3).replace("✔", "").strip(), bool(m.group(1)), m.group(2)) for m in map(row.match, p.splitlines()) if m]
+        at = next((i for i, r in enumerate(rows) if r[1]), None)
+        to = next((i for i, r in enumerate(rows) if r[0] == pick["name"] and not r[2]), None)
+        if to is None:  # among the older models, folded away
+            to = next((i for i, r in enumerate(rows) if r[2] == "▸"), None)
+            if to is None:
+                bail(f"Claude Code's picker does not list {pick['name']}")
+            if at == to and "enter to expand" in p:
+                keys("enter")
+                time.sleep(0.4)
+                continue
+        if at is None:
+            bail("could not tell where Claude Code's picker cursor is")
+        if at == to:
+            break
+        keys("down" if to > at else "up")
+        time.sleep(0.25)
+    else:
+        bail(f"could not reach {pick['name']} in Claude Code's picker")
+    # The effort, stepped with ←/→ (they stop at the ends) until the picker says the one wanted.
+    if want:
+        order = pick["efforts"]
+        for _ in range(len(order) + 2):
+            m = re.search(r"(\w+) effort\b", picker() or "")
+            now = m and m.group(1).lower()
+            if now == want:
+                break
+            if now not in order:
+                bail("could not read the effort in Claude Code's picker")
+            keys("right" if order.index(want) > order.index(now) else "left")
+            time.sleep(0.25)
+        else:
+            bail(f"could not set the effort to {want} in Claude Code's picker")
+    p = picker() or ""
+    here = next((m.group(3).replace("✔", "").strip() for m in map(row.match, p.splitlines()) if m and m.group(1)), None)
+    if here != pick["name"] or "s to use this session only" not in p:
+        bail("Claude Code's picker moved")
+    said = f"Set model to {pick['name']} for this session only"
+    before = screen().count(said)
+    keys("s")
+    for _ in range(20):
+        time.sleep(0.4)
+        s = screen()
+        # Switching models with history asks first, warning that the conversation is read again uncached.
+        if "Switch model?" in s and f"❯ 1. Yes, switch to {pick['name']}" in s:
+            keys("enter")
+            continue
+        if s.count(said) > before:
+            break
+    else:
+        sys.exit("drovr: Claude Code did not confirm the switch; look at its terminal")
+    # A guard: the person's default for new sessions is theirs. Put back if anything changed it.
+    if settings.exists() and kept is not None and settings.read_bytes() != kept:
+        settings.write_bytes(kept)
+        sys.exit("drovr: Claude Code changed its default model while switching; it was put back. Look at its terminal")
+
+
 def cmd_model(a):
-    """Show or switch the model and effort of a running agent, keeping its conversation. Codex switches in place
-    with its own /model, for this session only; Claude Code's /model would save the pick as the person's default
-    for every new session, so Claude is started again on the same session with the new model instead."""
+    """Show or switch the model and effort of a running agent, keeping its conversation, at any time: mid-turn, the
+    turn carries on with the new model. Both switch in place with their own /model, for this session only."""
     rec, kind, terminal, log = model_target(a)
     choices = model_choices(kind)
     model, effort, at = model_in_log(kind, log)
@@ -1511,17 +1599,16 @@ def cmd_model(a):
     want = (a.effort or (effort if effort in pick["efforts"] else pick.get("default"))) if pick["efforts"] else None
     if want and want not in pick["efforts"]:
         sys.exit(f"drovr: {pick['name']} takes effort {', '.join(pick['efforts'])}, not {want!r}")
-    # Only between turns: a switch mid-turn would cut it off (Claude) or wait in its box as text (Codex).
-    if state not in ("idle", "done"):
-        sys.exit(f"drovr: it is {state or 'not answering'}; switch once its turn is done")
-    # Claude is switched by starting it again, which ends the shells it left running (a preview server, say). Its footer
-    # counts them whether it says working or done.
-    if kind == "claude":
-        below = footer(terminal)
-        if not below:
-            sys.exit("drovr: its footer is not on screen, so whether it has shells running in the background is not known")
-        if re.search(r"\b\d+ shells?\b", below):
-            sys.exit("drovr: it has a shell running in the background, which starting it again on another model would stop")
+    # Mid-turn too: both tools take the switch in place and carry on with the turn on the new model. Not while it is
+    # asking something, where the keys would answer it.
+    if state not in ("idle", "done", "working"):
+        sys.exit(f"drovr: it is {state or 'not answering'}; switch once it has an answer")
+    if kind == "claude" and asking(terminal):
+        sys.exit("drovr: it is showing a question; it needs an answer in its terminal first")
+    # Claude Code drops to asking before each command on a model without auto mode, and stays there after switching
+    # back, so it would stop at every step from then on.
+    if kind == "claude" and not pick.get("auto") and "auto mode on" in footer(terminal):
+        sys.exit(f"drovr: {pick['name']} has no auto mode, so it would ask before every command from then on; pick another model")
     if kind == "codex":
         # Typed as the person would: called from inside an hc terminal (the orchestrator's, say), hc send marks the
         # text as from that terminal, and Codex then reads the command as a message instead of running it.
@@ -1538,42 +1625,13 @@ def cmd_model(a):
                 break
         else:
             sys.exit("drovr: Codex did not confirm the switch; look at its terminal")
-        note = {"model": pick["id"], "effort": want, "switched": time.time()}
-        if a.orchestrator:
-            write_json(ORCH / "record.json", {**(read_json(ORCH / "record.json") or {}), **note})
-        else:
-            update(a.task, lambda t: [x.update(note) for x in t["agents"] if x["terminal"] == terminal] or None)
-    elif a.orchestrator:
-        if why := claude_trusts(ORCH, own=True):
-            sys.exit(f"drovr: could not record that Claude Code trusts {ORCH}, so it would not start again: {why}")
-        mode = claude_mode(terminal, rec, choices, model)
-        # Under the lock the watcher's restart takes, so it cannot start one on the old model in between; and on the
-        # tool it runs now, which the orchestrator setting may no longer name.
-        with open(ORCH / "starting", "w") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            sh("hc", "kill", terminal, check=False)
-            sh("hc", "rm", terminal, check=False)
-            launch_orchestrator(argparse.Namespace(model=pick["id"], effort=want, mode=mode, kind=kind, fresh=False))
-        write_json(ORCH / "record.json", {**(read_json(ORCH / "record.json") or {}), "switched": time.time()})
     else:
-        # Claude writes its log at the first message: with none, there is no conversation to keep, and resuming would
-        # fail after the kill. Then it starts fresh on the new model. Checked first, as is everything else that could
-        # stop it starting again.
-        talked = bool(rec.get("log") or (rec.get("session") and claude_log(rec["session"])))
-        task = load(a.task)
-        if why := claude_trusts(task["worktree"]):
-            sys.exit(f"drovr: could not record that Claude Code trusts {task['repo']}, so it would not start again: {why}")
-        mode = claude_mode(terminal, rec, choices, model)
-        sh("hc", "kill", terminal, check=False)
-        sh("hc", "rm", terminal, check=False)
-        task = update(a.task, lambda t: [x.update(ended=True) for x in t["agents"] if x["terminal"] == terminal] or None)
-        try:
-            start_agent(task, a.role, None, model=pick["id"], effort=want, mode=mode, resume=talked, kind="claude")
-        except SystemExit:
-            # Not marked ended by this, then: the sweep finds it gone and puts the task in front of the person.
-            update(a.task, lambda t: [x.update(ended=False) for x in t["agents"] if x["terminal"] == terminal] or None)
-            raise
-        update(a.task, lambda t: [x.update(switched=time.time()) for x in t["agents"] if x["role"] == a.role and not x.get("ended")] or None)
+        claude_switch(terminal, pick, want)
+    note = {"model": pick["id"], "effort": want, "switched": time.time()}
+    if a.orchestrator:
+        write_json(ORCH / "record.json", {**(read_json(ORCH / "record.json") or {}), **note})
+    else:
+        update(a.task, lambda t: [x.update(note) for x in t["agents"] if x["terminal"] == terminal] or None)
     print(f"{'orchestrator' if a.orchestrator else a.task + ' ' + a.role}: {pick['id']}{' ' + want if want else ''}")
 
 
