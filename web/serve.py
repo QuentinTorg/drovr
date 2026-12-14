@@ -669,8 +669,8 @@ class Handler(BaseHTTPRequestHandler):
                 time.sleep(0.35)
             self.wfile.write(b"event: end\ndata: {}\n\n")
             self.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError, ValueError, OSError):
-            pass  # the page went away, or the agent did
+        except (BrokenPipeError, ConnectionResetError, ValueError, RuntimeError, OSError):
+            pass  # the page went away, or the agent did, or drovr couldn't say: the page reconnects and is told then
 
     def target(self, tid, to):
         """Only the orchestrator, or a running agent of the named task."""

@@ -537,23 +537,29 @@ function patchScreen(p) {
   for (const l of p.add) { const d = document.createElement("div"); d.textContent = l || " "; scr.appendChild(d); }
   S.lines = [...S.lines.slice(p.drop, p.drop + p.keep), ...p.add];
   S.screen = S.lines.join("\n");
-  if (atEnd || S.jump) { el.scrollTop = el.scrollHeight; S.jump = false; } else if (gone) el.scrollTop -= gone;
+  // Moved up only by what scrolled off above lines still there; a screen replaced whole stays where it was.
+  if (atEnd || S.jump) { el.scrollTop = el.scrollHeight; S.jump = false; } else if (gone && p.keep > 0) el.scrollTop -= gone;
 }
-// The stream for the terminal shown, opened and closed as that changes; called on each redraw.
+// The stream for the terminal shown, opened and closed as that changes, and closed while the page is hidden (the old
+// fetch stopped then too); called on each redraw and when the page shows again. Each new connection's first message
+// is the whole screen (the server starts from nothing), so nothing is cleared before it: what you read stays meanwhile.
+let refused = { key: null, until: 0 };
 function syncStream() {
   const a = S.term ? termAgent() : null, r = route();
-  const key = a && r && window.EventSource ? `${r.task}\n${a.terminal}` : null;
-  if (key === streamKey) return;
+  const key = a && r && window.EventSource && !document.hidden ? `${r.task}\n${a.terminal}` : null;
+  if (key === streamKey && (stream || !key)) return;
+  // Refused a moment ago (drovr-web restarting, say): the whole screen fetched meanwhile, and another try later.
+  if (key && key === refused.key && Date.now() < refused.until) return;
   stream?.close(); stream = null; streamKey = key;
-  S.termEl = null; // a fresh view for another terminal
+  // Another terminal than the view shows: a fresh view, put where the old one is so it shows at once. The same one
+  // again (the page shown again, or the terminal view turned back on) keeps it.
+  const shows = a && r ? `${r.task}\n${a.terminal}` : null;
+  if (shows && shows !== S.termOf) { const old = S.termEl; S.termEl = null; if (old?.isConnected) old.replaceWith(termEl()); S.termOf = shows; }
   if (!key) return;
-  stream = new EventSource(`/api/screen/stream?task=${encodeURIComponent(r.task)}&to=${encodeURIComponent(a.terminal)}`);
-  stream.onmessage = (ev) => { try { patchScreen(JSON.parse(ev.data)); } catch {} };
-  // Over (it ran its time, or the agent went): from scratch once it reconnects, as the server does too.
-  stream.addEventListener("end", () => { termEl(); S.termEl.querySelector("#screen").textContent = ""; S.lines = []; });
-  // Refused (the agent has gone, say): the whole screen now and then instead, until another terminal is shown.
-  stream.onerror = () => { if (stream?.readyState === EventSource.CLOSED) stream = null; };
-  stream.onopen = () => { const el = termEl(); el.querySelector("#screen").textContent = ""; S.lines = []; };
+  const s = new EventSource(`/api/screen/stream?task=${encodeURIComponent(r.task)}&to=${encodeURIComponent(a.terminal)}`);
+  stream = s;
+  s.onmessage = (ev) => { if (stream === s) try { patchScreen(JSON.parse(ev.data)); } catch {} };
+  s.onerror = () => { if (s.readyState === EventSource.CLOSED && stream === s) { stream = null; refused = { key, until: Date.now() + 10000 }; } };
 }
 
 // Only without a stream: the whole screen, fetched.
@@ -562,6 +568,7 @@ async function loadScreen() {
   if (!S.term || !a || stream) return;
   let text = "";
   try { text = (await api(`/api/screen?task=${encodeURIComponent(r.task)}&to=${encodeURIComponent(a.terminal)}&lines=200`)).screen; } catch {}
+  if (stream || !S.term || termAgent()?.terminal !== a.terminal) return; // shown elsewhere, or streaming, by now
   patchScreen({ drop: S.lines?.length ?? 0, keep: 0, add: text.replace(/\s+$/, "").split("\n") });
 }
 
@@ -1621,8 +1628,8 @@ document.addEventListener("click", (ev) => {
   ev.preventDefault(); nav(a.getAttribute("href"), false);
 }, true);
 setInterval(() => { if (!document.hidden) tick(); }, 4000);
-setInterval(() => { if (!document.hidden && S.term) loadScreen(); }, 1500);
-document.addEventListener("visibilitychange", () => { if (!document.hidden) tick(); });
+setInterval(() => { if (!document.hidden && S.term) { syncStream(); loadScreen(); } }, 1500);
+document.addEventListener("visibilitychange", () => { syncStream(); if (!document.hidden) tick(); });
 tick();
 </script>
 </body>
