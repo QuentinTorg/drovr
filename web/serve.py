@@ -404,6 +404,8 @@ class Handler(BaseHTTPRequestHandler):
                 args = ["--orchestrator"] if q.get("task") == "orchestrator" else [q.get("task", "")]
                 code, out, err = run(DROVR, "chat", *args, "--json", "--last", "40", timeout=30)
                 return self.reply(200, json.loads(out)) if code == 0 else self.reply(400, {"error": err})
+            if url.path == "/api/screen/stream":
+                return self.stream_screen(q.get("task"), self.target(q.get("task"), q.get("to")))
             if url.path == "/api/screen":
                 to = self.target(q.get("task"), q.get("to"))
                 lines = max(10, min(int(q.get("lines") or 40), 400))
@@ -637,6 +639,39 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, RuntimeError, TypeError) as e:
             self.reply(400, {"error": str(e)})
 
+    def stream_screen(self, tid, to):
+        """The terminal as it changes, as server-sent events: only what changed, each as a patch (see screen_patch).
+        Read here a few times a second rather than fetched whole by the page, which rewrote all its lines each time
+        and made scrolling on a phone stutter. Ends after a while, or when the agent has gone; the page reconnects."""
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        old, quiet, checked, end = [], time.time(), time.time(), time.time() + 600
+        try:
+            while time.time() < end:
+                code, out, _ = run("hc", "read", to, "--lines", str(STREAM_LINES), timeout=15)
+                if time.time() - checked > 5:
+                    checked = time.time()
+                    self.target(tid, to)  # raises once it is no longer one of the task's running agents
+                if code != 0:
+                    break
+                new = out.rstrip().split("\n")
+                patch = screen_patch(old, new)
+                if patch:
+                    self.wfile.write(f"data: {json.dumps(patch)}\n\n".encode())
+                    old, quiet = new, time.time()
+                elif time.time() - quiet > 15:
+                    self.wfile.write(b": still here\n\n")  # keeps proxies from closing a quiet stream
+                    quiet = time.time()
+                self.wfile.flush()
+                time.sleep(0.35)
+            self.wfile.write(b"event: end\ndata: {}\n\n")
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, ValueError, RuntimeError, OSError):
+            pass  # the page went away, or the agent did, or drovr couldn't say: the page reconnects and is told then
+
     def target(self, tid, to):
         """Only the orchestrator, or a running agent of the named task."""
         if to == ORCH:
@@ -645,6 +680,29 @@ class Handler(BaseHTTPRequestHandler):
         if not t or not any(a["terminal"] == to and not a.get("ended") for a in t["agents"]):
             raise ValueError("not one of this task's running agents")
         return to
+
+
+STREAM_LINES = 400
+
+
+def screen_patch(old, new):
+    """How to turn the lines last sent into these: drop the first `drop`, keep the next `keep`, add `add`. Exact
+    whatever `drop` is; finding where the new first line sits in the old (output scrolled the rest up) only keeps
+    the patch small. None when nothing changed."""
+    if old == new:
+        return None
+    def kept(s):
+        n = 0
+        while n < min(len(old) - s, len(new)) and old[s + n] == new[n]:
+            n += 1
+        return n
+    # The shift that keeps the most lines; only where the new first line is, so it stays cheap.
+    drop, keep = len(old), 0
+    for s in (i for i, line in enumerate(old) if new and line == new[0]):
+        n = kept(s)
+        if n > keep:
+            drop, keep = s, n
+    return {"drop": drop, "keep": keep, "add": new[keep:]}
 
 
 def role_terminal(tid, role):
