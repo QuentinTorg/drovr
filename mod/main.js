@@ -914,9 +914,11 @@ export default class Tasks extends View {
         if (put.code !== 0) throw new Error(put.stderr.trim() || "could not send the image");
         const there = JSON.parse(put.stdout).path;
         // Its marker where the cursor is, so the image goes out at that place in the message (see send).
-        // Numbered past every marker still in the box, so two images never share one.
+        // Numbered past every marker in the box and every image still pasted (its marker may have been deleted), so two
+        // images never share one.
         const v = this.input.value(), sel = this.input.selected_range();
-        const mark = `[image ${Math.max(0, ...[...v.matchAll(/\[image (\d+)\]/g)].map((x) => Number(x[1]))) + 1}]`;
+        const used = [...[...v.matchAll(/\[image (\d+)\]/g)].map((x) => x[1]), ...this.images.map((p) => this.marks[p]?.match(/\d+/)?.[0])];
+        const mark = `[image ${Math.max(0, ...used.map(Number).filter((n) => n > 0)) + 1}]`;
         const at = Math.min(sel.start, v.length), end = Math.min(Math.max(sel.end, at), v.length);
         const text = `${at && !/\s$/.test(v.slice(0, at)) ? " " : ""}${mark}${!/^\s/.test(v.slice(end)) ? " " : ""}`;
         this.input.set_value(v.slice(0, at) + text + v.slice(end));
@@ -1122,10 +1124,11 @@ export default class Tasks extends View {
     // Messages go out one at a time, in order: Enter again while one is still going adds the next behind it.
     const shown = this.turnsOrch === (this.to === "drovr-orchestrator" || this.view.kind === "orchestrator") ? this.turns : [];
     const after = shown.flatMap((t) => t.msgs).filter((m) => m.kind === "to").map((m) => String(m.ts ?? "")).sort().pop() ?? "";
-    // typed: what to find in the agent's log once it lands, which has the paths, not the markers, so the text up to the
-    // first one; raw: the box as it was, to put back if it fails.
+    // typed: what to find in the agent's log once it lands, which has the paths, not the markers, so the first stretch
+    // of text between them; raw: the box as it was, to put back if it fails.
     const raw = this.input.value().trim();
-    this.outbox = [...this.outbox, { to: this.to, text: message, typed: raw.split(/\[image \d+\]/)[0].trim(), raw, images, after }];
+    const typedPart = raw.split(/\[image \d+\]/).map((x) => x.trim()).find(Boolean) ?? "";
+    this.outbox = [...this.outbox, { to: this.to, text: message, typed: typedPart, raw, images, after }];
     this.input.set_value(""); this.images = []; this.toEnd(3);
     cx.notify();
     this.flush(cx);
