@@ -298,6 +298,13 @@ export default class Tasks extends View {
     this.settings = this.settingsWindow ? {} : null; // machine -> its drovr settings, read while the settings window is open
     this.said = null; // what the last park or resume answered, if it failed
     if (checking()) return;
+    // The settings window only reads each machine's settings: not the list's looks, naming, closing of tabs or
+    // delivery of held messages, which the list already does and which done twice could send a message twice.
+    if (this.settingsWindow) {
+      cx.timer.every(EVERY, (cx) => this.lookSettings(cx));
+      this.lookSettings(cx);
+      return;
+    }
     if (!LOCAL.name) exec("hostname", []).then((r) => { if (r.code === 0) LOCAL.name = r.stdout.trim().split(".")[0] || null; }).catch(() => {});
     this.frame = 0;
     // Only redraws while something works, and slowly: mods draw on the window's own thread, so every redraw of
@@ -331,15 +338,6 @@ export default class Tasks extends View {
           if (this.byMachine[key]) heard[key] = this.byMachine[key];
           failed.push(String(e?.message ?? e));
         }
-        if (!this.settings) return;
-        try { // only while the settings are unfolded
-          const r = await exec("drovr", ["set", "--json"], { on, timeout: 10000 });
-          if (r.code === 0 && this.settings) this.settings[key] = JSON.parse(r.stdout);
-          const w = await exec("drovr", ["web", "status", "--json"], { on, timeout: 15000 });
-          if (w.code === 0 && this.settings) (this.web ??= {})[key] = JSON.parse(w.stdout);
-          const st = await exec("drovr", ["startup", "--json"], { on, timeout: 10000 });
-          if (st.code === 0 && this.settings) (this.startup ??= {})[key] = JSON.parse(st.stdout);
-        } catch {}
       }));
       this.byMachine = heard;
       Object.assign(HEARD, { at: Date.now(), byMachine: heard });
@@ -353,10 +351,40 @@ export default class Tasks extends View {
       const looked = shared("drovr-seen") ?? {};
       const fresh = this.tasks.filter((t) => !(seenKey(t.on, t.id) in looked));
       if (fresh.length) { for (const t of fresh) looked[seenKey(t.on, t.id)] = Date.now(); setShared("drovr-seen", looked); }
-      const seen = JSON.stringify([this.tasks, this.problem, this.settings, this.web, this.startup, looked, orchestrators()]); // its spinner starts and stops
+      const seen = JSON.stringify([this.tasks, this.problem, looked, orchestrators()]); // its spinner starts and stops
       if (seen !== this.seen) { this.seen = seen; cx.notify(); }
       this.name(this.tasks);
       await this.releaseOrchHeld(cx);
+    });
+  }
+
+  // Each machine's drovr settings, phone page and start-up, for the settings window. A look begun before a change
+  // made here is dropped, so it can't put back what the change just replaced.
+  lookSettings(cx) {
+    if (this.lookingSettings) return;
+    this.lookingSettings = true;
+    const asked = Date.now();
+    const ms = machines().map((m) => m.name);
+    cx.spawn(async (cx) => {
+      const fresh = (key) => (this.changed?.[key] ?? 0) < asked;
+      await Promise.all((ms.length ? ms : [null]).map(async (on) => {
+        const key = on ?? "";
+        const get = async (args, timeout) => {
+          try {
+            const r = await exec("drovr", [...args, "--json"], { on, timeout });
+            return r.code === 0 ? JSON.parse(r.stdout) : null;
+          } catch { return null; }
+        };
+        const [set, web, st] = await Promise.all([get(["set"], 10000), get(["web", "status"], 15000), get(["startup"], 10000)]);
+        if (!fresh(key)) return;
+        if (set) this.settings[key] = set;
+        if (web) (this.web ??= {})[key] = web;
+        // An older drovr there has no startup command: said so, rather than "…" for good.
+        (this.startup ??= {})[key] = st ?? { unavailable: true };
+      }));
+      this.lookingSettings = false;
+      const seen = JSON.stringify([this.settings, this.web, this.startup]);
+      if (seen !== this.seen) { this.seen = seen; cx.notify(); }
     });
   }
 
@@ -476,7 +504,9 @@ export default class Tasks extends View {
     this.said = null;
     cx.spawn(async (cx) => {
       try {
+        this.changed ??= {};
         const r = await exec("drovr", ["web", action, "--json"], { on: on || null, timeout: 60000 });
+        this.changed[on] = Date.now(); // a look begun before now may have read the old value: see lookSettings
         if (r.code !== 0) this.said = r.stderr.trim().replace(/^drovr: /, "") || `could not turn it ${action}`;
         else (this.web ??= {})[on] = JSON.parse(r.stdout);
       } catch (e) {
@@ -492,8 +522,10 @@ export default class Tasks extends View {
     this.said = null;
     cx.spawn(async (cx) => {
       try {
+        this.changed ??= {};
         const r = await exec("drovr", ["set", key, String(value), "--json"], { on: on || null, timeout: 10000 });
-        if (r.code !== 0) this.said = r.stderr.trim() || `drovr set ${key} failed`;
+        this.changed[on] = Date.now(); // a look begun before now may have read the old value: see lookSettings
+        if (r.code !== 0) this.said = r.stderr.trim().replace(/^drovr: /, "") || `could not change ${key}`;
         else if (this.settings) this.settings[on] = JSON.parse(r.stdout);
       } catch (e) {
         this.said = String(e?.message ?? e);
@@ -780,6 +812,7 @@ export default class Tasks extends View {
           .child((() => {
             const st = this.startup?.[on];
             if (!st) return line("starts:", div().text_color(c.dim).child("…"));
+            if (st.unavailable) return line("starts:", div().text_color(c.dim).child("unavailable on this machine's drovr"));
             return line("starts:",
               word(`start-login-${on}`, `${st.login ? "☑" : "☐"} at login`, (cx) => this.startupSet(on, "login", st.login ? "off" : "on", cx)),
               word(`start-boot-${on}`, `${st.boot ? "☑" : "☐"} at boot, before login`, (cx) => this.startupSet(on, "boot", st.boot ? "off" : "on", cx)));
@@ -853,9 +886,10 @@ export default class Tasks extends View {
       .child(h_flex().id("drovr-settings-row").h(28).px(8).gap(9).items_center().rounded(8).text_color(c.muted)
         .hover((x) => x.bg(c.hover).text_color(c.foreground)).cursor_pointer()
         .on_click(() => {
-          const before = shared("drovr-settings-window");
-          if (before) try { closeOverlay(before); } catch {} // already closed: nothing to do
-          setShared("drovr-settings-window", openOverlay({ kind: "dialog", width: 520, height: 0.6, mod: "drovr", props: { settingsWindow: true } }));
+          // The one this row opened, kept here and not in shared state: that is saved across restarts, and an id
+          // from before one could name an unrelated window now.
+          if (this.opened) try { closeOverlay(this.opened); } catch {} // already closed: nothing to do
+          this.opened = openOverlay({ kind: "dialog", width: 520, height: 0.6, mod: "drovr", props: { settingsWindow: true } });
         })
         .child(svg("mods/workspace-chrome/settings.svg").size(14))
         .child("drovr settings"));
@@ -878,8 +912,10 @@ export default class Tasks extends View {
     this.said = null;
     cx.spawn(async (cx) => {
       try {
+        this.changed ??= {};
         const r = await exec("drovr", ["startup", what, value, "--json"], { on: on || null, timeout: 15000 });
-        if (r.code !== 0) this.said = r.stderr.trim() || `drovr startup ${what} failed`;
+        this.changed[on] = Date.now(); // a look begun before now may have read the old value: see lookSettings
+        if (r.code !== 0) this.said = r.stderr.trim().replace(/^drovr: /, "") || `could not change it`;
         else (this.startup ??= {})[on] = JSON.parse(r.stdout);
       } catch (e) {
         this.said = String(e?.message ?? e);
