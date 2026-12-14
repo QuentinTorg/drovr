@@ -127,11 +127,14 @@
   #picksheet { position:fixed; z-index:30; display:flex; flex-direction:column; gap:1px; padding:4px; min-width:180px;
     max-width:calc(100vw - 16px); background:var(--panel); border:1px solid var(--line); border-radius:10px; box-shadow:0 8px 24px #0008; font-size:14px; }
   #picksheet .efforts { display:flex; flex-wrap:wrap; gap:2px; padding-bottom:4px; margin-bottom:2px; border-bottom:1px solid var(--line); }
-  #picksheet .models { overflow-y:auto; display:flex; flex-direction:column; gap:1px; }
-  #picksheet button { text-align:left; padding:8px 10px; border-radius:6px; color:var(--fg); }
+  /* Two columns once the list is long (Codex offers a dozen), so it stays a small menu rather than the whole screen. */
+  #picksheet .models { overflow-y:auto; display:grid; grid-template-columns:minmax(0,1fr); gap:1px; }
+  #picksheet .models.two { grid-template-columns:repeat(2, minmax(0,1fr)); }
+  #picksheet:not(.all) .old { display:none; }
+  #picksheet button { text-align:left; padding:6px 10px; border-radius:6px; color:var(--fg); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   #picksheet button:active { background:var(--hover); }
   #picksheet button.on { color:var(--accent); background:var(--sel); }
-  #picksheet .pickhead { padding:8px 10px 2px; font-size:11px; color:var(--dim); }
+  #picksheet .pickhead { grid-column:1 / -1; padding:6px 10px; font-size:12px; color:var(--dim); }
   .about { flex:1; min-width:0; font-size:12px; color:var(--accent); padding:0 4px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .asking { border:1px solid var(--accent); }
   /* 16px: Safari zooms the page in on any smaller text box when it gets focus, pushing it off the right edge. */
@@ -519,24 +522,29 @@ function openPick(btn) {
   if (!agent || !d?.models?.length) return;
   closePick(); S.pick = key; btn.classList.add("on");
   const cur = d.models.find((x) => x.id === d.model);
-  const b = (act, v, text, on) => `<button type="button" data-act="${act}" data-v="${esc(v)}" class="${on ? "on" : ""}">${esc(text)}</button>`;
-  const list = (xs) => xs.map((x) => b("pick-model", x.id, x.name, x.id === d.model)).join("");
+  const b = (act, v, text, on, cls = "") => `<button type="button" data-act="${act}" data-v="${esc(v)}" class="${on ? "on" : ""} ${cls}">${esc(text)}</button>`;
   const main = d.models.filter((x) => !x.more), more = d.models.filter((x) => x.more);
+  const list = (xs, cls) => xs.map((x) => b("pick-model", x.id, x.name, x.id === d.model, cls)).join("");
   const el = document.createElement("div");
-  el.id = "picksheet"; el.setAttribute("role", "menu");
+  // Older models folded behind "more" unless it runs one of them.
+  el.id = "picksheet"; el.setAttribute("role", "menu"); el.classList.toggle("all", !!cur?.more);
   el.innerHTML = `${cur?.efforts?.length ? `<div class="efforts">${cur.efforts.map((e) => b("pick-effort", e, e, e === d.effort)).join("")}</div>` : ""}
-    <div class="models">${list(main)}${more.length ? `<div class="pickhead">more</div>${list(more)}` : ""}</div>`;
+    <div class="models ${d.models.length > 6 ? "two" : ""}">${list(main)}${more.length ? `<button type="button" class="pickhead" data-act="pick-more">more ${cur?.more ? "▾" : "▸"}</button>${list(more, "old")}` : ""}</div>`;
   document.body.append(el);
-  // Opens upward from the button, as it sits at the bottom; kept on screen, and scrolls if the list is taller.
+  S.pickFor = { r, agent };
+  placePick(btn);
+  el.querySelector(".models .on")?.scrollIntoView({ block: "nearest" });
+}
+// Opens upward from the button, as it sits at the bottom; kept on screen, and scrolls if the list is taller.
+function placePick(btn) {
+  const el = document.getElementById("picksheet"), models = el?.querySelector(".models");
+  if (!el || !btn) return;
   const at = btn.getBoundingClientRect(), vv = window.visualViewport, top = vv?.offsetTop ?? 0;
   el.style.left = Math.max(8, Math.min(at.left, window.innerWidth - el.offsetWidth - 8)) + "px";
   el.style.maxHeight = Math.max(120, at.top - top - 12) + "px";
-  const models = el.querySelector(".models");
   models.style.maxHeight = Math.max(80, at.top - top - 12 - (el.querySelector(".efforts")?.offsetHeight ?? 0) - 10) + "px";
   // From its top, measured once sized: the bottom would hang on innerHeight, which iOS keeps full height under the keyboard.
   el.style.top = Math.max(top + 8, at.top - 6 - el.offsetHeight) + "px";
-  models.querySelector(".on")?.scrollIntoView({ block: "nearest" });
-  S.pickFor = { r, agent };
 }
 function closePick() {
   document.getElementById("picksheet")?.remove();
@@ -1015,6 +1023,12 @@ document.addEventListener("click", async (ev) => {
     case "back": backTo(""); break;
     case "notes": S.notes = !S.notes; renderChat(); break;
     case "pick": if (S.pick) closePick(); else openPick(b); break;
+    case "pick-more": {
+      const el = $("#picksheet"), all = el.classList.toggle("all");
+      b.textContent = `more ${all ? "▾" : "▸"}`; placePick($('.modelpick [data-act="pick"]'));
+      if (all) b.scrollIntoView({ block: "start" });
+      break;
+    }
     case "pick-model": case "pick-effort": {
       const f = S.pickFor, now = S.models[f ? modelKey(f.r, f.agent) : ""]?.data;
       closePick();
