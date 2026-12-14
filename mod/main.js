@@ -816,13 +816,15 @@ export default class Tasks extends View {
     this.input.on("submit", (e, cx) => { if (!e?.shift) this.send(cx); });
     this.images = []; // pasted images, already beside the agent, named by path when the message goes
     this.marks = {}; // by that path: its "[image N]" in the box, where the path goes when the message does
+    this.uploading = 0; // pastes still on their way to the agent; their markers are in the box already
     this.previews = {}; // by that path: a copy here, under Herdr's folder, the only place a mod can show an image from
     this.input.on("paste_other", (_e, cx) => this.pasteImage(cx)); // a paste with no text: maybe an image
     this.input.on("focus", () => { this.typing = true; });
     this.input.on("blur", () => { this.typing = false; });
     // What's in the box outlives the panel: an update reinstalls it, which starts every pane again, and a half-written
     // message lost that way had to be typed again. Kept in shared state by pane, put back when it starts empty.
-    const draft = shared(this.draftKey());
+    // Without its images, though: they aren't kept with it, so their markers would go out as the words "[image N]".
+    const draft = shared(this.draftKey())?.replace(/ ?\[image \d+\]/g, "");
     if (draft) { this.input.set_value(draft); this.drafted = draft; }
     if (checking()) return;
     if (this.view.popout) this.focusUntil = Date.now() + 1500; // the window doesn't take the keyboard by itself
@@ -949,6 +951,18 @@ export default class Tasks extends View {
   pasteImage(cx) {
     const to = this.to === "drovr-orchestrator" ? this.orchTerminal() : this.to;
     if (!to) return;
+    // Its marker where the cursor is, at once, so the image goes out at the place you pasted it (see send), not wherever
+    // the cursor has got to by the time it reaches the agent's machine. Taken out again if no image arrives there.
+    // Numbered past every marker in the box and every image still pasted (its marker may have been deleted), so two
+    // images never share one.
+    const v = this.input.value(), sel = this.input.selected_range();
+    const used = [...[...v.matchAll(/\[image (\d+)\]/g)].map((x) => x[1]), ...this.images.map((p) => this.marks[p]?.match(/\d+/)?.[0])];
+    const mark = `[image ${Math.max(0, ...used.map(Number).filter((n) => n > 0)) + 1}]`;
+    const at = Math.min(sel.start, v.length), end = Math.min(Math.max(sel.end, at), v.length);
+    const text = `${at && !/\s$/.test(v.slice(0, at)) ? " " : ""}${mark}${!/^\s/.test(v.slice(end)) ? " " : ""}`;
+    this.input.set_value(v.slice(0, at) + text + v.slice(end));
+    this.input.set_selected_range({ start: at + text.length, end: at + text.length });
+    this.uploading++;
     cx.spawn(async (cx) => {
       let local = "";
       try {
@@ -966,23 +980,15 @@ export default class Tasks extends View {
         const put = await exec("hc", ["put", (this.view.on ? `${this.view.on}/` : "") + to, local], { timeout: 60000 });
         if (put.code !== 0) throw new Error(put.stderr.trim() || "could not send the image");
         const there = JSON.parse(put.stdout).path;
-        // Its marker where the cursor is, so the image goes out at that place in the message (see send).
-        // Numbered past every marker in the box and every image still pasted (its marker may have been deleted), so two
-        // images never share one.
-        const v = this.input.value(), sel = this.input.selected_range();
-        const used = [...[...v.matchAll(/\[image (\d+)\]/g)].map((x) => x[1]), ...this.images.map((p) => this.marks[p]?.match(/\d+/)?.[0])];
-        const mark = `[image ${Math.max(0, ...used.map(Number).filter((n) => n > 0)) + 1}]`;
-        const at = Math.min(sel.start, v.length), end = Math.min(Math.max(sel.end, at), v.length);
-        const text = `${at && !/\s$/.test(v.slice(0, at)) ? " " : ""}${mark}${!/^\s/.test(v.slice(end)) ? " " : ""}`;
-        this.input.set_value(v.slice(0, at) + text + v.slice(end));
-        this.input.set_selected_range({ start: at + text.length, end: at + text.length });
         this.images.push(there);
         this.marks[there] = mark;
         if (out[0]) this.previews[there] = out[0];
         this.said = null;
       } catch (e) {
         this.said = String(e?.message ?? e);
+        this.input.set_value(this.input.value().replace(new RegExp(` ?${mark.replace(/[[\]]/g, "\\$&")}`), "")); // no image: no marker
       } finally {
+        this.uploading--;
         if (local) exec("rm", ["-rf", local.replace(/\/[^/]*$/, "")]).catch(() => {});
       }
       cx.notify();
@@ -1163,6 +1169,8 @@ export default class Tasks extends View {
     }
     const message = [typed.trim(), ...rest].filter(Boolean).join("\n");
     if (!message || !this.to) return;
+    // A marker whose image is still on its way would go as the words "[image N]".
+    if (this.uploading > 0) { this.said = "an image is still on its way to the agent; send once it shows above the box"; cx.notify(); return; }
     if (!now && this.state(this.to) === "working") { // kept here, out of the agent's prompt, until it finishes
       this.held = [...this.held, { to: this.to, text: message }];
       this.input.set_value(""); this.keepDraft(); // sent: not to come back after a reload

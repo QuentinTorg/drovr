@@ -1164,7 +1164,8 @@ document.addEventListener("click", async (ev) => {
       S.boxes[at + (S.term ? "term" : "chat")] = box?.value ?? "";
       S.term = !S.term; S.mod = null; S.screen = ""; S.jump = true; renderChat();
       const now = $("#box");
-      if (now && !(S.term && S.direct)) { now.value = (S.boxes[at + (S.term ? "term" : "chat")] ?? "").replaceAll(ZW, ""); grow(now); }
+      // Taken out once it is back in the box: left saved, a message sent from here came back later (see routed).
+      if (now && !(S.term && S.direct)) { const k = at + (S.term ? "term" : "chat"); now.value = (S.boxes[k] ?? "").replaceAll(ZW, ""); delete S.boxes[k]; grow(now); }
       loadScreen(); break;
     }
     case "mod": S.mod = S.mod === d.key ? null : d.key; renderChat(); break;
@@ -1491,8 +1492,12 @@ function routed() {
   // Back at a chat whose message was set aside while its terminal showed (see "term"): it is put back, if the box is
   // empty, so it isn't left behind where only that chat's terminal switch would find it.
   const now = route(), box2 = $("#box"), k = now?.task && `${now.task}/${shownRole(now)}:chat`;
-  if (k && !S.term && box2 && !box2.value && S.boxes[k]) { box2.value = S.boxes[k].replaceAll(ZW, ""); grow(box2); }
-  if (k && !S.term) delete S.boxes[k];
+  // If the box already holds text carried over from where you were, both stay: the set-aside message first, then that.
+  // Kept saved instead, the next terminal switch here would have written over it.
+  if (k && !S.term && box2 && S.boxes[k]) {
+    const kept = S.boxes[k].replaceAll(ZW, ""), carried = box2.value;
+    box2.value = carried.trim() ? `${kept}\n${carried}` : kept; grow(box2); delete S.boxes[k];
+  }
   tick(); if (S.term) loadScreen(); }
 window.addEventListener("popstate", routed);
 // In-page links (pull requests, files) go through nav too, so they record what is behind them.
