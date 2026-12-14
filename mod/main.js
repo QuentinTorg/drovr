@@ -692,8 +692,12 @@ export default class Tasks extends View {
         : blocked(t) ? `${t.doing.split(" ")[0]} is asking something — open it to answer`
         : working(t) && (t.mark === "" || t.mark === "waiting") ? `${t.doing}${t.doing.endsWith(" finished") ? " — reading…" : "…"}`
         : brief(s.ask) || "no status yet";
-      const said = new Set([...(open ? "" : line).matchAll(/#(\d+)/g)].map((m) => Number(m[1])));
-      const prs = (t.prs ?? []).filter((p) => open || (OPEN(p) && (!said.has(p.number) || prColor(p) === c.blocked)));
+      // Only what shows of the line counts: folded, it is cut at the row's width (about 6.7 px a character at this
+      // size), and a number past the cut names nothing. One named with its repo only stands for that repo's.
+      const seen = open ? "" : line.slice(0, Math.max(0, Math.floor(((this.width ?? 280) - 16 - 20) / 6.7) - 1));
+      const said = [...seen.matchAll(/([\w.-]+)?#(\d+)/g)].map((m) => ({ repo: m[1], n: Number(m[2]) }));
+      const named = (p) => said.some((x) => x.n === p.number && (!x.repo || x.repo === repoOf(p)));
+      const prs = (t.prs ?? []).filter((p) => open || (OPEN(p) && (!named(p) || prColor(p) === c.blocked)));
       return v_flex()
         .id(`task-${t.key}`)
         .px(10).py(6).mb(3).gap(2).rounded(6).cursor_pointer()
