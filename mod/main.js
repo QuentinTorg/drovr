@@ -634,12 +634,14 @@ export default class Tasks extends View {
       const r = await exec("gh", ["pr", "view", url, "--json", PR_FIELDS], { on, timeout: 60000 });
       if (r.code !== 0) throw new Error(r.stderr.trim().split("\n")[0] || "gh pr view failed");
       const pr = JSON.parse(r.stdout);
-      const d = await exec("gh", ["pr", "diff", url, "--color", "never"], { on, timeout: 90000 });
-      // Enough for a reviewable change; the rest is cut, and said so.
-      const limit = 600000;
-      pr.diff = d.code === 0 ? d.stdout.slice(0, limit).replace(/\n$/, "").split("\n") : [];
-      pr.diffCut = d.code === 0 && d.stdout.length > limit;
-      pr.diffError = d.code === 0 ? null : d.stderr.trim().split("\n")[0] || "gh pr diff failed";
+      // The diff on its own: one that can't be fetched (too big, too slow) still leaves the rest to read.
+      try {
+        const d = await exec("gh", ["pr", "diff", url, "--color", "never"], { on, timeout: 90000 });
+        const limit = 600000; // enough for a reviewable change; the rest is cut, and said so
+        pr.diff = d.code === 0 ? d.stdout.slice(0, limit).replace(/\n$/, "").split("\n") : [];
+        pr.diffCut = d.code === 0 && d.stdout.length > limit;
+        pr.diffError = d.code === 0 ? null : d.stderr.trim().split("\n")[0] || "gh pr diff failed";
+      } catch (e) { pr.diff = []; pr.diffCut = false; pr.diffError = String(e?.message ?? e); }
       this.prData = pr; this.prErr = null;
     } catch (e) { this.prErr = String(e?.message ?? e); }
     this.prBusy = false; cx.notify();
@@ -656,57 +658,60 @@ export default class Tasks extends View {
       .child(div().flex_none().font_semibold().text_color(c.foreground).child(d ? `#${d.number}` : "Pull request"))
       .when(!!d, (el) => el.child(div().flex_none().px(6).rounded(4).border_1().border_color(color).text_color(color).text_size(11).child(label)))
       .child(div().flex_1().min_w(0).truncate().text_color(c.muted).child(d ? `${d.baseRefName} ← ${d.headRefName}` : url))
-      .child(btn("pr-reload", this.prBusy ? "…" : "↻", (cx) => { if (!this.prBusy) this.loadPR(cx); }, "fetch again"))
+      .child(btn("pr-reload", this.prBusy ? "…" : "↻", (cx) => { if (!this.prBusy) cx.spawn(async (cx) => this.loadPR(cx)); }, "fetch again"))
       .child(btn("pr-browser", "↗", (cx) => openUrl(url, cx), "open in the browser"))
       .child(btn("pr-close", "×", close));
-    const body = (items) => v_flex().flex_1().min_h(0).relative()
-      .child(list("pr-body", items.length, (i) => items[i][0], (i) => items[i][1]()))
-      .child(Scrollbar.vertical("pr-body").absolute().inset_0());
     const note = (text, col = c.dim) => div().px(16).py(12).text_size(13).text_color(col).child(text);
     if (!d) return v_flex().size_full().bg(c.background).child(bar).child(note(this.prErr ? `GitHub could not be reached: ${this.prErr}` : "Fetching it…", this.prErr ? c.blocked : c.dim));
-    const card = (id, el) => v_flex().id(id).mx(16).mt(12).p(10).gap(6).rounded(6).border_1().border_color(c.border).text_size(13).child(el);
+    // Two views: what it is (a plain scroll, links live) and its diff (a list drawing only the rows on screen, which
+    // allows no handlers in them: so nothing to click there).
+    const diffOn = this.prTab === "diff";
+    const tab = (k, text) => div().id(`pr-tab-${k}`).flex_none().px(8).py(2).rounded(5).cursor_pointer().text_size(12)
+      .text_color((k === "diff") === diffOn ? c.foreground : c.dim).when((k === "diff") === diffOn, (el) => el.bg(c.selected))
+      .hover((el) => el.bg(c.hover)).on_click((_e, cx) => { this.prTab = k; cx.notify(); }).child(text);
+    const tabs = h_flex().flex_none().px(12).py(6).gap(4).border_b_1().border_color(c.border)
+      .child(tab("overview", "Overview")).child(tab("diff", `Diff · ${(d.files ?? []).length} files`))
+      .child(div().text_size(12).text_color(c.done).pl(6).child(`+${d.additions}`)).child(div().text_size(12).text_color(c.blocked).child(`−${d.deletions}`));
+    const card = (id, el) => div().px(16).pt(12).child(v_flex().id(id).p(10).gap(6).rounded(6).border_1().border_color(c.border).text_size(13).child(el));
     const mark = { ok: ["✓", c.done], bad: ["✕", c.blocked], wait: ["●", c.dim], none: ["–", c.dim] };
     const status = ([k, title, sub]) => h_flex().gap(8).items_start()
       .child(div().flex_none().w(14).text_color(mark[k][1]).child(mark[k][0]))
       .child(v_flex().flex_1().min_w(0).child(div().text_color(c.foreground).child(title)).when(!!sub, (el) => el.child(div().text_size(12).text_color(c.dim).child(sub))));
     const checks = (d.statusCheckRollup ?? []).map(checkResult);
     const failed = checks.filter((x) => x === "bad").length, running = checks.filter((x) => x === "wait").length;
-    const known = (prs ?? []).find((p) => p.url === url);
-    const items = [
-      ["title", () => div().px(16).pt(14).text_size(18).font_semibold().text_color(c.foreground).child(d.title)],
-      ...(d.body ? [["desc", () => card("pr-desc", v_flex().gap(4)
+    const known = (prs ?? []).find((p) => p.url === d.url || p.url === url);
+    const overview = () => v_flex().id("pr-overview").flex_1().min_h(0).overflow_y_scrollbar().pb(16)
+      .child(div().px(16).pt(14).text_size(18).font_semibold().text_color(c.foreground).child(d.title))
+      .when(!!d.body, (el) => el.child(card("pr-desc", v_flex().gap(4)
         .child(div().text_size(12).text_color(c.dim).child(d.author?.login ?? ""))
-        .child(TextView.markdown("pr-desc-md", mdLinked(d.body, prs)).selectable(true).on_link_click((u, cx) => openLink(u, cx, on, prs))))]] : []),
-      ...(d.state === "OPEN" ? [["status", () => card("pr-status", v_flex().gap(8)
+        .child(TextView.markdown("pr-desc-md", mdLinked(d.body, prs ?? [])).selectable(true).on_link_click((u, cx) => openLink(u, cx, on, prs))))))
+      .when(d.state === "OPEN", (el) => el.child(card("pr-status", v_flex().gap(8)
         .child(status(!checks.length ? ["none", "No checks"] : failed ? ["bad", "Checks failing", `${failed} failing${running ? `, ${running} running` : ""}`]
           : running ? ["wait", "Checks running", `${running} of ${checks.length}`] : ["ok", "Checks passed"]))
         .child(status(d.reviewDecision === "APPROVED" ? ["ok", "Approved"] : d.reviewDecision === "CHANGES_REQUESTED" ? ["bad", "Changes requested"]
           : known?.review === "passed" ? ["ok", "Reviewer agent passed it"] : d.reviewDecision === "REVIEW_REQUIRED" ? ["wait", "Review required"] : ["none", "No review required"]))
-        .child(status(d.mergeable === "CONFLICTING" ? ["bad", "Conflicts"] : d.mergeable === "MERGEABLE" ? ["ok", "No conflicts"] : ["none", "Checking for conflicts"])))]] : []),
-      ["files", () => card("pr-files", v_flex().gap(2)
-        .child(h_flex().gap(8).text_size(12).text_color(c.dim).child(`${(d.files ?? []).length} files`)
-          .child(div().text_color(c.done).child(`+${d.additions}`)).child(div().text_color(c.blocked).child(`−${d.deletions}`)))
+        .child(status(d.mergeable === "CONFLICTING" ? ["bad", "Conflicts"] : d.mergeable === "MERGEABLE" ? ["ok", "No conflicts"] : ["none", "Checking for conflicts"])))))
+      .child(card("pr-files", v_flex().gap(2)
         .children((d.files ?? []).map((f, i) => h_flex().id(`pr-file-${i}`).gap(8).text_size(12).font_family("monospace")
           .child(div().flex_1().min_w(0).truncate().text_color(c.foreground).child(f.path))
-          .child(div().flex_none().text_color(c.done).child(`+${f.additions}`)).child(div().flex_none().text_color(c.blocked).child(`−${f.deletions}`)))))],
-      ...(d.diffError ? [["differr", () => note(`The diff could not be fetched: ${d.diffError}`, c.blocked)]] : []),
-      ["diffgap", () => div().h(12)],
-      // One row a line, drawn only while on screen: a long diff costs no more than a short one to draw.
-      ...d.diff.map((l, i) => [`d${i}`, () => {
-        const file = l.startsWith("diff --git"), hunk = l.startsWith("@@"), add = l.startsWith("+") && !l.startsWith("+++"), del = l.startsWith("-") && !l.startsWith("---");
-        const meta = !file && (l.startsWith("+++") || l.startsWith("---") || l.startsWith("index ") || /^(new|deleted) file mode|^similarity|^rename /.test(l));
-        if (meta) return div().h(0);
-        return div().px(16).whitespace_nowrap().overflow_hidden().font_family("monospace").text_size(12)
-          .when(file, (el) => el.mt(10).py(4).bg(c.chrome).font_semibold().text_color(c.foreground))
-          .when(hunk, (el) => el.text_color(c.accent))
-          .when(add, (el) => el.text_color(c.done)).when(del, (el) => el.text_color(c.blocked))
-          .when(!file && !hunk && !add && !del, (el) => el.text_color(c.muted))
-          .child(file ? l.replace(/^diff --git a\/(.*) b\/.*$/, "$1") : l || " ");
-      }]),
-      ...(d.diffCut ? [["cut", () => note("… the rest is cut; open it in the browser for all of it")]] : []),
-      ["end", () => div().h(16)],
-    ];
-    return v_flex().size_full().bg(c.background).child(bar).child(body(items));
+          .child(div().flex_none().text_color(c.done).child(`+${f.additions}`)).child(div().flex_none().text_color(c.blocked).child(`−${f.deletions}`))))));
+    // Plain rows only, padding rather than margins (a row is measured on its own).
+    const lines = d.diff.filter((l) => !/^(\+\+\+|---|index |new file mode|deleted file mode|similarity|rename )/.test(l));
+    const row = (l) => {
+      const file = l.startsWith("diff --git"), hunk = l.startsWith("@@"), add = l.startsWith("+"), del = l.startsWith("-");
+      const text = div().px(16).whitespace_nowrap().overflow_hidden().font_family("monospace").text_size(12)
+        .when(file, (el) => el.py(4).bg(c.chrome).font_semibold().text_color(c.foreground))
+        .when(hunk, (el) => el.text_color(c.accent)).when(add, (el) => el.text_color(c.done)).when(del, (el) => el.text_color(c.blocked))
+        .when(!file && !hunk && !add && !del, (el) => el.text_color(c.muted))
+        .child(file ? l.replace(/^diff --git a\/(.*) b\/.*$/, "$1") : l || " ");
+      return file ? div().pt(10).child(text) : text;
+    };
+    const diff = () => !lines.length ? note(d.diffError ? `The diff could not be fetched: ${d.diffError}` : "No changes", d.diffError ? c.blocked : c.dim)
+      : v_flex().flex_1().min_h(0).relative()
+        .child(list("pr-diff", lines.length + (d.diffCut ? 1 : 0), (i) => `d${i}`,
+          (i) => i < lines.length ? row(lines[i]) : note("… the rest is cut; ↗ opens all of it")))
+        .child(Scrollbar.vertical("pr-diff").absolute().inset_0());
+    return v_flex().size_full().bg(c.background).child(bar).child(tabs).child(diffOn ? diff() : overview());
   }
 
   // The orchestrator dialog's title bar: what it is and whose, the Chat | Terminal switch, and ×.
