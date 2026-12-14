@@ -817,6 +817,7 @@ export default class Tasks extends View {
     this.images = []; // pasted images, already beside the agent, named by path when the message goes
     this.marks = {}; // by that path: its "[image N]" in the box, where the path goes when the message does
     this.uploading = 0; // pastes still on their way to the agent; their markers are in the box already
+    this.pending = []; // and those markers, so a paste meanwhile never takes one of their numbers
     this.previews = {}; // by that path: a copy here, under Herdr's folder, the only place a mod can show an image from
     this.input.on("paste_other", (_e, cx) => this.pasteImage(cx)); // a paste with no text: maybe an image
     this.input.on("focus", () => { this.typing = true; });
@@ -956,13 +957,14 @@ export default class Tasks extends View {
     // Numbered past every marker in the box and every image still pasted (its marker may have been deleted), so two
     // images never share one.
     const v = this.input.value(), sel = this.input.selected_range();
-    const used = [...[...v.matchAll(/\[image (\d+)\]/g)].map((x) => x[1]), ...this.images.map((p) => this.marks[p]?.match(/\d+/)?.[0])];
+    const used = [...[...v.matchAll(/\[image (\d+)\]/g)].map((x) => x[1]), ...this.images.map((p) => this.marks[p]?.match(/\d+/)?.[0]), ...(this.pending ?? []).map((m) => m.match(/\d+/)[0])];
     const mark = `[image ${Math.max(0, ...used.map(Number).filter((n) => n > 0)) + 1}]`;
     const at = Math.min(sel.start, v.length), end = Math.min(Math.max(sel.end, at), v.length);
     const text = `${at && !/\s$/.test(v.slice(0, at)) ? " " : ""}${mark}${!/^\s/.test(v.slice(end)) ? " " : ""}`;
     this.input.set_value(v.slice(0, at) + text + v.slice(end));
     this.input.set_selected_range({ start: at + text.length, end: at + text.length });
     this.uploading++;
+    (this.pending ??= []).push(mark); // its number taken while on its way, even if its marker is deleted meanwhile
     cx.spawn(async (cx) => {
       let local = "";
       try {
@@ -989,6 +991,7 @@ export default class Tasks extends View {
         this.input.set_value(this.input.value().replace(new RegExp(` ?${mark.replace(/[[\]]/g, "\\$&")}`), "")); // no image: no marker
       } finally {
         this.uploading--;
+        this.pending = (this.pending ?? []).filter((m) => m !== mark);
         if (local) exec("rm", ["-rf", local.replace(/\/[^/]*$/, "")]).catch(() => {});
       }
       cx.notify();
