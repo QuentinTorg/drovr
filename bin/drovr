@@ -1123,18 +1123,13 @@ def person_session(sid):
     """Whether a logind session is a person at the computer: at a seat or on a console, or a graphical session with
     no seat (a remote desktop). Not the user manager's own session (systemd 256 on lists one), Herdr's own connection,
     or one already closing; those all end once lingering does, so counting them would let "boot off" stop everything
-    with no one there. logind records no terminal for any ssh login, so those are told by person_on_ssh instead."""
+    with no one there. An ssh login counts only where logind records its terminal (systemd 255 does; some later ones
+    don't, and who can't stand in: there it lists sudo's and tmux's terminals too). Refused wrongly, the message gives
+    the command to run by hand."""
     r = run_tool("loginctl", "show-session", sid, "-p", "Class", "-p", "State", "-p", "TTY", "-p", "Seat", "-p", "Type")
     v = dict(line.split("=", 1) for line in r.stdout.splitlines() if "=" in line)
     return (not r.returncode and v.get("Class") == "user" and v.get("State") != "closing"
             and bool(v.get("TTY") or v.get("Seat") or v.get("Type") in ("x11", "wayland", "mir")))
-
-
-def person_on_ssh(user):
-    """Someone logged in over ssh with a terminal: listed by who on a pts. Herdr's own connection (ssh -T) has none.
-    who names them by name or, on some systems, by number."""
-    rows = [line.split() for line in run_tool("who").stdout.splitlines()]
-    return any(len(f) > 1 and f[0] in (user, str(os.getuid())) and f[1].startswith("pts/") for f in rows)
 
 
 def user_name():
@@ -1175,9 +1170,9 @@ def cmd_startup(a):
             sessions = run_tool("loginctl", "show-user", user, "-p", "Sessions", "--value")
             if sessions.returncode:
                 sys.exit(f"drovr: can't tell whether anyone is logged in here, so it stays on: {sessions.stderr.strip()}")
-            if not any(person_session(i) for i in sessions.stdout.split()) and not person_on_ssh(user):
+            if not any(person_session(i) for i in sessions.stdout.split()):
                 sys.exit("drovr: no one is logged in to this computer, so turning that off would stop its agents and "
-                         f"drovr right now; turn it off while logged in to it (at it, or over ssh), or there run: sudo loginctl disable-linger {user}")
+                         f"drovr right now; turn it off while logged in to it (at it, or over ssh), or run there: sudo loginctl disable-linger {user}")
         if a.value == "on":
             services(True)  # first: at boot means drovr's services start with it, and without them it would start nothing
         verb = "enable-linger" if a.value == "on" else "disable-linger"
