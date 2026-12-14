@@ -93,7 +93,7 @@
   .bub pre { background:var(--bg); padding:8px; border-radius:8px; overflow-x:auto; font-size:12.5px; }
   .bub code { font-size:12.5px; background:var(--bg); padding:1px 4px; border-radius:4px; }
   .bub pre code { background:none; padding:0; }
-  .asking { margin:0 10px 8px; padding:8px; border-radius:10px; background:var(--panel); font-size:13px; }
+  .asking { margin:0 10px 8px; padding:10px; border-radius:10px; background:var(--panel); font-size:13px; max-height:55vh; overflow-y:auto; }
   .term { background:#0b0d10; scrollbar-color:#2a2f37 transparent; } .term pre { margin:0; padding:8px 10px; font:12px/1.35 ui-monospace, Menlo, monospace; color:#d6dae0; white-space:pre-wrap; overflow-wrap:anywhere; }
   .keys { display:flex; gap:6px; overflow-x:auto; padding:6px 10px; background:var(--panel); border-top:1px solid var(--line); scrollbar-width:none; }
   .keys button { flex:none; padding:7px 11px; border-radius:8px; background:var(--hover); color:var(--fg); font:13px ui-monospace, Menlo, monospace; }
@@ -101,7 +101,15 @@
   .mode { display:inline-flex; margin-right:auto; border:1px solid var(--line); border-radius:999px; overflow:hidden; }
   .mode button { padding:6px 12px; font-size:13px; color:var(--muted); } .mode button.on { background:var(--hover); color:var(--fg); }
   #box.direct { border-color:var(--accent); caret-color:transparent; }
-  .asking pre { margin:4px 0; font-size:11.5px; color:var(--muted); white-space:pre-wrap; max-height:40vh; overflow:auto; }
+  /* The question an agent is stuck on, as a card: readable text, and options big enough to tap. */
+  .asking pre { margin:4px 0; font:14px/1.4 ui-monospace, Menlo, monospace; color:var(--fg); white-space:pre-wrap; overflow-wrap:anywhere; }
+  .asking .q { padding:2px 4px 8px; font-size:15px; white-space:pre-wrap; overflow-wrap:anywhere; }
+  .asking .opt { display:flex; gap:10px; align-items:baseline; width:100%; min-height:44px; margin-top:4px; padding:10px 12px; border-radius:8px; background:var(--hover); text-align:left; font-size:15px; overflow-wrap:anywhere; }
+  .asking .opt b { flex:none; color:var(--dim); font-weight:600; }
+  .asking .opt.on { background:var(--sel); box-shadow:inset 3px 0 var(--accent); } .asking .opt.on b { color:var(--accent); }
+  .asking .opt:active { background:var(--sel); }
+  .asking .qfoot { display:flex; align-items:center; gap:8px; margin-top:8px; font-size:12px; color:var(--dim); }
+  .asking .qfoot span { flex:1; min-width:0; } .asking .qfoot .btn, .asking .controls .btn { min-height:40px; min-width:40px; }
   body.kb .compose { padding-bottom:6px !important; }
   .compose { padding:8px 10px; padding-bottom:max(10px, env(safe-area-inset-bottom)); background:var(--panel); border-top:1px solid var(--line); }
   .compose .to { font-size:12px; color:var(--dim); margin:0 2px 6px; display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
@@ -122,7 +130,7 @@
   .modelpick select:active, .modelpick select:focus { background:var(--hover); outline:none; }
   .modelpick select:disabled { opacity:.5; }
   .about { flex:1; min-width:0; font-size:12px; color:var(--accent); padding:0 4px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .asking { border:1px solid var(--accent); }
+  .asking { border:1px solid var(--accent); } .asking:focus { outline:none; box-shadow:0 0 0 2px var(--accent); }
   /* 16px: Safari zooms the page in on any smaller text box when it gets focus, pushing it off the right edge. */
   textarea, input { flex:1; resize:none; font:inherit; font-size:16px; color:var(--fg); background:var(--bg); border:1px solid var(--line); border-radius:12px; padding:9px 12px; max-height:40vh; }
   .send { padding:9px 16px; border-radius:12px; background:var(--accent); color:#0b1020; font-weight:600; }
@@ -433,6 +441,42 @@ function drawScreen(toEnd) {
   if (toEnd && sc) sc.scrollTop = sc.scrollHeight;
 }
 
+// The question an agent is stuck on, read from the end of its terminal: what it asks, its numbered options (the one
+// its marker is on is current) and the footer under them. Claude and Codex both take an option by its number. Null when
+// no options are found, and the screen is shown as it is. The same reading is in the desktop panel (mod/main.js).
+function parseAsk(screen) {
+  const rule = /^[\s╭╮╰╯─━┌┐└┘│┃]*$/; // nothing but the box around a question: a blank line in it
+  const lines = String(screen ?? "").split("\n").map((l) => l.replace(/^\s*[│┃]/, "").replace(/[│┃]\s*$/, "").trimEnd());
+  const opt = /^\s*(?:([❯›>●])\s*)?(\d{1,2})[.)]\s+(\S.*)$/;
+  let block = null, cur = null;
+  lines.forEach((l, i) => {
+    const m = l.match(opt);
+    // The last list counting up from 1 is the question's: an earlier numbered list is the agent's own writing.
+    if (m && m[2] === "1") block = { start: i, end: i, opts: [] };
+    else if (!(m && block && +m[2] === block.opts.length + 1 && i - block.end <= 2)) {
+      // A long label wraps onto the next line, indented under itself.
+      if (block && cur && i === block.end + 1 && !rule.test(l) && l.search(/\S/) >= cur.col) { cur.label += ` ${l.trim()}`; block.end = i; }
+      return;
+    }
+    cur = { n: +m[2], label: m[3].trim(), current: !!m[1], col: l.length - m[3].length };
+    block.opts.push(cur); block.end = i;
+  });
+  // A list with more than its footer under it is not the question at the bottom of the screen.
+  const after = block ? lines.slice(block.end + 1).filter((l) => !rule.test(l)) : [];
+  if (!block || block.opts.length < 2 || after.length > 4) return null;
+  const q = [];
+  for (let i = block.start - 1; i >= 0 && q.length < 14; i--) {
+    if (/[─━╭]/.test(lines[i]) && rule.test(lines[i])) break; // the top of its box, or the rule over it
+    if (/^\s*[⏺•]/.test(lines[i]) || opt.test(lines[i])) break; // the agent's last message (or its list) above it
+    q.unshift(rule.test(lines[i]) ? "" : lines[i]);
+  }
+  while (q.length && !q[0].trim()) q.shift();
+  while (q.length && !q[q.length - 1].trim()) q.pop();
+  const indent = Math.min(...q.filter((l) => l.trim()).map((l) => l.search(/\S/)));
+  return { question: q.map((l) => l.slice(indent)).join("\n").replace(/\n{3,}/g, "\n\n"),
+    options: block.opts.map(({ n, label, current }) => ({ n, label, current })), hint: after[0]?.trim() ?? "" }; // the footer's first line: below it can be the agent's status line
+}
+
 // Keys go out in the order pressed: one request at a time, with whatever piled up meanwhile batched behind it.
 const keyq = [];
 let keyBusy = false;
@@ -446,7 +490,7 @@ async function flushKeys() {
   try { await api("/api/keys", { task: r.task === "orchestrator" ? null : r.task, to: a.terminal, keys }); S.err = null; }
   catch (e) { S.err = e.message; renderChat(); }
   keyBusy = false;
-  if (keyq.length) flushKeys(); else setTimeout(loadScreen, 250);
+  if (keyq.length) flushKeys(); else setTimeout(S.term ? loadScreen : tick, 250); // tick: the question, answered, goes
 }
 
 // A typed character as hc names it. hc presses unshifted keys only: capitals go as shift+letter, and the
@@ -522,6 +566,19 @@ async function switchModel(sel, r, agent) {
   renderChat();
 }
 
+// The question as a card: what it asks, then its options to tap. Focused, it takes the arrows, Enter, Esc and digits
+// for the terminal (see the keydown below). Options it couldn't read: the screen as it is, with keys to answer.
+function askCard(screen) {
+  const q = parseAsk(screen);
+  if (!q) return `<div class="asking" tabindex="0">
+    <pre>${esc(screen.split("\n").filter((l) => l.trim()).slice(-14).join("\n"))}</pre>
+    <div class="controls">${["1", "2", "3", "y", "n", "enter", "esc", "up", "down"].map((k) => `<button class="btn" data-act="key" data-key="${k}">${k}</button>`).join("")}</div></div>`;
+  return `<div class="asking" tabindex="0">
+    ${q.question ? `<div class="q">${esc(q.question)}</div>` : ""}
+    ${q.options.map((o) => `<button class="opt ${o.current ? "on" : ""}" data-act="key" data-key="${o.n}"><b>${o.n}</b><span>${esc(o.label)}</span></button>`).join("")}
+    <div class="qfoot"><span>${esc(q.hint)}</span><button class="btn" data-act="key" data-key="esc">esc</button></div></div>`;
+}
+
 function renderChat() {
   const r = route();
   if (!r) { $("#chat").innerHTML = ""; S.chatHtml = null; return; }
@@ -585,9 +642,7 @@ function renderChat() {
       <div class="sendrow"><div class="mode"><button type="button" class="${S.direct ? "" : "on"}" data-act="direct" data-on="">line</button><button type="button" class="${S.direct ? "on" : ""}" data-act="direct" data-on="1">keys</button></div>
         ${S.direct ? "" : `<button class="send" type="submit" ${agent ? "" : "disabled"}>Send</button>`}</div></form></div>`
     : `<div class="scroll"><div class="msgs">${bubbles}${held}</div></div>
-    ${agent?.state === "blocked" ? `<div class="asking">
-      <pre>${esc(S.screen.split("\n").filter((l) => l.trim()).slice(-14).join("\n"))}</pre>
-      <div class="controls">${["1", "2", "3", "y", "n", "enter", "esc", "up", "down"].map((k) => `<button class="btn" data-act="key" data-key="${k}">${k}</button>`).join("")}</div></div>` : ""}
+    ${agent?.state === "blocked" ? askCard(S.screen) : ""}
     ${S.err ? `<div class="err">${esc(S.err)}</div>` : ""}
     ${agent && S.models[modelKey(r, agent)]?.said ? `<div class="err">${esc(S.models[modelKey(r, agent)].said)}</div>` : ""}
     <div class="compose">
@@ -612,11 +667,17 @@ function renderChat() {
   const top = scroller?.scrollTop ?? 0;
   if (html !== S.chatHtml || !scroller) {
     const focused = document.activeElement?.id === "box" ? [$("#box").selectionStart, $("#box").selectionEnd] : null;
+    const hadAsk = !!$("#chat .asking"), onAsk = !!document.activeElement?.closest?.("#chat .asking");
     $("#chat").innerHTML = html;
     S.chatHtml = html;
     const box = $("#box");
     if (box && S.term && S.direct) { resetBox(box); if (focused) box.focus({ preventScroll: true }); }
     else if (box) { box.value = draft.replaceAll(ZW, ""); grow(box); if (focused) { box.focus({ preventScroll: true }); box.setSelectionRange(...focused); } }
+    // A question takes the keyboard when it appears, so it can be answered with the arrows and Enter, but never from
+    // the box while you are writing in it; and keeps it across a redraw.
+    const ask = $("#chat .asking");
+    if (ask && (onAsk || !hadAsk && !focused && !draft.replaceAll(ZW, "").trim())) ask.focus({ preventScroll: true });
+    else if (onAsk && box && window.matchMedia("(pointer: fine)").matches) box.focus({ preventScroll: true }); // answered: back to the box, but not a phone's keyboard
   }
   if (S.term) drawScreen(atEnd || S.jump);
   const sc = $("#chat .scroll");
@@ -1019,11 +1080,7 @@ document.addEventListener("click", async (ev) => {
     case "close": act({ verb: "close", task: d.task, force: !!d.force }, () => { S.confirm = null; S.open = null; }); break;
     case "allow": act({ verb: "allow", task: d.task, what: d.what, off: !!d.off }); break;
     case "park": case "resume": case "continue": act({ verb: d.act, task: d.task }); break;
-    case "key": {
-      const agent = chatAgents(r).find((a) => a.role === shownRole(r));
-      try { await api("/api/keys", { task: r.task, to: agent.terminal, key: d.key }); } catch (e) { S.err = e.message; }
-      await tick(); break;
-    }
+    case "key": press(d.key); break; // in order with keys typed on the question
     case "held-send": case "held-drop": case "held-edit": {
       const agent = chatAgents(r).find((a) => a.role === shownRole(r));
       const n = Number(d.n), text = (S.held[agent.terminal] ?? [])[n];
@@ -1079,6 +1136,14 @@ document.addEventListener("keydown", (ev) => {
   ev.preventDefault(); ev.stopImmediatePropagation(); press(k); resetBox(ev.target);
 }, true);
 document.addEventListener("focusin", (ev) => { if (ev.target.id === "box" && S.term && S.direct) resetBox(ev.target); });
+// The question, focused: the keys that answer it go to the terminal, as they would typed there.
+document.addEventListener("keydown", (ev) => {
+  if (!ev.target.closest?.("#chat .asking") || ev.ctrlKey || ev.altKey || ev.metaKey || ev.isComposing) return;
+  const k = { ArrowUp: "up", ArrowDown: "down", Enter: "enter", Escape: "esc" }[ev.key] ?? (/^[0-9]$/.test(ev.key) ? ev.key : null);
+  // Any other letter starts a message: into the box, where the key itself lands.
+  if (!k) { if (ev.key.length === 1 && $("#box") && !$("#box").disabled) $("#box").focus(); return; }
+  ev.preventDefault(); press(k);
+});
 // Enter sends on a keyboard; Shift+Enter is a new line. On a phone, the Send button.
 document.addEventListener("keydown", (ev) => {
   if (ev.target.id === "box" && ev.key === "Enter" && !ev.shiftKey && !ev.isComposing && window.matchMedia("(pointer: fine)").matches) {

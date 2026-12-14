@@ -231,6 +231,42 @@ const mdLinked = (text, prs = []) => {
 const modelOf = (screen) => screen.split("\n").filter((l) => l.trim()).slice(-4).join(" ")
   .match(/\b((?:gpt|claude|o\d)[\w.-]*(?:\s+(?:minimal|low|medium|high|xhigh|max))?)\s+·/i)?.[1];
 
+// The question an agent is stuck on, read from the end of its terminal: what it asks, its numbered options (the one
+// its marker is on is current) and the footer under them. Claude and Codex both take an option by its number. Null when
+// no options are found, and the screen is shown as it is. The same reading is in the web page (web/index.html).
+function parseAsk(screen) {
+  const rule = /^[\s╭╮╰╯─━┌┐└┘│┃]*$/; // nothing but the box around a question: a blank line in it
+  const lines = String(screen ?? "").split("\n").map((l) => l.replace(/^\s*[│┃]/, "").replace(/[│┃]\s*$/, "").trimEnd());
+  const opt = /^\s*(?:([❯›>●])\s*)?(\d{1,2})[.)]\s+(\S.*)$/;
+  let block = null, cur = null;
+  lines.forEach((l, i) => {
+    const m = l.match(opt);
+    // The last list counting up from 1 is the question's: an earlier numbered list is the agent's own writing.
+    if (m && m[2] === "1") block = { start: i, end: i, opts: [] };
+    else if (!(m && block && +m[2] === block.opts.length + 1 && i - block.end <= 2)) {
+      // A long label wraps onto the next line, indented under itself.
+      if (block && cur && i === block.end + 1 && !rule.test(l) && l.search(/\S/) >= cur.col) { cur.label += ` ${l.trim()}`; block.end = i; }
+      return;
+    }
+    cur = { n: +m[2], label: m[3].trim(), current: !!m[1], col: l.length - m[3].length };
+    block.opts.push(cur); block.end = i;
+  });
+  // A list with more than its footer under it is not the question at the bottom of the screen.
+  const after = block ? lines.slice(block.end + 1).filter((l) => !rule.test(l)) : [];
+  if (!block || block.opts.length < 2 || after.length > 4) return null;
+  const q = [];
+  for (let i = block.start - 1; i >= 0 && q.length < 14; i--) {
+    if (/[─━╭]/.test(lines[i]) && rule.test(lines[i])) break; // the top of its box, or the rule over it
+    if (/^\s*[⏺•]/.test(lines[i]) || opt.test(lines[i])) break; // the agent's last message (or its list) above it
+    q.unshift(rule.test(lines[i]) ? "" : lines[i]);
+  }
+  while (q.length && !q[0].trim()) q.shift();
+  while (q.length && !q[q.length - 1].trim()) q.pop();
+  const indent = Math.min(...q.filter((l) => l.trim()).map((l) => l.search(/\S/)));
+  return { question: q.map((l) => l.slice(indent)).join("\n").replace(/\n{3,}/g, "\n\n"),
+    options: block.opts.map(({ n, label, current }) => ({ n, label, current })), hint: after[0]?.trim() ?? "" }; // the footer's first line: below it can be the agent's status line
+}
+
 // What the task list last heard, by machine, for the chat panes: the list and the panes run in one script, so a pane
 // needn't ask the task's machine again. Each look at another machine crosses the same link your typing to its
 // terminals does.
@@ -785,6 +821,7 @@ export default class Tasks extends View {
     this.input.on("paste_other", (_e, cx) => this.pasteImage(cx)); // a paste with no text: maybe an image
     this.input.on("focus", () => { this.typing = true; });
     this.input.on("blur", () => { this.typing = false; });
+    this.askFocus = cx.focus_handle(); // the question's card, which takes the arrows, Enter, Esc and digits for the agent
     if (checking()) return;
     if (this.view.popout) this.focusUntil = Date.now() + 1500; // the window doesn't take the keyboard by itself
     this.ticks = 0;
@@ -823,6 +860,12 @@ export default class Tasks extends View {
         }
       }
       if (this.settle > 0) { this.settle--; this.atEnd = false; cx.notify(); }
+      // A question just appeared: the keyboard goes to its card, so it can be answered with the arrows and Enter. Not
+      // from the box while it holds the keyboard or anything you wrote. Answered, the keyboard goes back to the box.
+      const asking = !!this.to && this.state(this.to) === "blocked";
+      if (asking && !this.asking && this.inSight() && !this.typing && !this.input.value().trim()) this.askFocus.focus();
+      else if (!asking && this.asking && this.askFocus.is_focused()) this.input.focus();
+      this.asking = asking;
     });
     // Often while it is in sight; now and then otherwise, so held messages still go out.
     // While its terminal fills the tab instead, the chat is out of sight: only the slow look, for held messages.
@@ -1196,8 +1239,13 @@ export default class Tasks extends View {
     }
   }
 
+  // One after another, in the order pressed: Down, Down, Enter sent side by side could arrive in any order.
+  // The screen is read again from a task: the handler's cx is gone once the key has been sent.
   keys(key, cx) {
-    exec("hc", ["keys", this.to, key], { on: this.view.on, timeout: 10000 }).then(() => this.loadView(cx)).catch(() => {});
+    const to = this.to;
+    this.keyChain = (this.keyChain ?? Promise.resolve()).then(() => exec("hc", ["keys", to, key], { on: this.view.on, timeout: 10000 })).catch(() => {});
+    const sent = this.keyChain;
+    cx.spawn(async (cx) => { await sent; if (sent === this.keyChain) this.loadView(cx); }); // once, after the last key
   }
 
   // The model under the box, as the agent's own status line shows it; click it for the others its tool offers and
@@ -1368,11 +1416,34 @@ export default class Tasks extends View {
             .child(g.text))))
         .child(div().id("view-end").h(1))
         )
-      // The agent's own screen while it is stuck on a question or an approval, with keys to answer it.
-      .when(asking, (el) => el.child(v_flex().mx(10).mt(6).p(8).rounded(6).bg(c.chrome).border_1().border_color(c.accent)
-        .child(div().font_family("monospace").text_size(sz(11)).text_color(c.muted).children(lines.slice(-14).map((l) => div().child(l))))
-        .child(h_flex().pt(6).gap(4).flex_wrap()
-          .children(["1", "2", "3", "y", "n", "enter", "esc", "up", "down"].map((k) => small(`key-${k}`, k, (cx) => this.keys(k, cx)))))))
+      // The question an agent is stuck on, as a card: what it asks, and its options to click (by number, as the agent
+      // takes them). Holding the keyboard, it sends the arrows, Enter, Esc and digits to the agent; other typing goes on
+      // to the box (the view's handler). Options it couldn't read: the screen as it is, with keys to answer.
+      .when(asking, (el) => el.child(((q) => v_flex().id("ask").mx(10).mt(6).p(sz(8)).gap(sz(4)).rounded(6).bg(c.chrome)
+        .border_1().border_color(this.askFocus.is_focused() ? c.foreground : c.accent)
+        .track_focus(this.askFocus)
+        // Kept from the view's click, which would put the keyboard back in the box.
+        .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.askFocus.focus(); cx.notify(); })
+        .on_key_down((e, cx) => {
+          if (e.modifiers.control || e.modifiers.alt || e.modifiers.platform) return;
+          const key = { up: "up", down: "down", enter: "enter", escape: "esc" }[e.key] ?? (/^[0-9]$/.test(e.key) ? e.key : null);
+          if (!key) return;
+          cx.stop_propagation();
+          this.keys(key, cx);
+        })
+        .when(!q, (el) => el
+          .child(div().font_family("monospace").text_size(sz(12.5)).children(lines.slice(-14).map((l) => div().child(l))))
+          .child(h_flex().pt(6).gap(4).flex_wrap()
+            .children(["1", "2", "3", "y", "n", "enter", "esc", "up", "down"].map((k) => small(`key-${k}`, k, (cx) => this.keys(k, cx))))))
+        .when(!!q?.question, (el) => el.child(div().pb(sz(4)).text_size(sz(13.5)).children(q.question.split("\n").map((l) => div().child(l || " ")))))
+        .children((q?.options ?? []).map((o) => h_flex().id(`ask-${o.n}`).w_full().px(sz(8)).py(sz(6)).gap(sz(8)).items_start().rounded(4)
+          .cursor_pointer().bg(o.current ? c.selected : c.hover).hover((x) => x.bg(c.selected))
+          .on_click((_e, cx) => this.keys(String(o.n), cx))
+          .child(div().flex_none().text_color(o.current ? c.accent : c.dim).child(String(o.n)))
+          .child(div().flex_1().min_w(0).child(o.label))))
+        .when(!!q, (el) => el.child(h_flex().pt(sz(2)).gap(sz(8)).items_center().text_size(sz(11)).text_color(c.dim)
+          .child(div().flex_1().min_w(0).child(q.hint))
+          .child(small("key-esc", "esc", (cx) => this.keys("esc", cx))))))(parseAsk(this.screen))))
       .when(!!this.said, (el) => el.child(div().px(12).py(4).text_size(sz(12)).text_color(c.blocked).child(this.said)))
       .when(!!this.paneSaid, (el) => el.child(div().px(12).py(4).text_size(sz(12)).text_color(c.blocked).child(this.paneSaid)))
       .when(!!this.models[this.to]?.said, (el) => el.child(div().px(12).py(4).text_size(sz(12)).text_color(c.blocked).child(this.models[this.to].said)))
