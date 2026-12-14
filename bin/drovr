@@ -107,7 +107,7 @@ def allowed():
         "merge": "The person has said you may merge this task's pull requests, drafts included: merge with `drovr merge <task> <its url>`, which merges it"
                  + ("" if how == "rebase" else " keeping nothing in the message but the pull request's title")
                  + ". On a draft it only takes it out of draft, so its checks can run: run it again once they pass; it refuses while they "
-                 "run or fail, and for a few minutes after it took the pull request out of draft. Merge only a pull request "
+                 "run or fail, and until checks have started since it left draft. Merge only a pull request "
                  "whose base is the repo's default branch, and only once its review has passed and its checks, if the repo has any, pass. "
                  "Do not delete branches. In a stack, merge the bottom one; then have the author point the next pull request at the "
                  "default branch, rebase it so it no longer carries the merged commits, resolve any conflicts and push. It is then "
@@ -2379,16 +2379,27 @@ def cmd_merge(a):
         refresh_prs(load(task["id"]))
         return
     # Kept here, not left to whoever asks: GitHub blocks a merge on checks only where the repo requires them.
-    checks = {c.get("conclusion") or c.get("state") or c.get("status") for c in pr.get("statusCheckRollup") or []}
+    # Taken out of draft by drovr: only checks started since count. What ran on the draft (often all skipped, in
+    # repos that test only what is out of draft) would otherwise pass for done.
+    readied = (task.get("readied") or {}).get(url)
+    rollup = pr.get("statusCheckRollup") or []
+    if readied:
+        def started(c):
+            at = c.get("startedAt") or c.get("createdAt") or c.get("completedAt")
+            try:
+                return datetime.fromisoformat(at.replace("Z", "+00:00")).timestamp()
+            except (AttributeError, ValueError):
+                return 0
+        rollup = [c for c in rollup if started(c) >= readied - 5]
+        if not rollup:
+            since = int(time.time() - readied)
+            sys.exit(f"drovr: no checks have started on {url} since it left draft {since}s ago; "
+                     + ("try again in a few minutes" if since < 900 else "the person decides whether to merge it without them"))
+    checks = {c.get("conclusion") or c.get("state") or c.get("status") for c in rollup}
     if checks & BAD:
         sys.exit(f"drovr: {url} has failing checks; not merged")
     if checks & RUNNING:
         sys.exit(f"drovr: {url}'s checks are still running; merge it once they pass")
-    # Checks set off by leaving draft can take a while to show up, and until they do the list holds what ran on the
-    # draft (often only skipped ones, or nothing), which would pass for done. So none of it counts for a while.
-    since = time.time() - ((task.get("readied") or {}).get(url) or 0)
-    if since < 300:
-        sys.exit(f"drovr: {url} left draft {int(since)}s ago; its checks may not show yet. Try again in a few minutes")
     how = settings()["method"]
     cmd = ["gh", "pr", "merge", url, f"--{how}"]
     if how != "rebase":  # a rebase keeps each commit's own message
