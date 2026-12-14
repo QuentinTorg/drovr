@@ -685,10 +685,22 @@ export default class Tasks extends View {
       const shown = here === place(t)?.tab;
       const open = this.open === t.key;
       const s = t.status ?? {};
-      const prs = (t.prs ?? []).filter((p) => open || OPEN(p)); // merged and closed ones only when the task is open
+      // Merged and closed ones only when the task is open. Folded, not ones its line already names: the number would
+      // only repeat, unless it is red (something to fix), which the line doesn't show.
+      const line = t.error ? `status failed: ${t.error}`
+        // While an agent works, what it does now says more than the ask it is answering.
+        : blocked(t) ? `${t.doing.split(" ")[0]} is asking something — open it to answer`
+        : working(t) && (t.mark === "" || t.mark === "waiting") ? `${t.doing}${t.doing.endsWith(" finished") ? " — reading…" : "…"}`
+        : brief(s.ask) || "no status yet";
+      // Only what shows of the line counts: folded, it is cut at the row's width (about 6.7 px a character at this
+      // size), and a number past the cut names nothing. One named with its repo only stands for that repo's.
+      const seen = open ? "" : line.slice(0, Math.max(0, Math.floor(((this.width ?? 280) - 16 - 20) / 6.7) - 1));
+      const said = [...seen.matchAll(/([\w.-]+)?#(\d+)/g)].map((m) => ({ repo: m[1], n: Number(m[2]) }));
+      const named = (p) => said.some((x) => x.n === p.number && (!x.repo || x.repo === repoOf(p)));
+      const prs = (t.prs ?? []).filter((p) => open || (OPEN(p) && (!named(p) || prColor(p) === c.blocked)));
       return v_flex()
         .id(`task-${t.key}`)
-        .px(10).py(5).gap(1).rounded(6).cursor_pointer()
+        .px(10).py(6).mb(3).gap(2).rounded(6).cursor_pointer()
         .when(shown, (el) => el.bg(c.selected))
         .hover((el) => el.bg(c.hover))
         // A click on a link inside the row also reaches the row. Decide a moment later, once the link has
@@ -709,13 +721,9 @@ export default class Tasks extends View {
             // In the status view the repo (and machine, when there are several) is on the row, since groups no longer say it.
             .when(this.sort !== "repo", (el) => el.child(div().flex_none().max_w("35%").truncate().text_size(11).text_color(c.dim).child(t.repo_name)))
             .when(!!t.on && machinesShown, (el) => el.child(onMachine(t.on))))
-        .child(div().id(`ask-${t.key}`).pl(16).text_size(12).text_color(mine ? c.muted : c.dim).when(!open, (el) => el.truncate())
+        .child(div().id(`ask-${t.key}`).pl(16).text_size(11.5).text_color(c.dim).when(!open, (el) => el.truncate())
           .when(!t.error && !!s.ask && brief(s.ask) !== s.ask, (el) => el.tooltip(String(s.ask)))
-          .child(t.error ? `status failed: ${t.error}`
-            // While an agent works, what it does now says more than the ask it is answering.
-            : blocked(t) ? `${t.doing.split(" ")[0]} is asking something — open it to answer`
-            : working(t) && (t.mark === "" || t.mark === "waiting") ? `${t.doing}${t.doing.endsWith(" finished") ? " — reading…" : "…"}`
-            : brief(s.ask) || "no status yet"))
+          .child(line))
         .when(!open && prs.length > 0 && !oneLine(t, prs), (el) => el.child(h_flex().pl(16).pt(2).child(dots(prs))))
         .when(prs.length > 0 && (open || oneLine(t, prs)), (el) => el.child(h_flex().pl(16).gap_x(10).gap_y(2).flex_wrap().items_center()
           .children(prs.map((p) => pr(t, p)))))
