@@ -101,7 +101,7 @@
   .bub code { font-size:12.5px; background:var(--bg); padding:1px 4px; border-radius:4px; }
   .bub pre code { background:none; padding:0; }
   .asking { margin:0 10px 8px; padding:10px; border-radius:10px; background:var(--panel); font-size:13px; max-height:55vh; overflow-y:auto; }
-  .term { background:#0b0d10; scrollbar-color:#2a2f37 transparent; } .term pre { margin:0; padding:8px 10px; font:12px/1.35 ui-monospace, Menlo, monospace; color:#d6dae0; white-space:pre-wrap; overflow-wrap:anywhere; }
+  .term { background:#0b0d10; scrollbar-color:#2a2f37 transparent; } .term #screen { margin:0; padding:8px 10px; font:12px/1.35 ui-monospace, Menlo, monospace; color:#d6dae0; white-space:pre-wrap; overflow-wrap:anywhere; }
   .keys { display:flex; gap:6px; overflow-x:auto; padding:6px 10px; background:var(--panel); border-top:1px solid var(--line); scrollbar-width:none; }
   .keys button { flex:none; padding:7px 11px; border-radius:8px; background:var(--hover); color:var(--fg); font:13px ui-monospace, Menlo, monospace; }
   .keys button.on { background:var(--accent); color:#0b1020; }
@@ -514,21 +514,55 @@ function termAgent() {
   return chatAgents(r).find((a) => a.role === shownRole(r)) ?? null;
 }
 
-async function loadScreen() {
-  const a = termAgent(), r = route();
-  if (!S.term || !a) return;
-  try { S.screen = (await api(`/api/screen?task=${encodeURIComponent(r.task)}&to=${encodeURIComponent(a.terminal)}&lines=200`)).screen; }
-  catch (e) { S.screen = ""; }
-  const sc = $("#chat .term");
-  drawScreen(!sc || sc.scrollHeight - sc.scrollTop - sc.clientHeight < 40);
+// The terminal view streams: the server sends only what changed (see stream_screen in serve.py), and the page
+// changes only those lines, in one element kept across the chat's redraws, so scrolling never stutters or jumps.
+// Fetched whole now and then only if the stream can't run (see loadScreen).
+let stream = null, streamKey = null;
+function termEl() {
+  if (!S.termEl) {
+    S.termEl = document.createElement("div");
+    S.termEl.className = "scroll term";
+    S.termEl.innerHTML = '<div id="screen"></div>';
+    S.lines = [];
+  }
+  return S.termEl;
+}
+function patchScreen(p) {
+  const el = termEl(), scr = el.querySelector("#screen");
+  const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+  // Lines gone off the top: read up the history, what you were reading stays where it was.
+  let gone = 0;
+  for (let i = 0; i < p.drop && scr.firstChild; i++) { gone += scr.firstChild.offsetHeight; scr.firstChild.remove(); }
+  while (scr.childNodes.length > p.keep) scr.lastChild.remove();
+  for (const l of p.add) { const d = document.createElement("div"); d.textContent = l || " "; scr.appendChild(d); }
+  S.lines = [...S.lines.slice(p.drop, p.drop + p.keep), ...p.add];
+  S.screen = S.lines.join("\n");
+  if (atEnd || S.jump) { el.scrollTop = el.scrollHeight; S.jump = false; } else if (gone) el.scrollTop -= gone;
+}
+// The stream for the terminal shown, opened and closed as that changes; called on each redraw.
+function syncStream() {
+  const a = S.term ? termAgent() : null, r = route();
+  const key = a && r && window.EventSource ? `${r.task}\n${a.terminal}` : null;
+  if (key === streamKey) return;
+  stream?.close(); stream = null; streamKey = key;
+  S.termEl = null; // a fresh view for another terminal
+  if (!key) return;
+  stream = new EventSource(`/api/screen/stream?task=${encodeURIComponent(r.task)}&to=${encodeURIComponent(a.terminal)}`);
+  stream.onmessage = (ev) => { try { patchScreen(JSON.parse(ev.data)); } catch {} };
+  // Over (it ran its time, or the agent went): from scratch once it reconnects, as the server does too.
+  stream.addEventListener("end", () => { termEl(); S.termEl.querySelector("#screen").textContent = ""; S.lines = []; });
+  // Refused (the agent has gone, say): the whole screen now and then instead, until another terminal is shown.
+  stream.onerror = () => { if (stream?.readyState === EventSource.CLOSED) stream = null; };
+  stream.onopen = () => { const el = termEl(); el.querySelector("#screen").textContent = ""; S.lines = []; };
 }
 
-function drawScreen(toEnd) {
-  const pre = $("#screen"), sc = $("#chat .term");
-  if (!pre) return;
-  const text = S.screen.replace(/\s+$/, "");
-  if (pre.textContent !== text) pre.textContent = text; // written directly, so it never disturbs the box
-  if (toEnd && sc) sc.scrollTop = sc.scrollHeight;
+// Only without a stream: the whole screen, fetched.
+async function loadScreen() {
+  const a = termAgent(), r = route();
+  if (!S.term || !a || stream) return;
+  let text = "";
+  try { text = (await api(`/api/screen?task=${encodeURIComponent(r.task)}&to=${encodeURIComponent(a.terminal)}&lines=200`)).screen; } catch {}
+  patchScreen({ drop: S.lines?.length ?? 0, keep: 0, add: text.replace(/\s+$/, "").split("\n") });
 }
 
 // The question an agent is stuck on, read from the end of its terminal: what it asks, its numbered options (the one
@@ -762,7 +796,7 @@ function renderChat() {
           <span style="flex:1"></span><button class="send" type="submit">Start</button></div>
         ${S.err ? `<div class="err" style="padding:0">${esc(S.err)}</div>` : ""}
       </form></div>`
-    : S.term ? `<div class="scroll term"><pre id="screen"></pre></div>
+    : S.term ? `<div id="termslot"></div>
     ${S.err ? `<div class="err">${esc(S.err)}</div>` : ""}
     <div class="keys">${TKEYS.map(([k, label]) => `<button class="${S.mod === k ? "on" : ""}" data-act="${k === "ctrl" || k === "alt" ? "mod" : "tkey"}" data-key="${esc(k)}">${esc(label)}</button>`).join("")}</div>
     <div class="compose"><form id="sendform"><textarea id="box" class="${S.direct ? "direct" : ""}" rows="1" placeholder="${S.mod ? `${S.mod} + a key` : "Command"}" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" ${agent ? "" : "disabled"}></textarea>
@@ -799,8 +833,12 @@ function renderChat() {
     // An option or key you tabbed to, kept focused across the redraw: the card in its place would send Enter to the
     // agent's highlighted option instead of yours.
     const onKey = onAsk && document.activeElement?.matches?.('[data-act="key"]') ? document.activeElement.dataset.key : null;
+    const termTop = S.termEl?.scrollTop;
     $("#chat").innerHTML = html;
     S.chatHtml = html;
+    // The same terminal element as before, where it was scrolled to.
+    const slot = $("#termslot");
+    if (slot) { slot.replaceWith(termEl()); if (termTop != null) S.termEl.scrollTop = termTop; }
     const box = $("#box");
     if (box && S.term && S.direct) { resetBox(box); if (focused) box.focus({ preventScroll: true }); }
     else if (box) { box.value = draft.replaceAll(ZW, ""); grow(box); if (focused) { box.focus({ preventScroll: true }); box.setSelectionRange(...focused); } }
@@ -812,7 +850,8 @@ function renderChat() {
     else if (ask && (onAsk || !hadAsk && !focused && !draft.replaceAll(ZW, "").trim())) ask.focus({ preventScroll: true });
     else if (onAsk && box && window.matchMedia("(pointer: fine)").matches) box.focus({ preventScroll: true }); // answered: back to the box, but not a phone's keyboard
   }
-  if (S.term) drawScreen(atEnd || S.jump);
+  syncStream();
+  if (S.term && S.jump && S.termEl) { S.termEl.scrollTop = S.termEl.scrollHeight; S.jump = false; }
   const sc = $("#chat .scroll");
   if (sc && !S.term) sc.scrollTop = atEnd || S.jump ? sc.scrollHeight : top;
   S.jump = false;
