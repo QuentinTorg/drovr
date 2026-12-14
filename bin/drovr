@@ -1729,8 +1729,8 @@ def model_target(a):
     ag = next((x for x in reversed(task["agents"]) if x["role"] == a.role and not x.get("ended") and x["terminal"] in live), None)
     if not ag:
         sys.exit(f"drovr: '{a.task}' has no running {a.role}")
-    if task.get("adopted"):
-        sys.exit(f"drovr: '{a.task}' is your own session; switch its model there")
+    # The person's own session too, switched only from the chat's picker on their click: with text in its box, the
+    # switch takes back what it typed and refuses, so nothing they wrote is sent.
     return ag, ag.get("kind", "codex"), ag["terminal"], ag.get("log")
 
 
