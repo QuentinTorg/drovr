@@ -16,7 +16,9 @@ const ORDER = { error: 0, you: 1, waiting: 2, "": 3 };
 // ● needs you · ? an agent is asking (approval or question) · spinner: an agent is working
 // ○ a step waiting for the orchestrator · ! status failed · z parked · ✓ finished
 const MARK = { error: "!", you: "●", waiting: "○", parked: "z", "": "·" };
-const SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
+// Turned by Herdr itself (.frames), never by a timer: every redraw of a mod redraws the whole window, on the thread
+// that also takes the keys, so a timer turning it twice a second slowed typing everywhere while any agent worked.
+const SPINNER = [..."⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"];
 const working = (t) => /( working| finished)$/.test(t.doing ?? ""); // finished: a turn ended and the status is being read
 // Only a working agent spins; one that has just finished waits a few seconds for its summary, and spinning on through
 // that looked as if it was still at work.
@@ -324,10 +326,6 @@ export default class Tasks extends View {
       return;
     }
     if (!LOCAL.name) exec("hostname", []).then((r) => { if (r.code === 0) LOCAL.name = r.stdout.trim().split(".")[0] || null; }).catch(() => {});
-    this.frame = 0;
-    // Only redraws while something works, and slowly: mods draw on the window's own thread, so every redraw of
-    // the list delays typing in every terminal.
-    cx.timer.every(500, (cx) => { if (this.tasks.some(spinning) || orchestrators().some((o) => o.state === "working")) { this.frame++; cx.notify(); } });
     this.ticks = 0;
     cx.timer.every(EVERY, (cx) => {
       // Less often while the window is in the background, but still fresh when you come back.
@@ -364,7 +362,7 @@ export default class Tasks extends View {
       // even while an old list is still shown (drovr broken by an update, say, would otherwise go unnoticed).
       this.problem = answered === 0 && failed.length ? failed[0] : null;
       this.busy = false;
-      // Redraw only when something changed (see the spinner above for why that matters).
+      // Redraw only when something changed (see SPINNER for why that matters).
       // A task first heard of now starts as seen: only what comes in after this makes it bold.
       const looked = shared("drovr-seen") ?? {};
       const fresh = this.tasks.filter((t) => !(seenKey(t.on, t.id) in looked));
@@ -724,10 +722,13 @@ export default class Tasks extends View {
         .child(
           h_flex().gap(6).items_center()
             // Filled while it has news you haven't opened, hollow once you have; green when only a merge is left.
-            .child(div().flex_none().w(10).text_color(t.mark === "error" ? c.blocked : st === "merge" || st === "done" ? c.done : mine || blocked(t) ? c.accent : c.dim)
-              .child(t.mark === "error" || t.mark === "parked" ? MARK[t.mark]
-                : blocked(t) ? "?" : spinning(t) ? SPIN[this.frame % SPIN.length] : working(t) ? "…"
-                : st === "done" ? "✓" : mine ? (fresh ? "●" : "○") : MARK[t.mark] ?? "·"))
+            .child(((spin) => div().flex_none().w(10).text_color(t.mark === "error" ? c.blocked : st === "merge" || st === "done" ? c.done : mine || blocked(t) ? c.accent : c.dim)
+              // The spinner turns natively (see SPINNER): a timer redrawing the list for it redrew the whole window.
+              .when(spin, (el) => el.frames(SPINNER, 120))
+              .when(!spin, (el) => el.child(t.mark === "error" || t.mark === "parked" ? MARK[t.mark]
+                : blocked(t) ? "?" : working(t) ? "…"
+                : st === "done" ? "✓" : mine ? (fresh ? "●" : "○") : MARK[t.mark] ?? "·")))(
+              !(t.mark === "error" || t.mark === "parked") && !blocked(t) && spinning(t)))
             .child(div().flex_1().min_w(0).truncate().text_color(fresh ? c.foreground : c.muted).when(fresh, (el) => el.font_semibold()).child(t.name))
             // In the status view the repo (and machine, when there are several) is on the row, since groups no longer say it.
             .when(this.sort !== "repo", (el) => el.child(div().flex_none().max_w("35%").truncate().text_size(11).text_color(c.dim).child(t.repo_name)))
@@ -1031,7 +1032,7 @@ export default class Tasks extends View {
         .child(div().child(orchs.length > 1 ? `Orchestrator · ${o.on ?? "this computer"}` : "Orchestrator"))
         // As a task's row: the spinner while it works, ? while it asks something.
         .when(o.state === "working" || o.state === "blocked", (el) => el.child(div().flex_none().w(10)
-          .text_color(o.state === "blocked" ? c.blocked : c.muted).child(o.state === "blocked" ? "?" : SPIN[(this.frame ?? 0) % SPIN.length])))))
+          .text_color(o.state === "blocked" ? c.blocked : c.muted).when(o.state === "blocked", (x) => x.child("?")).when(o.state !== "blocked", (x) => x.frames(SPINNER, 120))))))
       .child(h_flex().id("drovr-new-shell").mx(4).px(6).py(4).gap(6).rounded(6).cursor_pointer().text_size(12)
         .text_color(c.muted).hover((el) => el.bg(c.hover))
         .on_click((_e, cx) => { try { newShell(); this.said = null; } catch (e) { this.said = `new shell: ${e?.message ?? e}`; } cx.notify(); })
@@ -1216,8 +1217,14 @@ export default class Tasks extends View {
     // Often while it is in sight; now and then otherwise, so held messages still go out.
     // While something else fills the tab, the chat is out of sight: only the slow look, for held messages.
     cx.timer.every(EVERY, (cx) => { if (this.inSight() || ++this.ticks % 5 === 0) this.loadView(cx); });
-    // Saved now and then rather than on each key: every shared write redraws every drovr pane.
-    cx.timer.every(1000, () => this.keepDraft());
+    // Saved once the typing pauses, not on each key nor while it goes on: every shared write redraws every drovr pane,
+    // and so the whole window, on the thread that takes the keys. Dictation types for many seconds on end, and a save
+    // each second slowed it. close() keeps it whatever, before a reinstall.
+    cx.timer.every(1000, () => {
+      const now = this.input.value();
+      if (now !== this.lastSeen) { this.lastSeen = now; this.quietSince = Date.now(); return; }
+      if (Date.now() - (this.quietSince ?? 0) >= 1500) this.keepDraft();
+    });
     // Chat and terminal are one view switched between, but Herdr's zoom can come undone (a reconnect to the agent's
     // machine, a restart), leaving them side by side. Put the chat back over the tab then, unless someone just switched.
     // Only in the tab you're looking at, and only zoom: focusing a pane switches the window to its tab, and a chat in
