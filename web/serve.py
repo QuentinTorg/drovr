@@ -477,6 +477,10 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(400, {"error": "not a key this page sends"})
                 code, _, err = run("hc", "keys", to, *map(str, keys), timeout=15)
                 return self.reply(200, {"ok": True}) if code == 0 else self.reply(400, {"error": err})
+            if path == "/api/stop":  # its turn, as its own stop key would (Esc, for both tools); hc knows which
+                to = self.target(body.get("task"), body.get("to"))
+                code, _, err = run("hc", "interrupt", to, timeout=20)
+                return self.reply(200, {"ok": True}) if code == 0 else self.reply(400, {"error": err or "could not stop it"})
             if path == "/api/run":  # the terminal view: the whole line pasted at once, then Enter
                 to = self.target(body.get("task"), body.get("to"))
                 text = str(body.get("text") or "")

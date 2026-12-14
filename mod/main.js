@@ -931,6 +931,11 @@ export default class Tasks extends View {
   // ---------- the agent's model and effort, switched in the same conversation ----------
   // The choices are what the agent's own tool lists now, read by drovr on the agent's computer, so a new model shows
   // up without this changing. drovr switches Codex in place and starts Claude again on the same session.
+  // Its turn, as its own stop key would; hc knows which that is for each tool.
+  stop(cx) {
+    exec("hc", ["interrupt", this.to], { on: this.view.on, timeout: 20000 }).then(() => this.loadView(cx)).catch(() => {});
+  }
+
   modelWho(to = this.to) {
     if (to === "drovr-orchestrator") return ["--orchestrator"];
     const a = this.agents.find((x) => x.terminal === to);
@@ -1399,6 +1404,7 @@ export default class Tasks extends View {
           .child(div().flex_1())
           // Mid-turn, Enter sends now to an agent and waits for the orchestrator; this button is the other choice.
           .when(state === "working", (el) => el
+            .child(small("view-stop", "stop", (cx) => this.stop(cx)))
             .child(this.holdsByDefault()
               ? small("view-now", "send now", (cx) => this.send(cx, true))
               : small("view-wait", "send when done", (cx) => this.send(cx, false))))
