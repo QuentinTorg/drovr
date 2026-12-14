@@ -1027,11 +1027,14 @@ def refresh(task_id, settle, tries=2, force=False):
     # The newest message by when it was sent, not by when its turn ended: a long turn would hide a later message.
     # Not what it sent when woken only for a review hand-off while you were talking (see below): that is the loop
     # going on, not it taking the task back from you.
-    windows = [w for w in task.get("loop_sends") or []] + ([[task["loop_open"], time.time()]] if task.get("loop_open") else [])
+    # A window runs from the wake to the end of the orchestrator's turn on that step (see retry_wakes); one still open
+    # runs to now.
+    windows = [w for w in task.get("loop_sends") or []] + ([[task["loop_open"]["at"], time.time()]] if task.get("loop_open") else [])
     by_loop = lambda m: m["from"] == "orchestrator" and any(a <= _epoch(m["ts"] or "") <= b for a, b in windows)
     asks = [m for t in turns for m in t["msgs"] if m["kind"] == "to" and m["to"] != "orchestrator" and m["from"] in ("person", "orchestrator")
             and not by_loop(m)]
     last = max(asks, key=lambda m: _epoch(m["ts"] or ""))["from"] if asks else None
+    said = max((_epoch(m["ts"] or "") for m in asks if m["from"] == "person"), default=0)
     # Except the review loop's own hand-offs where the person has switched it on: work to the reviewer and findings
     # back are what the switch is for, and push no plan of the orchestrator's into the conversation.
     loop = "review" in (task.get("allow") or []) and status.get("step") == "review"
@@ -1057,11 +1060,12 @@ def refresh(task_id, settle, tries=2, force=False):
             status.update(next="you", flagged=True, ready=False, ask=f"{unseen - 1}{CHECKIN}")
             unseen = 0
         t["unseen"], t["status"] = unseen, status
-        # The window in which the orchestrator's sends are the loop's: from this wake to the next reading.
-        if t.get("loop_open"):
-            t["loop_sends"] = ((t.get("loop_sends") or []) + [[t.pop("loop_open"), time.time()]])[-20:]
+        # Windows only matter after the person's newest message: older ones go.
+        t["loop_sends"] = [w for w in t.get("loop_sends") or [] if w[1] >= said]
+        # The window in which the orchestrator's sends are the loop's opens with this wake (see retry_wakes for its end).
+        # One already open stays open from its start, to end with the turn on this newer step instead.
         if held_loop and status["next"] == "orchestrator":
-            t["loop_open"] = time.time()
+            t["loop_open"] = {"at": (t.get("loop_open") or {}).get("at") or time.time()}
         t["prs"] = judge(t.get("prs") or [], {r["pr"]: r["verdict"] for r in status.get("reviews") or []})
         t.pop("error", None)
     if update(task_id, apply):
@@ -1375,6 +1379,10 @@ def wake_orchestrator(task_id):
             if st.get("updated") != s["updated"] or st.get("handing") != s["handing"]:
                 return False
             st.update(handed=sent, turns=turns)
+            # A loop window's end is the orchestrator's turn after this one: its count now, to tell (see retry_wakes).
+            lo = t.get("loop_open")
+            if sent and lo and "turn" not in lo:
+                lo.update(terminal=rec["terminal"], turn=turns.get(rec["terminal"], 0))
         update(task_id, done)
 
 
@@ -1425,8 +1433,18 @@ def retry_wakes():
             st.update(fields)
         return update(task["id"], apply)
 
+    live_now = terminals()
     for task in all_tasks():
         s = task.get("status") or {}
+        # A loop window (see refresh) closes when the orchestrator's turn on that step has ended, or it is gone, or the
+        # step went elsewhere before it was ever handed over: nothing it sends after that is the loop's.
+        lo = task.get("loop_open")
+        if lo:
+            me = live_now.get(lo.get("terminal") or "")
+            if ("turn" in lo and (not me or (me.get("state") in ("idle", "done") and me.get("turn", 0) > lo["turn"]))) \
+                    or ("turn" not in lo and s.get("next") != "orchestrator"):
+                update(task["id"], lambda t: None if t.get("loop_open") != lo else
+                       t.update(loop_sends=(t.get("loop_sends") or []) + [[lo["at"], time.time()]], loop_open=None))
         if s.get("next") != "orchestrator":
             continue
         finished, moved = look(task, s)
