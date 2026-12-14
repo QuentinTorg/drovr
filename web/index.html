@@ -983,7 +983,7 @@ document.addEventListener("click", async (ev) => {
     case "att-pick": $("#pick").click(); break; // the phone's own menu: photo library, camera, files
     case "unattach": {
       const a = S.attach[d.i], box = $("#box");
-      if (box && a?.mark) { box.value = box.value.replace(` ${a.mark}`, "").replace(a.mark, ""); grow(box); } // its marker goes with it
+      if (box && a?.mark) { box.value = unmark(box.value, a.mark); grow(box); } // its marker goes with it
       URL.revokeObjectURL(a?.url); S.attach.splice(Number(d.i), 1); renderChat(); break;
     }
     case "direct": S.direct = !!d.on; S.mod = null; S.err = null; renderChat(); $("#box")?.focus(); break;
@@ -1191,9 +1191,13 @@ async function asUploadable(file) {
 }
 // Each image leaves a marker, "[image 2]", in the box where the cursor was, and goes out at that place: its path on a
 // line of its own there (on its own line, so the agent's tool still takes it as an image), not all at the end.
+// Numbered past every marker still in the box, so two images never share one.
+const nextMark = (v) => `[image ${Math.max(0, ...[...v.matchAll(/\[image (\d+)\]/g)].map((m) => Number(m[1]))) + 1}]`;
+// One marker out of the box, and the space before it; numbers never repeat, so it is exactly that image's.
+const unmark = (v, mark) => v.replace(new RegExp(` ?${mark.replace(/[[\]]/g, "\\$&")}`), "");
 function attach(file) {
-  const a = { url: URL.createObjectURL(file), path: null, mark: `[image ${S.imgN = (S.attach.length ? S.imgN ?? 0 : 0) + 1}]` };
   const box = $("#box");
+  const a = { url: URL.createObjectURL(file), path: null, mark: nextMark(box?.value ?? "") };
   if (box) {
     const at = box.selectionStart ?? box.value.length, end = box.selectionEnd ?? at, v = box.value;
     const text = `${at && !/\s$/.test(v.slice(0, at)) ? " " : ""}${a.mark}${!/^\s/.test(v.slice(end)) ? " " : ""}`;
@@ -1208,7 +1212,11 @@ function attach(file) {
     a.path = j.path; renderChat();
     return j.path;
   })();
-  a.done.catch((e) => { S.attach = S.attach.filter((x) => x !== a); S.err = e.message; renderChat(); });
+  a.done.catch((e) => {
+    S.attach = S.attach.filter((x) => x !== a); S.err = e.message;
+    const box = $("#box"); if (box) { box.value = unmark(box.value, a.mark); grow(box); } // not left to go out as text
+    renderChat();
+  });
   S.attach.push(a); renderChat();
 }
 // The picker lives outside the chat, so a redraw while it is open cannot lose what you pick.
@@ -1223,7 +1231,10 @@ document.addEventListener("paste", (ev) => {
 
 // Arriving anywhere draws it afresh, from the top: the pull request, issue and file views share a container, and each
 // one's "already drawn" and "keep your place" checks would otherwise take what another view left there for its own.
-function routed() { S.prDrawn = S.issueDrawn = S.fileDrawn = S.prShown = S.issueShown = null; if (route()?.task) markSeen(route().task); S.attach.forEach((a) => URL.revokeObjectURL(a.url)); S.attach = []; S.chat = []; S.screen = ""; S.err = null; S.chatHtml = null; if (!route()) S.term = false; render(); tick(); if (S.term) loadScreen(); }
+function routed() {
+  // The box's text carries over to where you go, but its images don't: their markers stay behind with them.
+  const box = $("#box"); if (box) for (const a of S.attach) box.value = unmark(box.value, a.mark);
+  S.prDrawn = S.issueDrawn = S.fileDrawn = S.prShown = S.issueShown = null; if (route()?.task) markSeen(route().task); S.attach.forEach((a) => URL.revokeObjectURL(a.url)); S.attach = []; S.chat = []; S.screen = ""; S.err = null; S.chatHtml = null; if (!route()) S.term = false; render(); tick(); if (S.term) loadScreen(); }
 window.addEventListener("popstate", routed);
 // In-page links (pull requests, files) go through nav too, so they record what is behind them.
 document.addEventListener("click", (ev) => {

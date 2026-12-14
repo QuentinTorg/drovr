@@ -914,7 +914,9 @@ export default class Tasks extends View {
         if (put.code !== 0) throw new Error(put.stderr.trim() || "could not send the image");
         const there = JSON.parse(put.stdout).path;
         // Its marker where the cursor is, so the image goes out at that place in the message (see send).
-        const mark = `[image ${this.images.length + 1}]`, v = this.input.value(), sel = this.input.selected_range();
+        // Numbered past every marker still in the box, so two images never share one.
+        const v = this.input.value(), sel = this.input.selected_range();
+        const mark = `[image ${Math.max(0, ...[...v.matchAll(/\[image (\d+)\]/g)].map((x) => Number(x[1]))) + 1}]`;
         const at = Math.min(sel.start, v.length), end = Math.min(Math.max(sel.end, at), v.length);
         const text = `${at && !/\s$/.test(v.slice(0, at)) ? " " : ""}${mark}${!/^\s/.test(v.slice(end)) ? " " : ""}`;
         this.input.set_value(v.slice(0, at) + text + v.slice(end));
@@ -1120,7 +1122,10 @@ export default class Tasks extends View {
     // Messages go out one at a time, in order: Enter again while one is still going adds the next behind it.
     const shown = this.turnsOrch === (this.to === "drovr-orchestrator" || this.view.kind === "orchestrator") ? this.turns : [];
     const after = shown.flatMap((t) => t.msgs).filter((m) => m.kind === "to").map((m) => String(m.ts ?? "")).sort().pop() ?? "";
-    this.outbox = [...this.outbox, { to: this.to, text: message, typed: this.input.value().trim(), images, after }];
+    // typed: what to find in the agent's log once it lands, which has the paths, not the markers, so the text up to the
+    // first one; raw: the box as it was, to put back if it fails.
+    const raw = this.input.value().trim();
+    this.outbox = [...this.outbox, { to: this.to, text: message, typed: raw.split(/\[image \d+\]/)[0].trim(), raw, images, after }];
     this.input.set_value(""); this.images = []; this.toEnd(3);
     cx.notify();
     this.flush(cx);
@@ -1144,7 +1149,7 @@ export default class Tasks extends View {
         this.outbox = this.outbox.filter((x) => x.to !== m.to);
         if (rest.length) this.held = [...this.held, ...[m, ...rest].map((x) => ({ to: x.to, text: x.text, failed: true }))];
         else if (m.to === this.to && !this.input.value().trim() && !this.images.length) {
-          this.input.set_value(m.typed); this.images = m.images; // back in the box, to change and send again
+          this.input.set_value(m.raw ?? m.typed); this.images = m.images; // back in the box, to change and send again
         } else {
           // You have moved on (another agent, or a new message): it waits with the held ones, where "send now",
           // × and a click to change it all work, rather than in a box now meant for something else.
@@ -1399,11 +1404,11 @@ export default class Tasks extends View {
       .child(v_flex().px(sz(10)).pt(sz(8)).pb(sz(8)).gap(sz(4)).border_t_1().border_color(c.input)
         .when(this.images.length > 0, (el) => el.child(h_flex().gap(sz(6)).flex_wrap().text_size(sz(11.5))
           .children(this.images.map((p, n) => h_flex().gap(sz(6)).px(sz(6)).py(sz(1)).rounded(4).bg(c.hover).text_color(c.muted)
-            .child(div().child(`image ${n + 1}`))
+            .child(div().child(this.marks[p]?.slice(1, -1) ?? `image ${n + 1}`)) // named as its marker in the box
             .child(div().id(`unpaste-${n}`).cursor_pointer().text_color(c.dim).hover((x) => x.text_color(c.foreground))
               .on_click((_e, cx) => {
                 const m = this.marks[p]; // its marker goes with it
-                if (m) this.input.set_value(this.input.value().replace(` ${m}`, "").replace(m, ""));
+                if (m) this.input.set_value(this.input.value().replace(new RegExp(` ?${m.replace(/[[\]]/g, "\\$&")}`), ""));
                 this.images.splice(n, 1); cx.notify();
               }).child("×"))))))
         .child(h_flex().w_full().px(sz(8)).py(sz(6)).items_start().rounded(4).bg(c.hover)
