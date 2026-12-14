@@ -681,7 +681,6 @@ export default class Tasks extends View {
             .child(h_flex().pl(16).pr(4).pt(4).gap(10).items_center()
               // Nothing runs on its own on an adopted session: no switches for it.
               .when(!t.adopted, (x) => x.child(toggle("review", "auto review")).child(toggle("merge", "may merge")))
-              // In their place on your own session, a tag saying whose it is: why there is nothing to switch.
               .child(div().flex_1())
               // An adopted session parks too: set aside in the list while it carries on, its status no longer read.
               .when(live && t.mark !== "parked", (x) => x.child(quiet(`park-${t.key}`, "park", c.dim, (cx) => this.act(t, "park", cx))))
