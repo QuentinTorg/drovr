@@ -16,7 +16,7 @@ import time
 from http.server import BaseHTTPRequestHandler
 from socketserver import ThreadingUnixStreamServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 HERE = Path(__file__).resolve().parent
 DROVR = str(HERE.parent / "bin" / "drovr")
@@ -209,6 +209,62 @@ def origin_repo(path):
     return origins[path]
 
 
+# An image in a pull request's or issue's text that is a file in one of the task's repos (a "blob/<ref>/<path>" or
+# "raw/<ref>/<path>" link): a private repo's needs a login the phone doesn't have, so it is fetched with gh's.
+REPO_IMAGE = re.compile(r"https://([^/]+)/([^/]+)/([^/]+)/(?:blob|raw)/([^?#]+)(?:\?raw=(?:true|1))?$")
+# By URL, for ten minutes (a branch's file can change) and within a byte budget: a pull request is looked at again
+# and again.
+repo_images, repo_images_lock, REPO_IMAGES_BYTES = {}, threading.Lock(), 150_000_000
+
+
+def repo_image(tid, url):
+    m = REPO_IMAGE.match(url)
+    if not m:
+        raise ValueError("not an image in a repo")
+    host, owner_, name, rest = m.groups()
+    segs = [unquote(x) for x in rest.split("/")]
+    kind = IMAGES.get(Path(segs[-1]).suffix.lower())
+    # Each segment as it is after decoding, so "..%2F" can't step out of the repo (GitHub resolves the "..").
+    if not kind or len(segs) < 2 or any(x in ("", ".", "..") or "/" in x or "\\" in x for x in segs):
+        raise ValueError("not an image in a repo")
+    if f"{host}/{owner_}/{name}".lower() not in [r.lower() for r in task_repos(tid)]:
+        raise ValueError("not an image in this task's repos")
+    with repo_images_lock:
+        hit = repo_images.get(url)
+        if hit and time.time() - hit[0] < 600:
+            if hit[1] is None:  # failed lately: each try is several calls to GitHub, so not again for a while
+                raise RuntimeError("could not fetch the image")
+            return hit[1], hit[2]
+    # A branch's name may have slashes in it (qtorgerson/x), so where it ends and the file's path starts is tried
+    # from the shortest name on, as GitHub does.
+    for cut in range(1, min(len(segs), 6)):
+        ref, path = "/".join(segs[:cut]), "/".join(quote(x, safe="") for x in segs[cut:])
+        try:
+            r = subprocess.run(["gh", "api", "--hostname", host, "-H", "Accept: application/vnd.github.raw",
+                                f"repos/{owner_}/{name}/contents/{path}?ref={quote(ref, safe='')}"],
+                               capture_output=True, timeout=60, stdin=subprocess.DEVNULL)
+        except (subprocess.TimeoutExpired, OSError):
+            raise RuntimeError("could not fetch the image")
+        if r.returncode == 0 and r.stdout:
+            break
+        if "404" not in r.stderr.decode(errors="replace"):  # not a wrong split: another won't do better
+            r = None
+            break
+    else:
+        r = None
+    if r is None:
+        with repo_images_lock:
+            repo_images[url] = (time.time(), None, None)
+        raise RuntimeError("could not fetch the image")
+    if len(r.stdout) > IMAGE_LIMIT:
+        raise RuntimeError("image too large")
+    with repo_images_lock:
+        repo_images[url] = (time.time(), r.stdout, kind)
+        while sum(len(v[1] or b"") for v in repo_images.values()) > REPO_IMAGES_BYTES:
+            repo_images.pop(next(iter(repo_images)))
+    return r.stdout, kind
+
+
 def task_repos(tid):
     """The repos whose issues a chat may open, home repo first: the task's own, or every task's for the orchestrator."""
     ts = tasks() if tid == "orchestrator" else [t for t in [task(tid)] if t]
@@ -394,6 +450,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(200, {"kind": "binary", "path": str(real), "size": real.stat().st_size})
                 return self.reply(200, {"kind": "text", "path": str(real), "text": data.decode(errors="replace"),
                                         "cut": real.stat().st_size > TEXT_LIMIT})
+            if url.path == "/api/repoimg":  # an image in a pull request's text, from its private repo
+                data, kind = repo_image(q.get("task", ""), q.get("url", ""))
+                return self.reply(200, data, kind, csp=self.RAW_CSP)
             if url.path == "/api/model":  # what an agent runs, and what its tool offers now
                 code, out, err = run(DROVR, "model", "--json", *model_who(q.get("task"), q.get("role")), timeout=30)
                 return self.reply(200, json.loads(out)) if code == 0 else self.reply(400, {"error": err})

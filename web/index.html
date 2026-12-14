@@ -196,6 +196,13 @@
   .btn.mergego { background:#238636; color:#fff; font-weight:600; padding:8px 16px; } .btn.mergego.muted { background:#30363d; color:var(--fg); }
   .btn.mergego.danger { background:#da3633; } .btn[disabled] { opacity:.6; }
   .thumbwrap { display:block; margin:6px 0; } .thumb { max-width:min(100%, 360px); max-height:260px; border-radius:8px; border:1px solid var(--line); display:block; }
+  .mdimg { max-width:100%; border-radius:8px; border:1px solid var(--line); display:block; margin:6px 0; cursor:zoom-in; }
+  #viewer { position:fixed; inset:0; z-index:50; background:rgba(0,0,0,.92); }
+  #viewer[hidden] { display:none; }
+  #viewer .pan { position:absolute; inset:0; overflow:auto; display:flex; padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
+  #viewer img { margin:auto; max-width:100%; max-height:100%; object-fit:contain; cursor:zoom-in; }
+  #viewer.full img { max-width:none; max-height:none; cursor:zoom-out; }
+  #viewer button { position:absolute; z-index:1; top:calc(env(safe-area-inset-top) + 8px); right:12px; width:40px; height:40px; border-radius:50%; background:rgba(40,40,40,.8); color:#fff; border:0; font-size:22px; }
   .fileimg { max-width:100%; border-radius:8px; border:1px solid var(--line); display:block; margin:0 auto; }
   .seclabel { font-size:15px; font-weight:600; margin:22px 0 4px; display:flex; gap:8px; align-items:baseline; }
   label.chk { display:flex; gap:6px; align-items:center; }
@@ -270,10 +277,31 @@ function md(text, prs = [], task = null, repo = null) {
   const link = (href, label) => (task && byUrl[href] ? `<a href="${prHref(task, byUrl[href])}">${label}</a>`
     : ISSUE.test(href) ? `<a href="${issueHref(task ?? "orchestrator", href)}">${label}</a>` : `<a href="${href}" target="_blank" rel="noopener">${label}</a>`);
   const parts = String(text ?? "").split(/```[^\n]*\n?([\s\S]*?)```/);
+  // Images, as HTML (<img src>) or Markdown (![](…)), each made a paragraph of its own and drawn as a whole, never
+  // through the passes below: one inside a link's address would otherwise be written into its attribute. A file in one
+  // of the task's repos comes through the computer's GitHub login, which a private repo needs; the page may load no
+  // other site's image, so any other is a link.
+  const imgs = [];
+  const shown = (src) => {
+    const ok = /^https:\/\/[^/\s"'<>]+\/[^/\s"'<>]+\/[^/\s"'<>]+\/(blob|raw)\/[^\s"'<>]+$/.test(src);
+    // A file on this computer (an agent's screenshot) as any path is drawn: a thumbnail and a link to it.
+    if (/^~?\/[^\s"'<>]+$/.test(src) && (task || UPLOAD.test(src))) return `<p>${pathLink(task ?? "-", src, esc(src))}</p>`;
+    if (!/^https?:\/\//i.test(src)) return "<p>image</p>"; // a link only to a web address, never javascript: or the like
+    if (!task || !ok) return `<p><a href="${esc(src)}" target="_blank" rel="noopener">image</a></p>`;
+    return `<p><img class="mdimg" data-act="viewimg" loading="lazy" alt="image" src="/api/repoimg?task=${encodeURIComponent(task)}&amp;url=${encodeURIComponent(src)}" onerror="this.replaceWith(this.alt)"></p>`;
+  };
+  // On a line with a pipe (a table's row, say) it stays in its place, drawn there by inline(): a paragraph of its own
+  // would split the row.
+  const aside = (src, inRow) => inRow ? `\u0001${imgs.push(src) - 1}\u0001` : `\n\n\u0001${imgs.push(src) - 1}\u0001\n\n`;
+  const setAside = (s) => s.replace(/\u0001/g, "") // none but these
+    .replace(/(`[^`\n]+`)|<img\b[^>]*?\bsrc=["']([^"']+)["'][^>]*>|!\[[^\]\n]*\]\((\S+?)(?:\s+"[^"\n]*")?\)/gi,
+      (m, code, src, src2, at, all) => (code ? m : aside(src ?? src2, rowAt(all, at, m.length)))); // in `code`, shown as written
+  const rowAt = (all, at, n) => (all.slice(all.lastIndexOf("\n", at) + 1, at) + all.slice(at + n).split("\n")[0]).includes("|");
   return parts.map((part, i) => {
     if (i % 2) return `<pre><code>${esc(part)}</code></pre>`;
-    return esc(part).split(/\n{2,}/).map((p) => tabled(p).map((x) => x.table ? table(x.table)
-      : `<p>${inline(x.text.replace(/^#{1,4} +(.+)$/gm, '<b class="mdh">$1</b>').replace(/^[-*] +/gm, "• ")).replace(/\n/g, "<br>")}</p>`).join("")).join("");
+    return esc(setAside(part)).split(/\n{2,}/).map((p) => /^\s*\u0001\d+\u0001\s*$/.test(p) ? shown(imgs[p.match(/\d+/)[0]]) : !p.trim() ? ""
+      : tabled(p).map((x) => x.table ? table(x.table)
+        : `<p>${inline(x.text.replace(/^#{1,4} +(.+)$/gm, '<b class="mdh">$1</b>').replace(/^[-*] +/gm, "• "))}</p>`).join("")).join("");
   }).join("");
   // A table as a table, scrolling sideways when it is wider than the chat: wrapped as text, its rows were unreadable.
   function table(rows) {
@@ -284,7 +312,12 @@ function md(text, prs = [], task = null, repo = null) {
     return `<div class="mdtable"><table><thead><tr>${head.map((c, i) => cell("th", c, i)).join("")}</tr></thead>`
       + `<tbody>${body.map((r) => `<tr>${head.map((_, i) => cell("td", r[i] ?? "", i)).join("")}</tr>`).join("")}</tbody></table></div>`;
   }
+  // An image left in its row is drawn between the pieces of text around it, each formatted on its own, so no link
+  // or code span can reach across it and take the image into its address.
   function inline(p) {
+    return p.split(/\u0001(\d+)\u0001/).map((x, i) => (i % 2 ? shown(imgs[x]).slice(3, -4) : formatted(x))).join("");
+  }
+  function formatted(p) {
     return p
       // Bold first, as plain tags that the pass below can't mistake for anything, so code and links work inside it.
       .replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>")
@@ -295,7 +328,8 @@ function md(text, prs = [], task = null, repo = null) {
         : bare ? pre + link(bare, bare)
         : n ? (num[n] ? pre2 + (task ? `<a href="${prHref(task, num[n])}">#${n}</a>` : `<a href="${esc(num[n].url)}" target="_blank" rel="noopener">#${n}</a>`)
           : task ? pre2 + `<a href="${issueHref(task, repo ? `https://${repo}/issues/${n}` : n)}">#${n}</a>` : m)
-        : task || UPLOAD.test(path) ? pre3 + pathLink(task ?? "-", path, path) : m);
+        : task || UPLOAD.test(path) ? pre3 + pathLink(task ?? "-", path, path) : m)
+      .replace(/\n/g, "<br>");
   }
 }
 // A paragraph's lines split into text and tables. A table is a row of cells between pipes, then a row of dashes
@@ -1061,6 +1095,7 @@ document.addEventListener("click", async (ev) => {
   if (!b) return;
   const d = b.dataset, r = route();
   switch (d.act) {
+    case "viewimg": viewImage(b.src); break;
     case "open": S.open = S.open === d.task ? null : d.task; S.confirm = null; if (window.innerWidth >= 900 && S.open) go(d.task); render(); break;
     case "chat": go(d.task); break;
     case "orch": go("orchestrator"); break;
@@ -1326,6 +1361,19 @@ async function pasteFrom(reading) {
     if (!n) throw new Error("no image on the clipboard");
   } catch (e) { S.err = e.name === "NotAllowedError" ? "clipboard not allowed" : e.message; renderChat(); }
 }
+// An image in a pull request, seen whole: tapped, it fills the screen; tapped again, it is shown at its own size, to
+// pan around in; tapping beside it, or ×, closes it. Outside the chat, so a redraw doesn't close it.
+document.body.insertAdjacentHTML("beforeend", '<div id="viewer" hidden><button type="button" aria-label="close">×</button><div class="pan"><img alt=""></div></div>');
+function viewImage(src) {
+  const v = $("#viewer"), img = v.querySelector("img");
+  img.src = src; v.classList.remove("full"); v.hidden = false;
+}
+window.addEventListener("hashchange", () => { $("#viewer").hidden = true; }); // back, or anywhere else, closes it
+$("#viewer").addEventListener("click", (ev) => {
+  const v = $("#viewer");
+  if (ev.target.tagName === "IMG") v.classList.toggle("full");
+  else { v.hidden = true; v.querySelector("img").removeAttribute("src"); }
+});
 // The picker lives outside the chat, so a redraw while it is open cannot lose what you pick.
 document.body.insertAdjacentHTML("beforeend", '<input type="file" id="pick" accept="image/*" multiple hidden>');
 $("#pick").addEventListener("change", (ev) => { [...ev.target.files].forEach(attach); ev.target.value = ""; });
