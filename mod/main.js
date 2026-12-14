@@ -390,7 +390,7 @@ export default class Tasks extends View {
           wantList ? get(["models"], 15000) : null, get(["guidance"], 10000)]);
         if (models && !models.unavailable) { (this.modelLists ??= {})[key] = models; (this.modelsAt ??= {})[key] = Date.now(); }
         // Not a look begun before a save of the guidance finished: it may hold the text from before.
-        if (guide && (this.guideSavedAt ?? 0) < asked) (this.guides ??= {})[key] = guide;
+        if (guide && !this.guideSaving && (this.guideSavedAt ?? 0) < asked) (this.guides ??= {})[key] = guide;
         if (!fresh(key)) return;
         // A look that failed (the machine slow or away) keeps what was last seen.
         if (set && !set.unavailable) this.settings[key] = set;
@@ -538,7 +538,7 @@ export default class Tasks extends View {
   // loses the keyboard, when it is saved to every machine the card covers (see saveGuide).
   // Never over what you wrote and haven't saved (the box no longer what it was last shown), nor while a save is going.
   fillGuide() {
-    if (!this.guideBox || this.guideEditing || this.guideSaving) return;
+    if (!this.guideBox || this.guideSaving) return;
     if (this.guideShown !== undefined && this.guideBox.value() !== this.guideShown) return;
     const text = this.guides?.[this.guideMachines()[0]]?.text ?? "";
     if (this.guideBox.value() !== text) this.guideBox.set_value(text);
@@ -869,7 +869,7 @@ export default class Tasks extends View {
                 .hover((x) => x.opacity(0.85)).on_click((_e, cx) => { cx.stop_propagation(); this.saveGuide(cx); }).child("Save")
               : div()))
         .child(div().text_size(11.5).text_color(texts.some((t) => t !== texts[0]) ? c.blocked : c.dim)
-          .child(texts.some((t) => t !== texts[0]) ? `differs between machines; this is ${gm[0] || "this computer"}'s, and saving puts it on all`
+          .child(texts.some((t) => t !== texts[0]) ? `differs between machines; this is ${gm[0] || "this computer"}'s. Change it and save to put one text on all`
             : "In your words, how you like work done: which tool, model and thinking level for what kind of job. The orchestrator follows it when it starts agents."))
         .child(Textarea.new(this.guideBox).w_full().bg(c.background).text_size(13).text_color(c.foreground)));
       return all.length > 1
