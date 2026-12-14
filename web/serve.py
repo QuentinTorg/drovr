@@ -16,7 +16,7 @@ import time
 from http.server import BaseHTTPRequestHandler
 from socketserver import ThreadingUnixStreamServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 HERE = Path(__file__).resolve().parent
 DROVR = str(HERE.parent / "bin" / "drovr")
@@ -207,33 +207,47 @@ def origin_repo(path):
 
 # An image in a pull request's or issue's text that is a file in one of the task's repos (a "blob/<ref>/<path>" or
 # "raw/<ref>/<path>" link): a private repo's needs a login the phone doesn't have, so it is fetched with gh's.
-REPO_IMAGE = re.compile(r"https://([^/]+)/([^/]+)/([^/]+)/(?:blob|raw)/([^/?#]+)/([^?#]+)(?:\?raw=true)?$")
-repo_images, repo_images_lock = {}, threading.Lock()  # by URL, the last few: a pull request is looked at again and again
+REPO_IMAGE = re.compile(r"https://([^/]+)/([^/]+)/([^/]+)/(?:blob|raw)/([^?#]+)(?:\?raw=(?:true|1))?$")
+# By URL, for ten minutes (a branch's file can change) and within a byte budget: a pull request is looked at again
+# and again.
+repo_images, repo_images_lock, REPO_IMAGES_BYTES = {}, threading.Lock(), 150_000_000
 
 
 def repo_image(tid, url):
     m = REPO_IMAGE.match(url)
     if not m:
         raise ValueError("not an image in a repo")
-    host, owner_, name, ref, path = m.groups()
-    kind = IMAGES.get(Path(path).suffix.lower())
-    if not kind or f"{host}/{owner_}/{name}".lower() not in [r.lower() for r in task_repos(tid)]:
+    host, owner_, name, rest = m.groups()
+    segs = [unquote(x) for x in rest.split("/")]
+    kind = IMAGES.get(Path(segs[-1]).suffix.lower())
+    if not kind or len(segs) < 2 or any(x in ("", ".", "..") for x in segs):
+        raise ValueError("not an image in a repo")
+    if f"{host}/{owner_}/{name}".lower() not in [r.lower() for r in task_repos(tid)]:
         raise ValueError("not an image in this task's repos")
     with repo_images_lock:
-        if url in repo_images:
-            return repo_images[url]
-    try:
-        r = subprocess.run(["gh", "api", "--hostname", host, "-H", "Accept: application/vnd.github.raw",
-                            f"repos/{owner_}/{name}/contents/{path}?ref={ref}"],
-                           capture_output=True, timeout=60, stdin=subprocess.DEVNULL)
-    except (subprocess.TimeoutExpired, OSError):
+        hit = repo_images.get(url)
+        if hit and time.time() - hit[0] < 600:
+            return hit[1], hit[2]
+    # A branch's name may have slashes in it (qtorgerson/x), so where it ends and the file's path starts is tried
+    # from the shortest name on, as GitHub does.
+    for cut in range(1, min(len(segs), 6)):
+        ref, path = "/".join(segs[:cut]), "/".join(segs[cut:])
+        try:
+            r = subprocess.run(["gh", "api", "--hostname", host, "-H", "Accept: application/vnd.github.raw",
+                                f"repos/{owner_}/{name}/contents/{quote(path)}?ref={quote(ref, safe='')}"],
+                               capture_output=True, timeout=60, stdin=subprocess.DEVNULL)
+        except (subprocess.TimeoutExpired, OSError):
+            raise RuntimeError("could not fetch the image")
+        if r.returncode == 0 and r.stdout:
+            break
+    else:
         raise RuntimeError("could not fetch the image")
-    if r.returncode or not r.stdout or len(r.stdout) > IMAGE_LIMIT:
-        raise RuntimeError("could not fetch the image")
+    if len(r.stdout) > IMAGE_LIMIT:
+        raise RuntimeError("image too large")
     with repo_images_lock:
-        while len(repo_images) >= 40:
+        repo_images[url] = (time.time(), r.stdout, kind)
+        while sum(len(v[1]) for v in repo_images.values()) > REPO_IMAGES_BYTES:
             repo_images.pop(next(iter(repo_images)))
-        repo_images[url] = (r.stdout, kind)
     return r.stdout, kind
 
 

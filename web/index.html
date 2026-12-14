@@ -246,20 +246,24 @@ function md(text, prs = [], task = null, repo = null) {
   const link = (href, label) => (task && byUrl[href] ? `<a href="${prHref(task, byUrl[href])}">${label}</a>`
     : ISSUE.test(href) ? `<a href="${issueHref(task ?? "orchestrator", href)}">${label}</a>` : `<a href="${href}" target="_blank" rel="noopener">${label}</a>`);
   const parts = String(text ?? "").split(/```[^\n]*\n?([\s\S]*?)```/);
-  // Images, as HTML (<img src>) or Markdown (![](…)), set aside before the text is escaped and drawn back in at the
-  // end: a file in one of the task's repos comes through the computer's GitHub login, which a private repo needs.
+  // Images, as HTML (<img src>) or Markdown (![](…)), each made a paragraph of its own and drawn as a whole, never
+  // through the passes below: one inside a link's address would otherwise be written into its attribute. A file in one
+  // of the task's repos comes through the computer's GitHub login, which a private repo needs; the page may load no
+  // other site's image, so any other is a link.
   const imgs = [];
   const shown = (src) => {
-    const via = task && /^https:\/\/[^/]+\/[^/]+\/[^/]+\/(blob|raw)\//.test(src) ? `/api/repoimg?task=${encodeURIComponent(task)}&url=${encodeURIComponent(src)}` : src;
-    return `<a href="${esc(src)}" target="_blank" rel="noopener"><img class="mdimg" loading="lazy" alt="image" src="${esc(via)}" onerror="this.replaceWith(this.alt)"></a>`;
+    const ok = /^https:\/\/[^/\s"'<>]+\/[^/\s"'<>]+\/[^/\s"'<>]+\/(blob|raw)\/[^\s"'<>]+$/.test(src);
+    if (!/^https?:\/\//i.test(src)) return "<p>image</p>"; // a link only to a web address, never javascript: or the like
+    if (!task || !ok) return `<p><a href="${esc(src)}" target="_blank" rel="noopener">image</a></p>`;
+    return `<p><a href="${esc(src)}" target="_blank" rel="noopener"><img class="mdimg" loading="lazy" alt="image" src="/api/repoimg?task=${encodeURIComponent(task)}&amp;url=${encodeURIComponent(src)}" onerror="this.replaceWith(this.alt)"></a></p>`;
   };
-  const setAside = (s) => s
-    .replace(/<img\b[^>]*?\bsrc=["']([^"']+)["'][^>]*>/gi, (m, src) => `\u0001${imgs.push(src) - 1}\u0001`)
-    .replace(/!\[[^\]]*\]\((\S+?)(?:\s+"[^"]*")?\)/g, (m, src) => `\u0001${imgs.push(src) - 1}\u0001`);
-  const back = (s) => s.replace(/\u0001(\d+)\u0001/g, (m, n) => shown(imgs[n]));
+  const aside = (src) => `\n\n\u0001${imgs.push(src) - 1}\u0001\n\n`;
+  const setAside = (s) => s.replace(/\u0001/g, "") // none but these
+    .replace(/(`[^`\n]+`)|<img\b[^>]*?\bsrc=["']([^"']+)["'][^>]*>|!\[[^\]\n]*\]\((\S+?)(?:\s+"[^"\n]*")?\)/gi,
+      (m, code, src, src2) => (code ? m : aside(src ?? src2))); // in `code`, shown as written
   return parts.map((part, i) => {
     if (i % 2) return `<pre><code>${esc(part)}</code></pre>`;
-    return back(esc(setAside(part)).split(/\n{2,}/).map((p) => `<p>${p
+    return esc(setAside(part)).split(/\n{2,}/).map((p) => /^\s*\u0001\d+\u0001\s*$/.test(p) ? shown(imgs[p.match(/\d+/)[0]]) : p.trim() ? `<p>${p
       .replace(/^#{1,4} +(.+)$/gm, '<b class="mdh">$1</b>')
       .replace(/^[-*] +/gm, "• ")
       // Bold first, as plain tags that the pass below can't mistake for anything, so code and links work inside it.
@@ -272,7 +276,7 @@ function md(text, prs = [], task = null, repo = null) {
         : n ? (num[n] ? pre2 + (task ? `<a href="${prHref(task, num[n])}">#${n}</a>` : `<a href="${esc(num[n].url)}" target="_blank" rel="noopener">#${n}</a>`)
           : task ? pre2 + `<a href="${issueHref(task, repo ? `https://${repo}/issues/${n}` : n)}">#${n}</a>` : m)
         : task || UPLOAD.test(path) ? pre3 + pathLink(task ?? "-", path, path) : m)
-      .replace(/\n/g, "<br>")}</p>`).join(""));
+      .replace(/\n/g, "<br>")}</p>` : "").join("");
   }).join("");
 }
 
