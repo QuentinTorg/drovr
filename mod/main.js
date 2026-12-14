@@ -930,7 +930,7 @@ export default class Tasks extends View {
 
   // ---------- the agent's model and effort, switched in the same conversation ----------
   // The choices are what the agent's own tool lists now, read by drovr on the agent's computer, so a new model shows
-  // up without this changing. drovr switches Codex in place and starts Claude again on the same session.
+  // up without this changing. drovr switches both in place, for this session only, mid-turn too.
   modelWho(to = this.to) {
     if (to === "drovr-orchestrator") return ["--orchestrator"];
     const a = this.agents.find((x) => x.terminal === to);
@@ -949,7 +949,7 @@ export default class Tasks extends View {
   }
 
   async switchModel(model, effort, cx) {
-    const to = this.to, who = this.modelWho(to), m = this.models[to], role = this.agents.find((a) => a.terminal === to)?.role;
+    const to = this.to, who = this.modelWho(to), m = this.models[to];
     let said = null;
     if (!who || m?.busy) return;
     this.pickOpen = false; this.models[to] = { ...m, busy: true, said: null }; cx.notify();
@@ -958,10 +958,7 @@ export default class Tasks extends View {
       // Its own line, by agent: the chat's refresh clears the one sends use.
       if (r.code !== 0) said = (r.stderr || r.stdout || "").trim().replace(/^drovr: /, "") || "could not switch";
     } catch (e) { said = String(e?.message ?? e); }
-    // Done on the terminal it started on and, if Claude came back in a new one meanwhile, on that one (loadView
-    // carried the switch over to it).
-    const same = this.to !== to && this.agents.find((a) => a.terminal === this.to)?.role === role ? [this.to] : [];
-    for (const t of [to, ...same]) if (this.models[t]) this.models[t] = { ...this.models[t], busy: false, said };
+    if (this.models[to]) this.models[to] = { ...this.models[to], busy: false, said };
     this.screen = ""; // its status line shows the new model once read again
     await this.loadModels(cx, true);
     this.loadView(cx);
@@ -1022,7 +1019,7 @@ export default class Tasks extends View {
           if (this.inSight() && latest(t) > ((shared("drovr-seen") ?? {})[seenKey(on, id)] ?? 0)) markSeen(on, id);
           // The orchestrator too, so you can tell it about this task (for example "carry on").
           this.agents = [...(t.agents ?? []).filter((a) => !a.ended), { role: "orchestrator", terminal: "drovr-orchestrator" }];
-          // Gone: the same role in its new terminal (a Claude agent switched model is started again), else the author.
+          // Gone: the same role in its new terminal (an agent started again), else the author.
           // Messages held for the old terminal go to the new one, which is the same agent.
           if (!this.agents.some((a) => a.terminal === this.to)) {
             const old = this.to, same = this.agents.find((a) => a.role === this.toRole);
@@ -1201,12 +1198,12 @@ export default class Tasks extends View {
   }
 
   // The model under the box, as the agent's own status line shows it; click it for the others its tool offers and
-  // the efforts this one takes. Only between turns: a switch mid-turn would cut the turn off.
+  // the efforts this one takes. Mid-turn too: the agent carries on with the new model. Not while it asks something.
   modelPicker(c, sz, shownModel, state) {
     const m = this.models[this.to] ?? {}, d = m.data;
     const cur = d?.models?.find((x) => x.id === d.model);
     const label = m.busy ? "switching…" : cur ? `${cur.name}${d.effort ? ` ${d.effort}` : ""}` : shownModel ?? d?.model ?? "";
-    const can = !!d?.models?.length && !m.busy && ["idle", "done"].includes(state);
+    const can = !!d?.models?.length && !m.busy && ["idle", "done", "working"].includes(state);
     const trigger = div().id("model-trigger").text_color(m.busy ? c.accent : c.muted)
       .when(can, (el) => el.cursor_pointer().hover((x) => x.text_color(c.foreground))).child(label + (can ? " ▾" : ""));
     if (!can) { this.pickOpen = false; return trigger; } // shut, so it does not open by itself once the turn ends
