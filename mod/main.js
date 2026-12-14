@@ -7,7 +7,7 @@
 
 import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, ScrollHandle, Popover } from "gpui-base";
-import { exec, spaces, machines, focused, run, theme, window, checking, props, panes, terminals, shared, setShared, settings, layout, openOverlay, closeOverlay } from "herdr";
+import { exec, spaces, machines, focused, run, theme, window, checking, props, panes, terminals, terminalRows, shared, setShared, settings, layout, openOverlay, closeOverlay } from "herdr";
 
 const EVERY = 4000; // ms between looks; reading the records costs no model call
 // The first sentence: what a glance shows. The whole ask is on hover and in `drovr show`.
@@ -868,6 +868,7 @@ export default class Tasks extends View {
     if (checking()) return;
     if (this.view.popout) this.focusUntil = Date.now() + 1500; // the window doesn't take the keyboard by itself
     this.ticks = 0;
+    this.mirrorTick = 0;
     // Opened from the task list: take the keyboard and show the newest messages. Checked often, and cheaply: it
     // reads one shared value. The scroll is asked again on the next two checks, since long messages finish their
     // layout after the first one and would leave the chat short of its end.
@@ -888,6 +889,8 @@ export default class Tasks extends View {
           if (this.inSight() && this.mine()?.zoomed) this.input.focus();
         }
       }
+      // The bar's Terminal view: the picked agent's screen in place of the chat, the box still under it.
+      if (this.termView() && ++this.mirrorTick % 2 === 0) this.readMirror(cx);
       // A chat pane just split off for openChat names and fills its tab itself, since openChat couldn't see it yet.
       const fillAt = shared(`drovr-fill:${this.view.tab}`);
       if (fillAt && fillAt !== this.fillAt && Date.now() - fillAt < 10000) {
@@ -963,6 +966,41 @@ export default class Tasks extends View {
 
   // Scroll to the newest message now and on the next few checks.
   toEnd(times) { this.atEnd = false; this.settle = times; }
+
+  // The bar's Terminal view (./header), as against Chat: the box stays, so a message still goes in whole, images and
+  // all, while you watch the agent's own screen. Typing straight into the terminal is the bar's "direct" instead.
+  termView() { return !this.view.popout && !!this.view.tab && !!shared(`drovr-term:${this.view.tab}`); }
+
+  // The screen as text, read from Herdr's own view of the terminal: its pane is in this tab (hidden), so the read is
+  // local and cheap even for an agent on another machine. The orchestrator has no pane here: read through hc.
+  readMirror(cx) {
+    const pre = this.view.on ? `${this.view.on}/` : "";
+    const term = this.to === "drovr-orchestrator" ? this.orchTerminal() : this.to;
+    if (!term) return;
+    const head = terminalRows(pre + term, 0, 0);
+    let lines = null;
+    if (head) {
+      const n = Math.min(head.total, 120);
+      lines = (terminalRows(pre + term, head.total - n, n)?.rows ?? []).map((r) => r.cells.map((c) => c.text || " ").join("").trimEnd());
+    } else if (!this.mirrorReading && Date.now() - (this.mirrorReadAt ?? 0) > 1500) {
+      this.mirrorReading = true;
+      this.mirrorReadAt = Date.now();
+      const on = this.view.on;
+      cx.spawn(async (cx) => {
+        try {
+          const r = await exec("hc", ["read", term, "--lines", "60"], { on, timeout: 10000 });
+          if (r.code === 0) { this.mirror = { to: this.to, lines: r.stdout.replace(/\s+$/, "").split("\n") }; cx.notify(); }
+        } catch {}
+        this.mirrorReading = false;
+      });
+      return;
+    } else return;
+    while (lines.length && !lines[lines.length - 1]) lines.pop();
+    const was = this.mirror;
+    if (was?.to === this.to && was.lines.length === lines.length && was.lines.every((l, i) => l === lines[i])) return;
+    this.mirror = { to: this.to, lines };
+    cx.notify();
+  }
 
   atBottom() {
     const p = this.scroll;
@@ -1551,7 +1589,11 @@ export default class Tasks extends View {
         .child(div().flex_1().min_w(0).truncate().font_semibold().child(this.view.kind === "orchestrator" ? "Orchestrator" : this.view.name))
         .child(small("mode-chat", "Chat", () => this.showChat(), !this.mine() || this.mine().zoomed))
         .child(small("mode-terminal", "Terminal", () => this.showTerminal(), !(!this.mine() || this.mine().zoomed)))))
-      .child(div().id("view-body").flex_1().min_h(0).px(sz(12)).pb(sz(10)).overflow_y_scrollbar().text_size(sz(13))
+      // Terminal view: the agent's screen, its newest lines at the bottom just above the box.
+      .when(this.termView(), (el) => el.child(v_flex().id("view-term").flex_1().min_h(0).px(sz(12)).pb(sz(8)).justify_end().overflow_hidden()
+        .text_size(sz(12)).text_color(c.foreground)
+        .children((this.mirror?.to === this.to ? this.mirror.lines : ["…"]).map((l, i) => div().id(`term-${i}`).flex_none().whitespace_nowrap().child(l || " ")))))
+      .when(!this.termView(), (el) => el.child(div().id("view-body").flex_1().min_h(0).px(sz(12)).pb(sz(10)).overflow_y_scrollbar().text_size(sz(13))
         .track_scroll(this.scroll)
         // Each message keyed by what it is, not where it sits: the chat is the last 30 turns, so a new turn shifts
         // every position, and position keys made every message lay out again, jumping the scroll up.
@@ -1577,7 +1619,7 @@ export default class Tasks extends View {
             .when(g.to === "drovr-orchestrator" && this.view.kind === "task", (x) => x.child(div().text_size(sz(11)).text_color(c.accent).child(`▸ ${this.view.name}`)))
             .child(g.text))))
         .child(div().id("view-end").h(1))
-        )
+        ))
       // The question an agent is stuck on, as a card: what it asks, and its options to click (by number, as the agent
       // takes them). Holding the keyboard, it sends the arrows, Enter, Esc and digits to the agent; other typing goes on
       // to the box (the view's handler). Options it couldn't read: the screen as it is, with keys to answer.

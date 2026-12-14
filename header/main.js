@@ -1,5 +1,5 @@
 // drovr's pane header, drawn along the bottom of every pane of the `drovr` layout (see ./install). In a task's tab it
-// is the bar for talking to its agents: who the chat's box writes to, and Chat | Live. Elsewhere it is a plain
+// is the bar for talking to its agents: who the chat's box writes to, Chat | Terminal, and "direct". Elsewhere it is a plain
 // header: the program, name, folder and status, and on hover the split, zoom and close buttons. Props from the app: { pane, terminal }.
 
 import { View, div, svg, image } from "gpui-kit";
@@ -53,8 +53,8 @@ export default class Header extends View {
         .text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")));
 
     // A task's tab: one bar along the bottom of whichever pane fills it, the chat or an agent's live terminal. Who the
-    // box writes to, each with what it is doing, then Chat | Live. In Live that agent's real terminal fills the tab
-    // and the box goes; Chat brings it back. The chat pane tells the bar its agents (drovr-bar) and takes picks back
+    // box writes to, each with what it is doing, then Chat | Terminal and, in Terminal, "direct": that agent's real
+    // terminal fills the tab and the box goes until direct is turned off. The chat pane tells the bar its agents (drovr-bar) and takes picks back
     // (drovr-to). The orchestrator isn't in the tab: its live terminal opens over the tab instead.
     if (chat && terms.length) {
       const info = shared(`drovr-bar:${p.tab}`) ?? { agents: [] };
@@ -62,6 +62,9 @@ export default class Header extends View {
       const live = !!zoomed?.terminal;
       const liveAgent = live ? info.agents.find((a) => a.address === zoomed.terminal) : null;
       const to = liveAgent?.terminal ?? info.to;
+      // Terminal, with the box (the chat pane draws the screen), or direct (live: the real terminal fills the tab).
+      const termOn = live || !!shared(`drovr-term:${p.tab}`);
+      const toChat = (term) => { setShared(`drovr-term:${p.tab}`, term); fill(p.tab, chat.pane); setShared(`drovr-focus:${p.tab}`, Date.now()); };
       const goLive = (a) => {
         const pane = a?.address && tab.find((x) => x.terminal === a.address);
         if (pane) fill(p.tab, pane.pane);
@@ -91,9 +94,17 @@ export default class Header extends View {
         .border_t(1).border_color(t.border).text_size(12)
         .children(info.agents.map(chip))
         .child(div().flex_1())
+        // Chat | Terminal: Terminal shows the agent's screen in the chat pane over the same box, so what you write still
+        // goes in whole. "direct" swaps in the agent's real terminal and the box goes: you type into the agent itself.
+        // Leaving direct comes back to Terminal; nothing typed in the box is sent or lost either way.
+        .when(termOn, (x) => x.child(h_flex().id(`dh-direct-${p.pane}`).flex_none().gap(5).items_center().px(8).h(20).rounded(5).border_1()
+          .border_color(live ? t.accent : t.border).bg(live ? t.selected : t.chrome).text_color(live ? t.foreground : t.muted)
+          .cursor_pointer().hover((y) => y.bg(t.hover).text_color(t.foreground))
+          .on_click((_e, cx) => { cx.stop_propagation(); if (live) toChat(true); else goLive(info.agents.find((a) => a.terminal === to)); cx.notify(); })
+          .child(live ? "☑ direct" : "☐ direct")))
         .child(h_flex().flex_none().gap(1).p(1).rounded(5).border_1().border_color(t.border)
-          .child(seg(`dh-chat-${p.pane}`, "Chat", !live, () => { fill(p.tab, chat.pane); setShared(`drovr-focus:${p.tab}`, Date.now()); }))
-          .child(seg(`dh-live-${p.pane}`, "Live", live, () => goLive(info.agents.find((a) => a.terminal === to)))));
+          .child(seg(`dh-chat-${p.pane}`, "Chat", !termOn, () => toChat(false)))
+          .child(seg(`dh-term-${p.pane}`, "Terminal", termOn, () => { if (!live) toChat(true); })));
     }
 
     const prog = p.program;
