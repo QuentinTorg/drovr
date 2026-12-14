@@ -2371,10 +2371,17 @@ def cmd_merge(a):
     # not merged in the same breath: many repos run their checks only once a pull request is out of draft, and
     # merging straight away would land it before they had run.
     if pr.get("isDraft"):
-        asked = time.time()  # before the call: checks GitHub starts as it lands must count as after it
+        asked = time.time()
         r = sh("gh", "pr", "ready", url, check=False, timeout=60)
         if r.returncode:
             sys.exit(f"drovr: gh could not take {url} out of draft: {(r.stderr or r.stdout).strip()}")
+        # When it left draft by GitHub's own clock, which the checks' times are on: its last update, read straight
+        # after. This computer's clock, taken before asking, only if that can't be read.
+        u = sh("gh", "pr", "view", url, "--json", "updatedAt", "-q", ".updatedAt", check=False, timeout=60)
+        try:
+            asked = datetime.fromisoformat(u.stdout.strip().replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            pass
         update(task["id"], lambda t: t.update(readied={**(t.get("readied") or {}), url: asked}))
         print(f"took {url} out of draft; not merged yet: its checks may only run now. Merge it once they pass")
         refresh_prs(load(task["id"]))
@@ -2392,8 +2399,8 @@ def cmd_merge(a):
             except (AttributeError, ValueError):
                 return 0
         # Unfinished ones always count (as running): a queued check may carry no start time yet. Finished ones count
-        # if they started after it left draft, with a minute's grace for this computer's clock against GitHub's.
-        rollup = [c for c in rollup if (c.get("conclusion") or c.get("state") or c.get("status")) in RUNNING or started(c) >= readied - 60]
+        # if they started once it had left draft (both times GitHub's; see above).
+        rollup = [c for c in rollup if (c.get("conclusion") or c.get("state") or c.get("status")) in RUNNING or started(c) >= readied]
         if not rollup:
             since = int(time.time() - readied)
             sys.exit(f"drovr: no checks have started on {url} since it left draft {since}s ago; "
