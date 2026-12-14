@@ -502,23 +502,28 @@ export default class Tasks extends View {
 
   // Put the phone page on this machine's tailnet, or take it off.
   webSwitch(on, action, cx) {
-    if (this.webBusy) return;
-    this.webBusy = true;
+    if (this.webBusy?.[on]) return;
+    (this.webBusy ??= {})[on] = true; // by machine: with all of them set at once, each goes ahead
     this.said = null;
     cx.spawn(async (cx) => {
       try {
         this.changed ??= {};
         const r = await exec("drovr", ["web", action, "--json"], { on: on || null, timeout: 60000 });
         this.changed[on] = Date.now(); // a look begun before now may have read the old value: see lookSettings
-        if (r.code !== 0) this.said = r.stderr.trim().replace(/^drovr: /, "") || `could not turn it ${action}`;
+        if (r.code !== 0) this.tell(on, r.stderr.trim().replace(/^drovr: /, "") || `could not turn it ${action}`);
         else (this.web ??= {})[on] = JSON.parse(r.stdout);
       } catch (e) {
-        this.said = String(e?.message ?? e);
+        this.tell(on, String(e?.message ?? e));
       }
-      this.webBusy = false;
+      this.webBusy[on] = false;
       cx.notify();
     });
   }
+
+  // A failed change, said under the title: named by its machine when the window shows more than one, and added to
+  // the others when several machines are changed at once, so one machine's "run this with sudo" isn't lost to another's.
+  whose(on) { return Object.keys(this.settings ?? {}).length > 1 ? `${on || "this computer"}: ` : ""; }
+  tell(on, msg) { this.said = [this.said, this.whose(on) + msg].filter(Boolean).join("\n"); }
 
   // Change one setting on one machine.
   set(on, key, value, cx) {
@@ -528,10 +533,10 @@ export default class Tasks extends View {
         this.changed ??= {};
         const r = await exec("drovr", ["set", key, String(value), "--json"], { on: on || null, timeout: 10000 });
         this.changed[on] = Date.now(); // a look begun before now may have read the old value: see lookSettings
-        if (r.code !== 0) this.said = r.stderr.trim().replace(/^drovr: /, "") || `could not change ${key}`;
+        if (r.code !== 0) this.tell(on, r.stderr.trim().replace(/^drovr: /, "") || `could not change ${key}`);
         else if (this.settings) this.settings[on] = JSON.parse(r.stdout);
       } catch (e) {
-        this.said = String(e?.message ?? e);
+        this.tell(on, String(e?.message ?? e));
       }
       cx.notify();
     });
@@ -792,65 +797,103 @@ export default class Tasks extends View {
     });
     // The one after the open task, so clicking again walks through all that need you.
     const next = need[(need.findIndex((t) => t.key === this.open) + 1) % (need.length || 1)];
-    // The settings window: a card per machine, its settings in groups, each a label with its control on the right.
-    const settingsRows = () => Object.entries(this.settings ?? {}).map(([on, v]) => {
+    // The settings window: one card for every machine, each setting set on all of them at once, unless the person
+    // asks for them separately, then a card per machine. Its settings in groups, each a label with its control on the right.
+    const settingsRows = () => {
+      const all = Object.keys(this.settings ?? {});
+      const separate = all.length > 1 && !!shared("drovr-settings-separate");
+      const cards = (separate ? all.map((m) => [m]) : all.length ? [all] : []).map((ms) => settingsCard(ms, all.length > 1));
+      return all.length > 1
+        ? [h_flex().mx(14).mt(12).px(14).py(8).gap(12).items_center().rounded(10).border_1().border_color(c.border)
+          .child(v_flex().flex_1().min_w(0).gap(1).child(div().text_size(13).child("Set each machine separately"))
+            .child(div().text_size(11.5).text_color(c.dim).child(separate ? "each card is one machine" : `one set for ${all.map((m) => m || "this computer").join(", ")}`)))
+          .child(sw("set-separate", separate, () => setShared("drovr-settings-separate", !separate))), ...cards]
+        : cards;
+    };
+    const sw = (id, isOn, fn, mixed = false) => h_flex().id(id).flex_none().w(32).h(18).p(2).rounded(9).cursor_pointer()
+      .bg(isOn ? c.accent : c.border).when(isOn, (x) => x.justify_end()).when(mixed, (x) => x.justify_center()).hover((x) => x.opacity(0.85))
+      .on_click((_e, cx) => { cx.stop_propagation(); fn(cx); })
+      .child(div().size(14).rounded(7).bg("#ffffff"));
+    // The settings of the machines given (one, or all), each control showing their shared value; where they differ,
+    // nothing picked and "differs" under the label, and a change sets it on all of them.
+    const settingsCard = (ms, several) => {
         const methods = ["squash", "merge", "rebase"];
-        const sw = (id, isOn, fn) => h_flex().id(id).flex_none().w(32).h(18).p(2).rounded(9).cursor_pointer()
-          .bg(isOn ? c.accent : c.border).when(isOn, (x) => x.justify_end()).hover((x) => x.opacity(0.85))
-          .on_click((_e, cx) => { cx.stop_propagation(); fn(cx); })
-          .child(div().size(14).rounded(7).bg("#ffffff"));
+        const named = (m) => m || "this computer";
+        const same = (vals) => vals.length && vals.every((x) => x === vals[0]) ? vals[0] : undefined;
+        const val = (k, from = ms) => same(from.map((m) => this.settings[m]?.[k]));
+        const differs = (k, from = ms) => from.length > 1 && val(k, from) === undefined;
+        const setAll = (k, value, cx, to = ms) => to.forEach((m) => this.set(m, k, value, cx));
         const seg = (id, opts, cur, fn) => h_flex().flex_none().p(2).gap(2).rounded(6).bg(c.hover)
           .children(opts.map((o) => div().id(`${id}-${o}`).px(9).h(20).flex().items_center().rounded(4).cursor_pointer().text_size(12)
             .text_color(o === cur ? c.foreground : c.muted).when(o === cur, (x) => x.bg(c.selected).font_semibold())
             .when(o !== cur, (x) => x.hover((y) => y.text_color(c.foreground)))
             .on_click((_e, cx) => { cx.stop_propagation(); if (o !== cur) fn(o, cx); }).child(o)));
-        const step = (id, n, lo, hi, fn) => h_flex().flex_none().items_center().rounded(6).border_1().border_color(c.border)
-          .child(div().id(`${id}-less`).w(24).h(20).flex().items_center().justify_center().cursor_pointer().text_color(n > lo ? c.foreground : c.dim)
-            .hover((x) => x.bg(c.hover)).on_click((_e, cx) => { cx.stop_propagation(); if (n > lo) fn(n - 1, cx); }).child("−"))
-          .child(div().w(26).flex().justify_center().text_size(12).font_semibold().child(`${n}`))
-          .child(div().id(`${id}-more`).w(24).h(20).flex().items_center().justify_center().cursor_pointer().text_color(n < hi ? c.foreground : c.dim)
-            .hover((x) => x.bg(c.hover)).on_click((_e, cx) => { cx.stop_propagation(); if (n < hi) fn(n + 1, cx); }).child("+"));
+        // Where machines differ (n undefined), − and + go from the lowest and highest of them.
+        const step = (id, n, lo, hi, fn, low = n, high = n) => h_flex().flex_none().items_center().rounded(6).border_1().border_color(c.border)
+          .child(div().id(`${id}-less`).w(24).h(20).flex().items_center().justify_center().cursor_pointer().text_color(low > lo ? c.foreground : c.dim)
+            .hover((x) => x.bg(c.hover)).on_click((_e, cx) => { cx.stop_propagation(); if (low > lo) fn(low - 1, cx); }).child("−"))
+          .child(div().w(26).flex().justify_center().text_size(12).font_semibold().child(n === undefined ? "–" : `${n}`))
+          .child(div().id(`${id}-more`).w(24).h(20).flex().items_center().justify_center().cursor_pointer().text_color(high < hi ? c.foreground : c.dim)
+            .hover((x) => x.bg(c.hover)).on_click((_e, cx) => { cx.stop_propagation(); if (high < hi) fn(high + 1, cx); }).child("+"));
         const row = (label, hint, control) => h_flex().px(14).py(8).gap(12).items_center().border_t_1().border_color(c.border)
           .child(v_flex().flex_1().min_w(0).gap(1).child(div().text_size(13).child(label))
-            .when(!!hint, (x) => x.child(div().text_size(11.5).text_color(c.dim).child(hint))))
+            .when(!!hint, (x) => x.child(div().text_size(11.5).text_color(hint === "differs" ? c.blocked : c.dim).child(hint))))
           .child(control);
         const group = (title, ...rows) => v_flex().mt(10)
           .child(div().px(14).pb(6).text_size(11).font_semibold().text_color(c.dim).child(title.toUpperCase()))
           .children(rows.filter(Boolean));
         const dim = (text) => div().flex_none().text_size(12).text_color(c.dim).child(text);
-        const st = this.startup?.[on], w = this.web?.[on], live = w?.running && w?.serving;
-        const pick = (k) => seg(`set-${k}-${on}`, ["codex", "claude"], v[k], (o, cx) => this.set(on, k, o, cx));
+        const id = ms.join("+");
+        const flip = (k, hint) => row(...hint, sw(`set-${k}-${id}`, val(k) === true, (cx) => setAll(k, val(k) === true ? "off" : "on", cx), differs(k)));
+        // What runs each job, on the machines whose drovr has such settings.
+        const runs = ms.filter((m) => this.settings[m]?.agent);
+        const pick = (k) => seg(`set-${k}-${id}`, ["codex", "claude"], val(k, runs), (o, cx) => setAll(k, o, cx, runs));
+        // How it starts, on the machines whose drovr can say.
+        const known = ms.filter((m) => this.startup?.[m] && !this.startup[m].unavailable);
+        const old = ms.filter((m) => this.startup?.[m]?.unavailable);
+        const unknown = ms.filter((m) => !this.startup?.[m]); // not heard from yet: the switch leaves them be
+        const start = (k) => { const vals = known.map((m) => this.startup[m][k]); return { on: vals.length > 0 && vals.every(Boolean), mixed: vals.some(Boolean) && !vals.every(Boolean) }; };
+        const startRow = (k, label, hint) => { const s = start(k); return row(label, s.mixed && known.length > 1 ? "differs" : hint,
+          sw(`start-${k}-${id}`, s.on, (cx) => known.forEach((m) => this.startupSet(m, k, s.on ? "off" : "on", cx)), s.mixed && known.length > 1)); };
+        // The phone page, on the machines with Tailscale.
+        const loaded = ms.filter((m) => this.web?.[m]); // not heard from yet: judged without them, and left be
+        const webs = loaded.filter((m) => this.web[m].tailscale);
+        const lives = webs.filter((m) => this.web[m].running && this.web[m].serving);
+        const busy = ms.some((m) => this.webBusy?.[m]);
         return v_flex().mx(14).mt(12).pb(4).rounded(10).border_1().border_color(c.border).bg(c.chrome)
           .child(h_flex().px(14).pt(12).gap(8).items_center()
             .child(svg("mods/workspace-chrome/settings.svg").size(14).text_color(c.muted))
-            .child(div().font_semibold().text_size(14).child(on || "This computer")))
+            .child(div().font_semibold().text_size(14).child(ms.length > 1 ? "All machines" : several ? named(ms[0]) : "Settings")))
           .child(group("New tasks",
-            row("Review on its own", "a reviewer looks at each change before it comes to you", sw(`set-review-${on}`, v.review, (cx) => this.set(on, "review", v.review ? "off" : "on", cx))),
-            row("May merge", "once its review passes and checks are green", sw(`set-merge-${on}`, v.merge, (cx) => this.set(on, "merge", v.merge ? "off" : "on", cx))),
-            row("Merge by", null, seg(`set-method-${on}`, methods, v.method, (o, cx) => this.set(on, "method", o, cx))),
-            row("Review rounds without you", "before it asks you", step(`set-cycles-${on}`, v.cycles, 1, 20, (n, cx) => this.set(on, "cycles", n, cx)))))
-          // What runs each job: a new agent's default only; one agent can still be the other. A machine with an
-          // older drovr has no such settings, so no group.
-          .when(!!v.agent, (el) => el.child(group("Runs on",
-            v.agent && row("New agents", null, pick("agent")),
-            v.orchestrator && row("Orchestrator", null, pick("orchestrator")),
-            v.summary && row("Summaries", null, pick("summary")))))
+            flip("review", ["Review on its own", differs("review") ? "differs" : "a reviewer looks at each change before it comes to you"]),
+            flip("merge", ["May merge", differs("merge") ? "differs" : "once its review passes and checks are green"]),
+            row("Merge by", differs("method") ? "differs" : null, seg(`set-method-${id}`, methods, val("method"), (o, cx) => setAll("method", o, cx))),
+            row("Review rounds without you", differs("cycles") ? "differs" : "before it asks you",
+              ((cs) => step(`set-cycles-${id}`, val("cycles"), 1, 20, (n, cx) => setAll("cycles", n, cx), cs.length ? Math.min(...cs) : undefined, cs.length ? Math.max(...cs) : undefined))(
+                ms.map((m) => this.settings[m]?.cycles).filter((x) => typeof x === "number")))))
+          // A new agent's default only; one agent can still be the other.
+          .when(runs.length > 0, (el) => el.child(group("Runs on",
+            ...[["agent", "New agents"], ["orchestrator", "Orchestrator"], ["summary", "Summaries"]]
+              .filter(([k]) => runs.some((m) => this.settings[m][k]))
+              .map(([k, label]) => row(label, differs(k, runs) ? "differs" : null, pick(k))))))
           // When drovr starts: at login (its services), and at boot before anyone logs in, which is also what brings
           // its agents back after a reboot with no one there.
           .child(group("Starts",
-            ...(!st ? [row("At login", null, dim("…"))]
-              : st.unavailable ? [row("Starting on its own", null, dim("needs a newer drovr there"))]
-              : [row("At login", null, sw(`start-login-${on}`, st.login, (cx) => this.startupSet(on, "login", st.login ? "off" : "on", cx))),
-                row("At boot, before login", "also brings its agents back after a reboot", sw(`start-boot-${on}`, st.boot, (cx) => this.startupSet(on, "boot", st.boot ? "off" : "on", cx)))])))
-          // The phone page: on this machine's tailnet address, for its Tailscale account only.
+            ...(known.length === 0 ? [row("Starting on its own", null, dim(old.length ? "needs a newer drovr" : "…"))]
+              : [startRow("login", "At login", null), startRow("boot", "At boot, before login", "also brings its agents back after a reboot")]),
+            old.length > 0 && known.length > 0 && div().px(14).pb(6).text_size(11.5).text_color(c.dim).child(`not on ${old.map(named).join(", ")}: needs a newer drovr there`),
+            unknown.length > 0 && known.length > 0 && div().px(14).pb(6).text_size(11.5).text_color(c.dim).child(`not yet known on ${unknown.map(named).join(", ")}, so left as it is there`)))
+          // The phone page: on each machine's tailnet address, for its Tailscale account only.
           .child(group("Phone page",
-            row("Phone page", !w ? null : !w.tailscale ? "needs Tailscale" : live ? null : "for your phone, over Tailscale",
-              !w ? dim("…") : !w.tailscale ? dim("off") : this.webBusy ? dim("…")
-                : sw(`web-${on}`, live, (cx) => this.webSwitch(on, live ? "off" : "on", cx))),
-            live && h_flex().px(14).pb(8).child(div().id(`web-open-${on}`).text_size(12).text_color(c.accent).cursor_pointer()
-              .hover((x) => x.underline()).on_click((_e, cx) => { cx.stop_propagation(); openUrl(w.url); })
-              .child(`${w.url.replace(/^https:\/\/|\/$/g, "")} ↗`))));
-      });
+            row("Phone page", loaded.length === 0 ? null : webs.length === 0 ? "needs Tailscale"
+              : lives.length > 0 && lives.length < webs.length ? "differs" : lives.length ? null : "for your phone, over Tailscale",
+              loaded.length === 0 || busy ? dim("…") : webs.length === 0 ? dim("off")
+                : sw(`web-${id}`, lives.length === webs.length, (cx) => webs.forEach((m) => this.webSwitch(m, lives.length === webs.length ? "off" : "on", cx)),
+                  lives.length > 0 && lives.length < webs.length)),
+            lives.length > 0 && h_flex().px(14).pb(8).gap(12).flex_wrap().children(lives.map((m) => div().id(`web-open-${m}`).text_size(12).text_color(c.accent).cursor_pointer()
+              .hover((x) => x.underline()).on_click((_e, cx) => { cx.stop_propagation(); openUrl(this.web[m].url); })
+              .child(`${ms.length > 1 ? `${named(m)}: ` : ""}${this.web[m].url.replace(/^https:\/\/|\/$/g, "")} ↗`)))));
+      };
     if (this.settingsWindow) return this.renderSettings(c, settingsRows());
     return v_flex().id("drovr-root").size_full()
       .on_size_change(({ width }, cx) => { if (Math.abs(width - (this.width ?? 0)) > 4) { this.width = width; cx.notify(); } }).bg(c.chrome).text_size(13).overflow_y_scrollbar()
@@ -925,7 +968,7 @@ export default class Tasks extends View {
         .child(div().flex_1().font_semibold().text_size(15).child("drovr settings"))
         .child(div().id("drovr-settings-close").px(6).rounded(4).cursor_pointer().text_color(c.dim).hover((x) => x.bg(c.hover).text_color(c.foreground))
           .on_click(() => { const id = props()?.overlay; if (id) closeOverlay(id); }).child("×")))
-      .when(!!this.said, (el) => el.child(div().mx(14).mt(10).px(10).py(6).rounded(6).bg(c.blocked + "1f").text_size(12).text_color(c.blocked).child(this.said)))
+      .when(!!this.said, (el) => el.child(div().mx(14).mt(10).px(10).py(6).rounded(6).bg(c.blocked + "1f").text_size(12).text_color(c.blocked).children(this.said.split("\n").filter((l) => l.trim()).map((l) => div().child(l)))))
       .child(v_flex().pb(14).children(rows.length ? rows : [div().px(16).py(10).text_size(12).text_color(c.dim).child("…")]));
   }
 
@@ -938,10 +981,10 @@ export default class Tasks extends View {
         this.changed ??= {};
         const r = await exec("drovr", ["startup", what, value, "--json"], { on: on || null, timeout: 15000 });
         this.changed[on] = Date.now(); // a look begun before now may have read the old value: see lookSettings
-        if (r.code !== 0) this.said = r.stderr.trim().replace(/^drovr: /, "") || `could not change it`;
+        if (r.code !== 0) this.tell(on, r.stderr.trim().replace(/^drovr: /, "") || `could not change it`);
         else (this.startup ??= {})[on] = JSON.parse(r.stdout);
       } catch (e) {
-        this.said = String(e?.message ?? e);
+        this.tell(on, String(e?.message ?? e));
       }
       cx.notify();
     });
