@@ -116,7 +116,7 @@
   .atts { display:flex; gap:12px; overflow-x:auto; padding:7px 7px 2px 0; }
   .att { position:relative; flex:none; } .att img { height:64px; max-width:120px; object-fit:cover; border-radius:8px; border:1px solid var(--line); display:block; }
   .att.up img { opacity:.4; } .att button { position:absolute; top:-6px; right:-6px; width:22px; height:22px; border-radius:50%; background:var(--panel); border:1px solid var(--line); color:var(--fg); font-size:13px; line-height:1; }
-  /* The agent's model and effort: two quiet pickers that read as text until tapped (the phone's own wheel). */
+  /* The agent's model and effort: quiet text, a button that opens the picker below while it can switch. */
   .modelpick { display:flex; align-items:center; min-width:0; flex:0 1 auto; overflow:hidden; color:var(--muted); font-size:12px; }
   .modelpick > span:last-child, .modelpick button { padding:6px 4px; border-radius:6px; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .modelpick button { color:var(--muted); font-size:12px; }
@@ -509,7 +509,6 @@ function modelPick(r, agent) {
   const label = `${cur?.name ?? d.model ?? ""}${d.effort ? ` ${d.effort}` : ""}`;
   // Only between turns: a switch mid-turn would cut it off. Plain text while it works or while one is under way.
   const can = !m.busy && ["idle", "done"].includes(agent.state);
-  if (!can && S.pick === key) closePick();
   return `<span class="modelpick">${m.busy ? `<span class="spin" style="margin:0 4px"></span>` : ""}${can
     ? `<button type="button" data-act="pick" class="${S.pick === key ? "on" : ""}" aria-haspopup="true">${esc(label)} ▾</button>`
     : `<span class="${m.busy ? "" : "off"}">${esc(label)}</span>`}</span>`;
@@ -529,12 +528,13 @@ function openPick(btn) {
     <div class="models">${list(main)}${more.length ? `<div class="pickhead">more</div>${list(more)}` : ""}</div>`;
   document.body.append(el);
   // Opens upward from the button, as it sits at the bottom; kept on screen, and scrolls if the list is taller.
-  const at = btn.getBoundingClientRect(), vv = window.visualViewport, top = vv?.offsetTop ?? 0, h = vv?.height ?? window.innerHeight;
+  const at = btn.getBoundingClientRect(), vv = window.visualViewport, top = vv?.offsetTop ?? 0;
   el.style.left = Math.max(8, Math.min(at.left, window.innerWidth - el.offsetWidth - 8)) + "px";
-  el.style.bottom = Math.max(8, window.innerHeight - at.top + 6) + "px";
   el.style.maxHeight = Math.max(120, at.top - top - 12) + "px";
   const models = el.querySelector(".models");
   models.style.maxHeight = Math.max(80, at.top - top - 12 - (el.querySelector(".efforts")?.offsetHeight ?? 0) - 10) + "px";
+  // From its top, measured once sized: the bottom would hang on innerHeight, which iOS keeps full height under the keyboard.
+  el.style.top = Math.max(top + 8, at.top - 6 - el.offsetHeight) + "px";
   models.querySelector(".on")?.scrollIntoView({ block: "nearest" });
   S.pickFor = { r, agent };
 }
@@ -558,6 +558,11 @@ async function switchModel(r, agent, model, effort) {
 }
 
 function renderChat() {
+  // The picker shuts once its agent can't switch, or once the chat shows another: a choice goes to the one it was opened for.
+  if (S.pick) {
+    const r = route(), a = r && chatAgents(r).find((x) => x.role === shownRole(r)), m = a && S.models[modelKey(r, a)];
+    if (!a || modelKey(r, a) !== S.pick || m?.busy || !["idle", "done"].includes(a.state)) closePick();
+  }
   const r = route();
   if (!r) { $("#chat").innerHTML = ""; S.chatHtml = null; return; }
   if (r.pr) return renderPR(r);
