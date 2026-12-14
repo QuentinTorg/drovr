@@ -1118,7 +1118,7 @@ export default class Tasks extends View {
     const shown = this.turnsOrch === (this.to === "drovr-orchestrator" || this.view.kind === "orchestrator") ? this.turns : [];
     const after = shown.flatMap((t) => t.msgs).filter((m) => m.kind === "to").map((m) => String(m.ts ?? "")).sort().pop() ?? "";
     this.outbox = [...this.outbox, { to: this.to, text: message, typed: this.input.value().trim(), images, after }];
-    this.input.set_value(""); this.keepDraft(); // sent: not to come back after a reload this.images = []; this.toEnd(3);
+    this.input.set_value(""); this.keepDraft(); this.images = []; this.toEnd(3); // sent: not to come back after a reload
     cx.notify();
     this.flush(cx);
   }
