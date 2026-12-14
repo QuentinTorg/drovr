@@ -792,44 +792,64 @@ export default class Tasks extends View {
     });
     // The one after the open task, so clicking again walks through all that need you.
     const next = need[(need.findIndex((t) => t.key === this.open) + 1) % (need.length || 1)];
+    // The settings window: a card per machine, its settings in groups, each a label with its control on the right.
     const settingsRows = () => Object.entries(this.settings ?? {}).map(([on, v]) => {
         const methods = ["squash", "merge", "rebase"];
-        const line = (label, ...controls) => h_flex().pl(11).gap(4).items_center().text_size(11).text_color(c.muted)
-          .child(div().pl(5).child(label)).children(controls);
-        const tick = (k, label) => word(`set-${k}-${on}`, `${v[k] ? "☑" : "☐"} ${label}`, (cx) => this.set(on, k, v[k] ? "off" : "on", cx));
-        return v_flex().pb(8).gap(1)
-          .when(Object.keys(this.settings).length > 1, (el) => el.child(div().pl(16).pt(4).text_size(11).text_color(c.dim).child(on || "this computer")))
-          .child(line("new tasks:", tick("review", "auto review"), tick("merge", "may merge")))
-          .child(line("merge by", word(`set-method-${on}`, v.method, (cx) => this.set(on, "method", methods[(methods.indexOf(v.method) + 1) % 3], cx))))
-          // What runs each job: tap a word to flip codex/claude. A new agent's default only; one agent can still
-          // be the other. A machine with an older drovr has no such settings, so no line.
-          .when(!!v.agent, (el) => el.child(line("runs:", ...["agent", "orchestrator", "summary"].filter((k) => v[k]).map((k) =>
-            word(`set-${k}-${on}`, `${{ agent: "new agents", orchestrator: "orchestrator", summary: "summaries" }[k]} ${v[k]}`,
-              (cx) => this.set(on, k, v[k] === "codex" ? "claude" : "codex", cx))))))
-          .child(line("review rounds without me:",
-            word(`set-less-${on}`, "−", (cx) => v.cycles > 1 && this.set(on, "cycles", v.cycles - 1, cx)),
-            div().child(`${v.cycles}`),
-            word(`set-more-${on}`, "+", (cx) => v.cycles < 20 && this.set(on, "cycles", v.cycles + 1, cx))))
+        const sw = (id, isOn, fn) => h_flex().id(id).flex_none().w(32).h(18).p(2).rounded(9).cursor_pointer()
+          .bg(isOn ? c.accent : c.border).when(isOn, (x) => x.justify_end()).hover((x) => x.opacity(0.85))
+          .on_click((_e, cx) => { cx.stop_propagation(); fn(cx); })
+          .child(div().size(14).rounded(7).bg("#ffffff"));
+        const seg = (id, opts, cur, fn) => h_flex().flex_none().p(2).gap(2).rounded(6).bg(c.hover)
+          .children(opts.map((o) => div().id(`${id}-${o}`).px(9).h(20).flex().items_center().rounded(4).cursor_pointer().text_size(12)
+            .text_color(o === cur ? c.foreground : c.muted).when(o === cur, (x) => x.bg(c.selected).font_semibold())
+            .when(o !== cur, (x) => x.hover((y) => y.text_color(c.foreground)))
+            .on_click((_e, cx) => { cx.stop_propagation(); if (o !== cur) fn(o, cx); }).child(o)));
+        const step = (id, n, lo, hi, fn) => h_flex().flex_none().items_center().rounded(6).border_1().border_color(c.border)
+          .child(div().id(`${id}-less`).w(24).h(20).flex().items_center().justify_center().cursor_pointer().text_color(n > lo ? c.foreground : c.dim)
+            .hover((x) => x.bg(c.hover)).on_click((_e, cx) => { cx.stop_propagation(); if (n > lo) fn(n - 1, cx); }).child("−"))
+          .child(div().w(26).flex().justify_center().text_size(12).font_semibold().child(`${n}`))
+          .child(div().id(`${id}-more`).w(24).h(20).flex().items_center().justify_center().cursor_pointer().text_color(n < hi ? c.foreground : c.dim)
+            .hover((x) => x.bg(c.hover)).on_click((_e, cx) => { cx.stop_propagation(); if (n < hi) fn(n + 1, cx); }).child("+"));
+        const row = (label, hint, control) => h_flex().px(14).py(8).gap(12).items_center().border_t_1().border_color(c.border)
+          .child(v_flex().flex_1().min_w(0).gap(1).child(div().text_size(13).child(label))
+            .when(!!hint, (x) => x.child(div().text_size(11.5).text_color(c.dim).child(hint))))
+          .child(control);
+        const group = (title, ...rows) => v_flex().mt(10)
+          .child(div().px(14).pb(6).text_size(11).font_semibold().text_color(c.dim).child(title.toUpperCase()))
+          .children(rows.filter(Boolean));
+        const dim = (text) => div().flex_none().text_size(12).text_color(c.dim).child(text);
+        const st = this.startup?.[on], w = this.web?.[on], live = w?.running && w?.serving;
+        const pick = (k) => seg(`set-${k}-${on}`, ["codex", "claude"], v[k], (o, cx) => this.set(on, k, o, cx));
+        return v_flex().mx(14).mt(12).pb(4).rounded(10).border_1().border_color(c.border).bg(c.chrome)
+          .child(h_flex().px(14).pt(12).gap(8).items_center()
+            .child(svg("mods/workspace-chrome/settings.svg").size(14).text_color(c.muted))
+            .child(div().font_semibold().text_size(14).child(on || "This computer")))
+          .child(group("New tasks",
+            row("Review on its own", "a reviewer looks at each change before it comes to you", sw(`set-review-${on}`, v.review, (cx) => this.set(on, "review", v.review ? "off" : "on", cx))),
+            row("May merge", "once its review passes and checks are green", sw(`set-merge-${on}`, v.merge, (cx) => this.set(on, "merge", v.merge ? "off" : "on", cx))),
+            row("Merge by", null, seg(`set-method-${on}`, methods, v.method, (o, cx) => this.set(on, "method", o, cx))),
+            row("Review rounds without you", "before it asks you", step(`set-cycles-${on}`, v.cycles, 1, 20, (n, cx) => this.set(on, "cycles", n, cx)))))
+          // What runs each job: a new agent's default only; one agent can still be the other. A machine with an
+          // older drovr has no such settings, so no group.
+          .when(!!v.agent, (el) => el.child(group("Runs on",
+            v.agent && row("New agents", null, pick("agent")),
+            v.orchestrator && row("Orchestrator", null, pick("orchestrator")),
+            v.summary && row("Summaries", null, pick("summary")))))
           // When drovr starts: at login (its services), and at boot before anyone logs in, which is also what brings
           // its agents back after a reboot with no one there.
-          .child((() => {
-            const st = this.startup?.[on];
-            if (!st) return line("starts:", div().text_color(c.dim).child("…"));
-            if (st.unavailable) return line("starts:", div().text_color(c.dim).child("unavailable on this machine's drovr"));
-            return line("starts:",
-              word(`start-login-${on}`, `${st.login ? "☑" : "☐"} at login`, (cx) => this.startupSet(on, "login", st.login ? "off" : "on", cx)),
-              word(`start-boot-${on}`, `${st.boot ? "☑" : "☐"} at boot, before login`, (cx) => this.startupSet(on, "boot", st.boot ? "off" : "on", cx)));
-          })())
+          .child(group("Starts",
+            ...(!st ? [row("At login", null, dim("…"))]
+              : st.unavailable ? [row("Starting on its own", null, dim("needs a newer drovr there"))]
+              : [row("At login", null, sw(`start-login-${on}`, st.login, (cx) => this.startupSet(on, "login", st.login ? "off" : "on", cx))),
+                row("At boot, before login", "also brings its agents back after a reboot", sw(`start-boot-${on}`, st.boot, (cx) => this.startupSet(on, "boot", st.boot ? "off" : "on", cx)))])))
           // The phone page: on this machine's tailnet address, for its Tailscale account only.
-          .child((() => {
-            const w = this.web?.[on];
-            const live = w?.running && w?.serving;
-            if (!w) return line("phone page:", div().text_color(c.dim).child("…"));
-            if (!w.tailscale) return line("phone page:", div().text_color(c.dim).child("needs Tailscale"));
-            return line("phone page:",
-              ...(live ? [word(`web-open-${on}`, w.url.replace(/^https:\/\/|\/$/g, ""), () => openUrl(w.url))] : []),
-              word(`web-${on}`, this.webBusy ? "…" : live ? "turn off" : "turn on", (cx) => this.webSwitch(on, live ? "off" : "on", cx)));
-          })());
+          .child(group("Phone page",
+            row("Phone page", !w ? null : !w.tailscale ? "needs Tailscale" : live ? null : "for your phone, over Tailscale",
+              !w ? dim("…") : !w.tailscale ? dim("off") : this.webBusy ? dim("…")
+                : sw(`web-${on}`, live, (cx) => this.webSwitch(on, live ? "off" : "on", cx))),
+            live && h_flex().px(14).pb(8).child(div().id(`web-open-${on}`).text_size(12).text_color(c.accent).cursor_pointer()
+              .hover((x) => x.underline()).on_click((_e, cx) => { cx.stop_propagation(); openUrl(w.url); })
+              .child(`${w.url.replace(/^https:\/\/|\/$/g, "")} ↗`))));
       });
     if (this.settingsWindow) return this.renderSettings(c, settingsRows());
     return v_flex().id("drovr-root").size_full()
@@ -901,12 +921,12 @@ export default class Tasks extends View {
   // The window that row opens: each machine's drovr settings, as the fold at the end of the task list had them.
   renderSettings(c, rows) {
     return v_flex().id("drovr-settings-window").size_full().bg(c.background).text_color(c.foreground).text_size(13).overflow_y_scrollbar()
-      .child(h_flex().px(14).pt(12).pb(8).items_center().border_b_1().border_color(c.border)
-        .child(div().flex_1().font_semibold().child("drovr settings"))
+      .child(h_flex().px(16).pt(14).pb(10).items_center().border_b_1().border_color(c.border)
+        .child(div().flex_1().font_semibold().text_size(15).child("drovr settings"))
         .child(div().id("drovr-settings-close").px(6).rounded(4).cursor_pointer().text_color(c.dim).hover((x) => x.bg(c.hover).text_color(c.foreground))
           .on_click(() => { const id = props()?.overlay; if (id) closeOverlay(id); }).child("×")))
-      .when(!!this.said, (el) => el.child(div().px(14).pt(8).text_size(12).text_color(c.blocked).child(this.said)))
-      .child(v_flex().px(4).pt(6).pb(10).children(rows.length ? rows : [div().px(14).py(6).text_size(12).text_color(c.dim).child("…")]));
+      .when(!!this.said, (el) => el.child(div().mx(14).mt(10).px(10).py(6).rounded(6).bg(c.blocked + "1f").text_size(12).text_color(c.blocked).child(this.said)))
+      .child(v_flex().pb(14).children(rows.length ? rows : [div().px(16).py(10).text_size(12).text_color(c.dim).child("…")]));
   }
 
   // Start at login, or at boot before login, on one machine. A computer that keeps the second for root says the
