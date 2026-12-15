@@ -1,12 +1,12 @@
 import { View, div, svg } from "gpui-kit";
-import { h_flex } from "gpui-base";
-import { run, theme, window, layout, layoutOptions, settings, shared, setShared, spaces, checking } from "herdr";
+import { h_flex, ScrollHandle } from "gpui-base";
+import { notify, run, theme, window, layout, layoutOptions, settings, shared, setShared, spaces, checking } from "herdr";
 
 // The window's top bar without Herdr's tabs: each task is a tab, and the task list already shows and switches them,
 // so a row of the same tasks again read as a second, different list. What else that row held stays, and works as
 // Herdr's tab row (mods/sheet-tabs) does: the button that brings back a hidden sidebar, following the Sidebar button
 // choice, Files and Changes remembered per space, and the window's own buttons. The block is draggable (the layout's
-// window_drag), so the empty middle moves the window. Herdr's tab row comes back with Tab bar in Settings › Look, and
+// window_drag), so the empty middle moves the window. In a Shells space, its tabs (the shells) show too. Herdr's tab row comes back with Tab bar in Settings › Look, and
 // while it is hidden its code doesn't run, so none of this is done twice.
 const find = (n, id) => {
   if (n?.id === id) return n;
@@ -27,6 +27,11 @@ function savedPanels() {
 }
 
 export default class Bar extends View {
+  init() { this.tabScroll = ScrollHandle.new(); } // the shells' tabs, scrolled to the one shown
+
+  // A command on another machine's space fails while that machine is still connecting: said, not lost.
+  act(name, args) { try { run(name, args); } catch (e) { notify({ title: "Shells", body: String(e?.message ?? e), level: "error" }); } }
+
   // The Sidebar button choice changed: fold to a rail or hide, as the tab row does.
   syncSidebar(sidebar) {
     const previous = this.mode, mode = this.mode = sidebarMode();
@@ -100,6 +105,20 @@ export default class Bar extends View {
         .on_click((_e, cx) => { if (space) this.savePanel(space.id, on ? null : id); this.showPanel(on ? null : id, cx); })
         .child(svg(icon).size(14)).child(label);
     };
+    // In a Shells space its tabs are the shells, and the only way to tell them apart and move between them: there they
+    // show here, with + for another and × to close one. A task's tabs stay out (the task list does their job).
+    const shellsSpace = !!space?.named && (space.name === "Shells" || space.name.startsWith("Shells · "));
+    const shellTab = (tab) => h_flex().id(`shell-tab-${tab.id}`).h(28).pl(10).pr(4).gap(6).flex_none().items_center().rounded(7)
+      .text_size(12.5).text_color(tab.active ? t.foreground : t.muted).when(tab.active, (el) => el.bg(t.selected))
+      .hover((s) => s.bg(t.hover)).cursor_pointer().on_mouse_down("left", stop)
+      .on_click(() => this.act("tab.select", { id: tab.id }))
+      .child(div().max_w(160).truncate().child(tab.name || String(tab.index)))
+      .child(div().id(`shell-tab-x-${tab.id}`).size(18).flex().items_center().justify_center().rounded(4).text_color(t.dim)
+        .hover((s) => s.bg(t.raised).text_color(t.foreground)).tooltip("close this shell").on_mouse_down("left", stop)
+        .on_click((_e, cx) => { cx.stop_propagation(); this.act("tab.close", { id: tab.id }); }).child("×"));
+    // The shown shell kept in view when it changes (a new one from +, or switched by key), in a row too narrow for all.
+    const at = shellsSpace ? space.tabs.findIndex((x) => x.active) : -1, shownTab = at >= 0 ? space.tabs[at].id : null;
+    if (shownTab !== this.shownTab) { this.shownTab = shownTab; if (at >= 0) this.tabScroll.scroll_to_item(at); }
     const windows = w?.platform === "windows";
     const winIcon = (name) => svg(`mods/tabs/win-${name}.svg`).size(windows ? 16 : 14);
     return h_flex().id("top-bar").size_full().items_center().gap(4).pl(Math.max(11, lights)).pr(12)
@@ -108,6 +127,9 @@ export default class Bar extends View {
         run("layout.resize", { id: "sidebar", px: expanded(sidebar.size?.px) ? sidebar.size.px : expanded(kept) ? kept : DEFAULT_WIDTH });
         showSidebar();
       })))
+      .when(shellsSpace, (el) => el.child(h_flex().id("shell-tabs").min_w(0).gap(2).items_center().overflow_x_scroll().track_scroll(this.tabScroll)
+        .children(space.tabs.map(shellTab)))
+        .child(button("shell-tab-new", "+", "another shell", () => this.act("tab.new", { space: space.id }))))
       .child(div().flex_1())
       .when(!!panel && enabled.includes("files"), (el) => el.child(panelButton("files", "Files", "mods/files/file.svg")))
       .when(!!panel && enabled.includes("changes"), (el) => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")))
