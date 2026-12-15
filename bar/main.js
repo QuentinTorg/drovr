@@ -1,21 +1,86 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { run, theme, window, layout, settings, shared } from "herdr";
+import { run, theme, window, layout, layoutOptions, settings, shared, setShared, spaces, checking } from "herdr";
 
 // The window's top bar without Herdr's tabs: each task is a tab, and the task list already shows and switches them,
-// so a row of the same tasks again read as a second, different list. What else that row held stays: the button that
-// brings back a hidden sidebar, Files and Changes, and the window's own buttons. The block is draggable (the layout's
-// window_drag), so the empty middle moves the window. Herdr's tab row comes back with Tab bar in Settings › Look.
+// so a row of the same tasks again read as a second, different list. What else that row held stays, and works as
+// Herdr's tab row (mods/sheet-tabs) does: the button that brings back a hidden sidebar, following the Sidebar button
+// choice, Files and Changes remembered per space, and the window's own buttons. The block is draggable (the layout's
+// window_drag), so the empty middle moves the window. Herdr's tab row comes back with Tab bar in Settings › Look, and
+// while it is hidden its code doesn't run, so none of this is done twice.
 const find = (n, id) => {
   if (n?.id === id) return n;
   for (const c of n?.children ?? []) { const f = find(c, id); if (f) return f; }
   return null;
 };
+const DEFAULT_WIDTH = 268;
+const expanded = (px) => typeof px === "number" && px >= 160;
+const railWidth = () => (window()?.platform === "macos" ? 76 : 44);
+const sidebarMode = () => (layoutOptions().sidebar_button === "hide" ? "hide" : "rail");
+const widthKey = () => JSON.stringify(["sidebar.width", shared("layout")]); // Herdr's own key for it
+const hideSidebar = () => { run("layout.hide", { id: "sidebar" }); run("layout.show", { id: "sheet-left-margin" }); };
+const showSidebar = () => { run("layout.show", { id: "sidebar" }); run("layout.hide", { id: "sheet-left-margin" }); };
+const shownPanel = (panel, body) => (panel && !panel.hidden ? body?.active ?? null : null);
+function savedPanels() {
+  try { const p = JSON.parse(localStorage.getItem("panels") ?? "{}"); if (p && typeof p === "object" && !Array.isArray(p)) return p; } catch {}
+  return {};
+}
 
 export default class Bar extends View {
-  render() {
+  // The Sidebar button choice changed: fold to a rail or hide, as the tab row does.
+  syncSidebar(sidebar) {
+    const previous = this.mode, mode = this.mode = sidebarMode();
+    if (!sidebar) return;
+    const width = sidebar.size?.px ?? DEFAULT_WIDTH;
+    if (mode === "hide" && !expanded(width) && (previous === "rail" || sidebar.hidden)) {
+      if (previous === "rail" && !sidebar.hidden) hideSidebar();
+      const kept = shared(widthKey());
+      run("layout.resize", { id: "sidebar", px: expanded(kept) ? kept : DEFAULT_WIDTH });
+    } else if (mode === "rail" && previous === "hide" && sidebar.hidden) {
+      if (expanded(width)) setShared(widthKey(), width);
+      run("layout.resize", { id: "sidebar", px: railWidth() });
+      showSidebar();
+    }
+  }
+
+  // Files or Changes, per space: a switch to a space brings back the panel it had open.
+  syncPanel(space, panel, body, enabled, cx) {
+    if (!space || !panel) return;
+    const now = shownPanel(panel, body), stored = savedPanels()[space.id];
+    if (space.id !== this.space) {
+      const switching = this.space !== undefined;
+      this.space = space.id;
+      this.pending = null;
+      const want = enabled.includes(stored) ? stored : null;
+      if (switching && want !== now) { this.showPanel(want, cx); return; }
+    }
+    if (this.pending && this.pending.want !== now) return; // asked for, not drawn yet
+    this.pending = null;
+    if (now !== null || typeof stored !== "string" || enabled.includes(stored)) this.savePanel(space.id, now);
+  }
+
+  savePanel(space, value) {
+    const panels = savedPanels();
+    if (checking() || panels[space] === value) return;
+    localStorage.setItem("panels", JSON.stringify({ ...panels, [space]: value }));
+  }
+
+  showPanel(value, cx) {
+    const pending = this.pending = { want: value };
+    cx.timer.after(1000, (cx) => { if (this.pending === pending) { this.pending = null; cx.notify(); } });
+    if (value) { run("layout.select", { stack: "panel-body", child: value }); run("layout.show", { id: "panel" }); }
+    else run("layout.hide", { id: "panel" });
+  }
+
+  render(cx) {
     const t = theme(), w = window(), root = layout();
     const sidebar = find(root, "sidebar"), panel = find(root, "panel"), body = find(root, "panel-body");
+    const space = spaces().find((s) => s.active);
+    const enabled = shared("workspace.panels") ?? ["files", "changes"];
+    // The width a folded or hidden sidebar comes back at, as the tab row keeps it.
+    if (sidebar && !sidebar.hidden && expanded(sidebar.size?.px) && shared(widthKey()) !== sidebar.size.px && !checking()) setShared(widthKey(), sidebar.size.px);
+    this.syncSidebar(sidebar);
+    this.syncPanel(space, panel, body, enabled, cx);
     // A hidden sidebar leaves the sheet at the window's edge: the margin Herdr's tab row keeps there, kept here too.
     const margin = find(root, "sheet-left-margin");
     if (margin && !!margin.hidden === !!sidebar?.hidden) run(sidebar?.hidden ? "layout.show" : "layout.hide", { id: "sheet-left-margin" });
@@ -23,32 +88,32 @@ export default class Bar extends View {
     const lights = w?.platform === "macos" && w.titlebar === "none" && !w.fullscreen && root?.traffic_lights
       ? Math.max(0, (root.traffic_lights[0] + 64) / (settings().zoom || 1) - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0)) : 0;
     const stop = (_e, cx) => cx.stop_propagation(); // a press on a button isn't a window drag
-    const button = (id, icon, label, action, size = 28) => div().id(id).size(size).flex_none().flex().items_center().justify_center()
-      .rounded(6).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
-      .tooltip(label).on_mouse_down("left", stop).on_click(action).child(icon);
-    const enabled = shared("workspace.panels") ?? ["files", "changes"];
+    const button = (id, icon, label, action, round = false, size = round ? 22 : 28) => div().id(id).size(size).flex_none().flex().items_center()
+      .justify_center().rounded(round ? size / 2 : 6).when(round, (el) => el.bg(t.raised)).text_color(t.muted)
+      .hover((s) => s.bg(t.hover).text_color(t.foreground)).accessibility_label(label).tooltip(label)
+      .on_mouse_down("left", stop).on_click(action).child(icon);
     const panelButton = (id, label, icon) => {
-      const on = !!panel && !panel.hidden && body?.active === id;
+      const on = shownPanel(panel, body) === id;
       return h_flex().id(`panel-${id}`).h(28).px(9).gap(6).flex_none().items_center().rounded(7).text_size(12.5)
-        .when(on, (el) => el.bg(t.selected)).text_color(on ? t.foreground : t.muted).hover((s) => s.bg(t.hover))
-        .on_mouse_down("left", stop)
-        .on_click(() => { if (on) run("layout.hide", { id: "panel" }); else { run("layout.select", { stack: "panel-body", child: id }); run("layout.show", { id: "panel" }); } })
+        .accessibility_label(label).when(on, (el) => el.bg(t.selected)).text_color(on ? t.foreground : t.muted)
+        .hover((s) => s.bg(t.hover)).on_mouse_down("left", stop)
+        .on_click((_e, cx) => { if (space) this.savePanel(space.id, on ? null : id); this.showPanel(on ? null : id, cx); })
         .child(svg(icon).size(14)).child(label);
     };
-    const big = w?.platform === "windows";
-    const winIcon = (name) => svg(`mods/tabs/win-${name}.svg`).size(big ? 16 : 14);
-    return h_flex().id("drovr-bar").size_full().items_center().gap(4).pl(Math.max(11, lights)).pr(12)
+    const windows = w?.platform === "windows";
+    const winIcon = (name) => svg(`mods/tabs/win-${name}.svg`).size(windows ? 16 : 14);
+    return h_flex().id("top-bar").size_full().items_center().gap(4).pl(Math.max(11, lights)).pr(12)
       .when(!!sidebar?.hidden, (el) => el.child(button("restore-sidebar", svg("mods/workspace-chrome/sidebar.svg").size(15), "Show sidebar", () => {
-        if (!((sidebar.size?.px ?? 0) >= 160)) run("layout.resize", { id: "sidebar", px: 268 });
-        run("layout.show", { id: "sidebar" });
-        run("layout.hide", { id: "sheet-left-margin" });
+        const kept = shared(widthKey());
+        run("layout.resize", { id: "sidebar", px: expanded(sidebar.size?.px) ? sidebar.size.px : expanded(kept) ? kept : DEFAULT_WIDTH });
+        showSidebar();
       })))
       .child(div().flex_1())
       .when(!!panel && enabled.includes("files"), (el) => el.child(panelButton("files", "Files", "mods/files/file.svg")))
       .when(!!panel && enabled.includes("changes"), (el) => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")))
       .when(!!w?.buttons, (el) => el.child(h_flex().ml(16).gap(8).flex_none()
-        .child(button("minimize", winIcon("min"), "Minimize", () => run("window.minimize"), big ? 28 : 22))
-        .child(button("maximize", winIcon(w.maximized ? "restore" : "max"), w.maximized ? "Restore" : "Maximize", () => run("window.maximize"), big ? 28 : 22))
-        .child(button("close-window", winIcon("close"), "Close window", () => run("window.close"), big ? 28 : 22))));
+        .child(button("minimize", winIcon("min"), "Minimize", () => run("window.minimize"), !windows))
+        .child(button("maximize", winIcon(w.maximized ? "restore" : "max"), w.maximized ? "Restore" : "Maximize", () => run("window.maximize"), !windows))
+        .child(button("close-window", winIcon("close"), "Close window", () => run("window.close"), !windows))));
   }
 }

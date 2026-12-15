@@ -123,6 +123,8 @@ for block in tab_blocks(layout):
 # Herdr's tab row and its Spaces list: drovr's task list shows the same tasks and spaces, so by default both are put
 # away (a second list of them read as a different one). Each comes back with a switch in Settings > Look. Without the
 # tab row, drovr's bar keeps what else that row held (window buttons, Files, Changes, the sidebar's restore button).
+# Its block id outside drovr's own "drovr-<name>" spaces and tabs, as above: a block named like one took clicks as a
+# switch to it, and a task called "bar" would have one.
 def place_of(node, wanted):
     for i, child in enumerate(node.get("children") or []):
         if child.get("id") == wanted:
@@ -133,13 +135,13 @@ def place_of(node, wanted):
 
 options = layout.setdefault("options", {})
 tabs_at = place_of(layout, "tabs")
-if tabs_at and not find(layout, "drovr-bar"):
+if tabs_at and not find(layout, "top-bar"):
     kids, i = tabs_at
-    kids.insert(i + 1, {"id": "drovr-bar", "type": "block", "size": dict(kids[i].get("size") or {"px": 46}), "window_drag": True,
+    kids.insert(i + 1, {"id": "top-bar", "type": "block", "size": dict(kids[i].get("size") or {"px": 46}), "window_drag": True,
                         "content": {"mod": "drovr-bar"}})
     options["drovr_tabs"] = {"kind": "switch", "label": "Tab bar", "description": "Herdr's tabs along the top. The task list does their job.",
-                             "default": False, "set": {"on": {"tabs": {"hidden": False}, "drovr-bar": {"hidden": True}},
-                                                       "off": {"tabs": {"hidden": True}, "drovr-bar": {"hidden": False}}}}
+                             "default": False, "set": {"on": {"tabs": {"hidden": False}, "top-bar": {"hidden": True}},
+                                                       "off": {"tabs": {"hidden": True}, "top-bar": {"hidden": False}}}}
 if find(layout, "spaces"):
     options["drovr_spaces"] = {"kind": "switch", "label": "Spaces list", "description": "Herdr's list of spaces, below the task list.",
                                "default": False, "set": {"on": {"spaces": {"hidden": False}}, "off": {"spaces": {"hidden": True}}}}
