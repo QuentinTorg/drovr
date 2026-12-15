@@ -554,6 +554,12 @@ function termEl() {
     S.termEl = document.createElement("div");
     S.termEl.className = "scroll term";
     S.termEl.innerHTML = '<div id="screen"></div>';
+    // Keys mode, the box out of sight: a tap anywhere on the terminal brings the keyboard up, as in a terminal app;
+    // not when the tap ended a text selection (copying). On the element itself: iOS sends a tap on a plain element
+    // as a click only to listeners on its own path, short of the document.
+    S.termEl.addEventListener("click", () => {
+      if (S.term && S.direct && !String(getSelection() ?? "")) $("#box")?.focus({ preventScroll: true });
+    });
     S.lines = [];
   }
   return S.termEl;
@@ -1218,6 +1224,7 @@ if (window.visualViewport) {
 // measure it moved the text under iOS's autocorrect on every key, which left its underlines and suggestions behind.
 let ruler = null;
 function grow(el) {
+  if (el.classList.contains("direct")) { el.style.height = ""; return; } // keys mode: kept 1 px, out of the way
   const room = window.visualViewport?.height ?? window.innerHeight;
   const cs = getComputedStyle(el);
   if (!ruler) { ruler = document.createElement("textarea"); ruler.setAttribute("aria-hidden", "true"); ruler.tabIndex = -1; document.body.append(ruler); }
@@ -1491,12 +1498,6 @@ document.addEventListener("keydown", (ev) => {
   ev.preventDefault(); ev.stopImmediatePropagation(); press(k); resetBox(ev.target);
 }, true);
 document.addEventListener("focusin", (ev) => { if (ev.target.id === "box" && S.term && S.direct) resetBox(ev.target); });
-// Keys mode, the box out of sight: a tap on the terminal brings the keyboard up, as in a terminal app. Not when the tap
-// ended a text selection (copying from the screen).
-document.addEventListener("click", (ev) => {
-  if (!S.term || !S.direct || !ev.target.closest?.("#screen") || String(getSelection() ?? "")) return;
-  $("#box")?.focus({ preventScroll: true });
-});
 // The keyboard button puts the keyboard away when it is up: read as the finger goes down, since the tap itself takes
 // the focus from the box before its click comes.
 let kbdWasUp = false;
