@@ -2375,6 +2375,12 @@ export default class Tasks extends View {
   // The chat, and a pull request beside it when one is open: the chat keeps at least its narrow width; ⤢ gives the
   // pull request the whole pane.
   renderView(cx) {
+    // Off screen (another task's tab, or behind a zoomed terminal): only the background. Herdr redraws every copy of
+    // this mod whenever agents, terminals, focus or shared state change, and they share one engine: with a chat per
+    // task, each drawing its whole history every time, a busy moment ran past what a render may take ("This view could
+    // not be re-rendered"). A focus change is one of those redraws, so a chat is drawn in full the moment it shows.
+    // Its state (the box, the scroll, a pull request beside it) lives on the view, not in what is drawn.
+    if (!this.inSight()) return div().size_full().bg(theme().background);
     const chat = this.renderChatView(cx);
     if (!this.pr) return chat;
     const c = theme();
