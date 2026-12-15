@@ -871,7 +871,10 @@ export default class Tasks extends View {
       .child(btn("pr-reload", this.prBusy ? "…" : "↻", (cx) => { if (!this.prBusy && !this.prActing) { this.prActErr = null; cx.spawn(async (cx) => this.loadPR(cx)); } }, "fetch again"))
       .when(!!this.view, (el) => el.child(btn("pr-wide", this.prWide ? "⤡" : "⤢", (cx) => { this.prWide = !this.prWide; cx.notify(); }, this.prWide ? "the chat beside it again" : "the whole pane")))
       .child(btn("pr-browser", "↗", (cx) => openUrl(url, cx), "open in the browser"))
-      .child(btn("pr-close", "×", close));
+      // Said in a word and drawn as a button, not a ×: right under the window's own ×, a second one read as closing
+      // the window, or as a twin of it.
+      .child(div().id("pr-close").flex_none().ml(4).px(8).py(2).rounded(5).border_1().border_color(c.border).cursor_pointer()
+        .text_color(c.muted).hover((el) => el.bg(c.hover).text_color(c.foreground)).on_click((_e, cx) => close(cx)).child("Close"));
     const note = (text, col = c.dim) => div().px(16).py(12).text_size(13).text_color(col).child(text);
     if (!d) return v_flex().size_full().bg(c.background).child(bar).child(note(this.prErr ? `GitHub could not be reached: ${this.prErr}` : "Fetching it…", this.prErr ? c.blocked : c.dim));
     // Drawn as the phone page draws it (web/index.html): GitHub's colours for its states, cards with a header strip,
@@ -2375,9 +2378,33 @@ export default class Tasks extends View {
     const chat = this.renderChatView(cx);
     if (!this.pr) return chat;
     const c = theme();
-    return h_flex().size_full().bg(c.background)
-      .when(!this.prWide, (x) => x.child(div().flex_1().min_w(280).h_full().child(chat)).child(div().w(1).h_full().flex_none().bg(c.border)))
-      .child(div().h_full().when(this.prWide, (x) => x.flex_1()).when(!this.prWide, (x) => x.w_3_5()).min_w(0).child(this.safePR(c)));
+    // The line between them drags to share the width (the chat keeps at least 280, the pull request 240). The share is
+    // kept for every chat and the next start, written once the drag ends: shared state redraws every pane.
+    const W = this.rowW ?? 0;
+    const share = this.dragShare ?? shared("drovr-pr-share") ?? 0.6;
+    const clamp = (f) => (W > 0 ? Math.min(Math.max(f, 240 / W), 1 - 280 / W) : f);
+    const prW = W > 520 ? Math.round(W * clamp(share)) : null;
+    return h_flex().id("chat-pr").size_full().bg(c.background)
+      .on_size_change(({ width }, cx) => { if (width !== this.rowW) { this.rowW = width; cx.notify(); } })
+      .on_window_mouse_move((e, cx) => {
+        if (!this.drag) return;
+        if (e.pressed_button !== "left") { this.endDrag(); cx.notify(); return; } // let go outside the window
+        this.dragShare = clamp(this.drag.share - (e.position.x - this.drag.x) / (W || 1));
+        cx.notify();
+      })
+      .on_window_mouse_up("left", (_e, cx) => { if (this.drag) { this.endDrag(); cx.notify(); } })
+      .when(!this.prWide, (x) => x.child(div().flex_1().min_w(280).h_full().child(chat))
+        .child(div().id("pr-split").w(5).h_full().flex_none().flex().justify_center().cursor_col_resize()
+          .hover((el) => el.bg(c.hover)).when(!!this.drag, (el) => el.bg(c.hover))
+          .on_mouse_down("left", (e, cx) => { this.drag = { x: e.position.x, share: clamp(share) }; cx.stop_propagation(); })
+          .child(div().w(1).h_full().bg(c.border))))
+      .child(div().h_full().when(this.prWide, (x) => x.flex_1()).when(!this.prWide, (x) => (prW ? x.w(prW).flex_none() : x.w_3_5())).min_w(0).child(this.safePR(c)));
+  }
+
+  endDrag() {
+    if (this.dragShare != null) setShared("drovr-pr-share", Math.round(this.dragShare * 1000) / 1000);
+    this.drag = null;
+    this.dragShare = null;
   }
 
   // The pull request beside the chat; if drawing it fails, that is said in its place and the chat goes on working.
