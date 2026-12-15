@@ -135,6 +135,8 @@
      takes no room; a tap on the terminal or the keyboard button brings the keyboard up. Kept on the page, not hidden:
      a phone only opens its keyboard for a box it can see. 16px: smaller, and iOS zooms the page in when it focuses. */
   #box.direct { position:absolute; left:0; bottom:0; width:1px; height:1px; padding:0; border:0; opacity:0; font-size:16px; caret-color:transparent; resize:none; }
+  .retbtn { flex:none; width:34px; height:34px; border-radius:999px; display:inline-flex; align-items:center; justify-content:center; color:var(--dim); touch-action:manipulation; }
+  .retbtn.on { color:var(--accent); background:var(--hover); }
   .kbd { padding:6px 12px; border-radius:999px; background:var(--hover); color:var(--fg); display:inline-flex; align-items:center; gap:6px; font-size:13px; }
   .kbd.on { background:var(--accent); color:#0b1020; }
   /* The question an agent is stuck on, as a card: readable text, and options big enough to tap. */
@@ -1042,8 +1044,9 @@ function renderChat() {
 
       <form id="sendform">
         ${S.attach.length ? `<div class="atts">${S.attach.map((a, i) => `<span class="att ${a.path ? "" : "up"}"><img alt="" src="${a.url}"><button type="button" data-act="unattach" data-i="${i}" aria-label="remove">×</button></span>`).join("")}</div>` : ""}
-        <textarea id="box" rows="1" placeholder="Message" ${agent ? "" : "disabled"}></textarea>
+        <textarea id="box" rows="1" placeholder="Message" enterkeyhint="${returnSends ? "send" : "enter"}" ${agent ? "" : "disabled"}></textarea>
         <div class="sendrow">
+        <button type="button" class="retbtn${returnSends ? " on" : ""}" data-act="retsend" title="the keyboard's return key sends"><svg width="16" height="14" viewBox="0 0 16 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14 1v6H3M6 4 3 7l3 3"/></svg></button>
         <span class="attachers"><button type="button" class="attach" data-act="att-pick" aria-label="add a photo or file" ${agent ? "" : "disabled"}><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.8"/><path d="M21 16l-5.5-5.5L5 20"/></svg></button></span>
         ${modelPick(r, agent)}
         ${/* From a task, the orchestrator gets the message about that task. */ role === "orchestrator" && r.task !== "orchestrator" ? `<span class="about">▸ ${esc(t?.name ?? r.task)}</span>` : ""}
@@ -1524,6 +1527,9 @@ document.addEventListener("click", async (ev) => {
       if (box && a?.mark) { box.value = unmark(box.value, a.mark); grow(box); } // its marker goes with it
       URL.revokeObjectURL(a?.url); S.attach.splice(Number(d.i), 1); renderChat(); break;
     }
+    case "retsend": // changed in place: a redraw waits while you type
+      returnSends = !returnSends; localStorage.returnSends = returnSends ? "1" : "0";
+      $(".retbtn")?.classList.toggle("on", returnSends); $("#box")?.setAttribute("enterkeyhint", returnSends ? "send" : "enter"); break;
     case "direct": S.direct = !!d.on; S.mod = null; S.err = null; renderChat(); $("#box")?.focus(); break;
     case "kbd": { const box = $("#box"); if (kbdWasUp) box?.blur(); else box?.focus({ preventScroll: true }); break; }
     case "tkey": { // with ctrl or alt held, the named key goes with it
@@ -1690,7 +1696,19 @@ document.addEventListener("keydown", (ev) => {
   if (!k) { if (ev.key.length === 1 && $("#box") && !$("#box").disabled) $("#box").focus(); return; }
   ev.preventDefault(); press(k);
 });
-// Enter sends on a keyboard; Shift+Enter is a new line. On a phone, the Send button.
+// On a phone, in a chat, the keyboard's return key sends (the ⏎ button beside the attach button turns that off, for
+// this phone): iOS applies a pending autocorrection when return is pressed, which a tap on Send can't make it do, so
+// what goes is what the box shows after the correction. Taken where the new line would go in, after the correction.
+// The send button it presses is the main one: Send, or Queue while the orchestrator is busy.
+let returnSends = localStorage.returnSends !== "0";
+document.addEventListener("beforeinput", (ev) => {
+  if (ev.target.id !== "box" || S.term || !returnSends || window.matchMedia("(pointer: fine)").matches) return;
+  if (ev.inputType !== "insertLineBreak" && ev.inputType !== "insertParagraph") return;
+  ev.preventDefault();
+  const form = $("#sendform"), b = form?.querySelector("button.send");
+  if (form && b && !b.disabled) form.requestSubmit(b);
+});
+// Enter sends on a keyboard; Shift+Enter is a new line. On a phone, the Send button (and return, above).
 document.addEventListener("keydown", (ev) => {
   if (ev.target.id === "box" && ev.key === "Enter" && !ev.shiftKey && !ev.isComposing && window.matchMedia("(pointer: fine)").matches) {
     ev.preventDefault(); $("#sendform").requestSubmit();
