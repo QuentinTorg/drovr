@@ -115,7 +115,12 @@
   .keys button.on { background:var(--accent); color:#0b1020; }
   .mode { display:inline-flex; margin-right:auto; border:1px solid var(--line); border-radius:999px; overflow:hidden; }
   .mode button { padding:6px 12px; font-size:13px; color:var(--muted); } .mode button.on { background:var(--hover); color:var(--fg); }
-  #box.direct { border-color:var(--accent); caret-color:transparent; }
+  /* Keys mode: the box only catches the keyboard's keys (they go straight to the terminal), so it is out of sight and
+     takes no room; a tap on the terminal or the keyboard button brings the keyboard up. Kept on the page, not hidden:
+     a phone only opens its keyboard for a box it can see. 16px: smaller, and iOS zooms the page in when it focuses. */
+  #box.direct { position:absolute; left:0; bottom:0; width:1px; height:1px; padding:0; border:0; opacity:0; font-size:16px; caret-color:transparent; resize:none; }
+  .kbd { padding:6px 12px; border-radius:999px; background:var(--hover); color:var(--fg); display:inline-flex; align-items:center; gap:6px; font-size:13px; }
+  .kbd.on { background:var(--accent); color:#0b1020; }
   /* The question an agent is stuck on, as a card: readable text, and options big enough to tap. */
   .asking pre { margin:4px 0; font:14px/1.4 ui-monospace, Menlo, monospace; color:var(--fg); white-space:pre-wrap; overflow-wrap:anywhere; }
   .asking .q { padding:2px 4px 8px; font-size:15px; white-space:pre-wrap; overflow-wrap:anywhere; }
@@ -129,7 +134,7 @@
   .compose { padding:8px 10px; padding-bottom:max(10px, env(safe-area-inset-bottom)); background:var(--panel); border-top:1px solid var(--line); }
   .compose .to { font-size:12px; color:var(--dim); margin:0 2px 6px; display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
   /* The message gets the full width; the chip and the buttons sit under it. */
-  .compose form { display:flex; flex-direction:column; gap:6px; }
+  .compose form { position:relative; display:flex; flex-direction:column; gap:6px; }
   /* flex:none: in this column, flex:1 would size the box itself and undo the height it grows to as you type. */
   .compose form textarea { width:100%; box-sizing:border-box; flex:none; }
   .sendrow { position:relative; display:flex; gap:8px; align-items:center; justify-content:flex-end; }
@@ -860,7 +865,8 @@ function renderChat() {
     <div class="keys">${TKEYS.map(([k, label]) => `<button class="${S.mod === k ? "on" : ""}" data-act="${k === "ctrl" || k === "alt" ? "mod" : "tkey"}" data-key="${esc(k)}">${esc(label)}</button>`).join("")}</div>
     <div class="compose"><form id="sendform"><textarea id="box" class="${S.direct ? "direct" : ""}" rows="1" placeholder="${S.mod ? `${S.mod} + a key` : "Command"}" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" ${agent ? "" : "disabled"}></textarea>
       <div class="sendrow"><div class="mode"><button type="button" class="${S.direct ? "" : "on"}" data-act="direct" data-on="">line</button><button type="button" class="${S.direct ? "on" : ""}" data-act="direct" data-on="1">keys</button></div>
-        ${S.direct ? "" : `<button class="send" type="submit" ${agent ? "" : "disabled"}>Send</button>`}</div></form></div>`
+        ${S.direct ? `<button type="button" class="kbd" data-act="kbd" title="keyboard" ${agent ? "" : "disabled"}><svg width="18" height="12" viewBox="0 0 18 12" fill="none" stroke="currentColor" stroke-width="1.4"><rect x=".7" y=".7" width="16.6" height="10.6" rx="2"/><path d="M4 4h1M7 4h1M10 4h1M13 4h1M5 8h8"/></svg></button>`
+          : `<button class="send" type="submit" ${agent ? "" : "disabled"}>Send</button>`}</div></form></div>`
     : `<div class="scroll"><div class="msgs">${bubbles}${held}</div></div>
     ${agent?.state === "blocked" ? askCard(S.screen) : ""}
     ${S.err ? `<div class="err">${esc(S.err)}</div>` : ""}
@@ -1352,6 +1358,7 @@ document.addEventListener("click", async (ev) => {
       URL.revokeObjectURL(a?.url); S.attach.splice(Number(d.i), 1); renderChat(); break;
     }
     case "direct": S.direct = !!d.on; S.mod = null; S.err = null; renderChat(); $("#box")?.focus(); break;
+    case "kbd": { const box = $("#box"); if (kbdWasUp) box?.blur(); else box?.focus({ preventScroll: true }); break; }
     case "tkey": { // with ctrl or alt held, the named key goes with it
       const k = S.mod && !d.key.includes("+") ? `${S.mod}+${d.key}` : d.key;
       S.mod = null; renderChat(); press(k); break; }
@@ -1484,6 +1491,18 @@ document.addEventListener("keydown", (ev) => {
   ev.preventDefault(); ev.stopImmediatePropagation(); press(k); resetBox(ev.target);
 }, true);
 document.addEventListener("focusin", (ev) => { if (ev.target.id === "box" && S.term && S.direct) resetBox(ev.target); });
+// Keys mode, the box out of sight: a tap on the terminal brings the keyboard up, as in a terminal app. Not when the tap
+// ended a text selection (copying from the screen).
+document.addEventListener("click", (ev) => {
+  if (!S.term || !S.direct || !ev.target.closest?.("#screen") || String(getSelection() ?? "")) return;
+  $("#box")?.focus({ preventScroll: true });
+});
+// The keyboard button puts the keyboard away when it is up: read as the finger goes down, since the tap itself takes
+// the focus from the box before its click comes.
+let kbdWasUp = false;
+document.addEventListener("pointerdown", (ev) => { if (ev.target.closest?.(".kbd")) kbdWasUp = document.activeElement?.id === "box"; }, true);
+// The keyboard button shows whether the keyboard is up.
+for (const k of ["focusin", "focusout"]) document.addEventListener(k, (ev) => { if (ev.target.id === "box") $(".kbd")?.classList.toggle("on", k === "focusin"); });
 // The question, focused: the keys that answer it go to the terminal, as they would typed there.
 document.addEventListener("keydown", (ev) => {
   if (!ev.target.closest?.("#chat .asking") || ev.ctrlKey || ev.altKey || ev.metaKey || ev.isComposing) return;
@@ -1713,6 +1732,7 @@ document.addEventListener("click", (ev) => {
 setInterval(() => { if (!document.hidden) tick(); }, 4000);
 setInterval(() => { if (!document.hidden && S.term) { syncStream(); loadScreen(); } }, 1500);
 document.addEventListener("visibilitychange", () => { syncStream(); if (!document.hidden) tick(); });
+S.term = route()?.task === ":shells"; // opened on a shell (a reload, a saved link): its terminal, as a switch to it gives
 tick();
 </script>
 </body>
