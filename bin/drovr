@@ -755,11 +755,31 @@ def _epoch(ts):
 SEND_RE = re.compile(r"""drovr\s+send\s+(?:\\?["'](?P<quoted>[^"'\\]+)\\?["']|(?P<bare>[\w.-]+))\s+\\?["']?(?P<role>[\w-]+)""")
 
 
+def _words(s):
+    """Text reduced to its letters and digits: the same words match whether quoted in a shell command or as received."""
+    return re.sub(r"[^a-z0-9]", "", s.lower())
+
+
+def _strings(x):
+    """Every string in a tool call's input, as written (not JSON-escaped, so a newline stays one)."""
+    if isinstance(x, str):
+        try:
+            y = json.loads(x)
+        except ValueError:
+            return [x]
+        return _strings(y) if isinstance(y, (dict, list)) else [x]
+    if isinstance(x, dict):
+        return [s for v in x.values() for s in _strings(v)]
+    if isinstance(x, list):
+        return [s for v in x for s in _strings(v)]
+    return []
+
+
 def orchestrator_sends():
-    """When the orchestrator ran `hc send`, and to which terminals, read from its own log.
+    """When the orchestrator ran `hc send` or `drovr send`, to which terminals, and the command's words.
 
     hc does not always mark who sent a message, so this is how a message to an agent is
-    told apart from one the person typed.
+    told apart from one the person typed: by its words in a command the orchestrator ran.
     """
     rec = read_json(ORCH / "record.json") or {}
     if not rec.get("log") and rec.get("started"):
@@ -781,14 +801,14 @@ def orchestrator_sends():
                 continue
             p = r.get("payload") or {}
             if rec.get("kind") == "claude":  # its commands are tool_use blocks of an assistant message
-                text = " ".join(json.dumps(b.get("input")) for b in (r.get("message") or {}).get("content") or []
-                                if isinstance(b, dict) and b.get("type") == "tool_use")
+                text = " ".join(s for b in (r.get("message") or {}).get("content") or []
+                                if isinstance(b, dict) and b.get("type") == "tool_use" for s in _strings(b.get("input")))
                 if not text:
                     continue
             elif not str(p.get("type", "")).endswith("_call"):
                 continue
             else:
-                text = str(p.get("input") or p.get("arguments") or "")
+                text = " ".join(_strings(p.get("input") or p.get("arguments") or ""))
             # the terminal is the first word after the command and any options
             targets = set(re.findall(r"hc\s+send\s+(?:--?[\w-]+\s+)*[\\\"']*(?:[\w-]+/)?([\w-]+)", text))
             # The task may be a quoted name with spaces. Looked up by its file first: resolving every old line
@@ -799,7 +819,9 @@ def orchestrator_sends():
                 task = read_json(TASKS / f"{slug(task_name)}.json") or read_json(TASKS / f"{resolve(task_name)}.json") or {}
                 targets |= {x for ag in task.get("agents", []) if ag["role"] == role for x in (ag["terminal"], ag.get("name"))}
             if targets:
-                sends.append((_epoch(r.get("timestamp", "")), targets))
+                # Its words, unless what it sent isn't in the command (a file, or another agent's reply forwarded).
+                blind = bool(re.search(r"\s--(?:file|forward)\b|\s-f\s", text))
+                sends.append((_epoch(r.get("timestamp", "")), targets, None if blind else _words(text)))
     return sends
 
 
@@ -931,7 +953,14 @@ def agents_turns(agents):
                         # the page send untagged). It is that agent's, never the person's.
                         peer = None if was or not src else sender_name(src.group(1), src.group(2), peers)
                         sender = "the orchestrator" if was else peer or "the person"
-                    if not peer and any(0 <= at - when < 300 and {agent["terminal"], agent.get("name")} & to for when, to in sends):
+                    # Untagged: the orchestrator's if it sent this agent these words (an hour back at most: a send can
+                    # wait while the agent is busy), else the person's. Typing soon after the orchestrator wrote to the
+                    # agent no longer makes it the orchestrator's. A send whose words aren't in its command (a file,
+                    # a forward) still counts for five minutes.
+                    key = _words(s)[:60]
+                    if not peer and any({agent["terminal"], agent.get("name")} & to and (
+                            0 <= at - when < 3600 and words is not None and len(key) >= 4 and key in words
+                            or 0 <= at - when < 300 and words is None) for when, to, words in sends):
                         sender = "the orchestrator"
                     cur.append(f"TO {ROLE} from {sender}: " + _clip(s, 2000))
                     if role == "orchestrator" and s.startswith("drovr: task "):  # a step drovr handed it, not the person
