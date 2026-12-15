@@ -886,10 +886,11 @@ export default class Tasks extends View {
     const icon = (k, sym) => div().flex_none().size(24).rounded_full().flex().items_center().justify_center().text_size(11.5).font_semibold()
       .bg(k === "none" ? c.raised : GH[k]).text_color(k === "none" ? c.muted : "#ffffff").child(sym);
     const SYM = { ok: "✓", bad: "✕", wait: "●", none: "–" };
-    const status = ([k, title, sub], extra = null, sym = SYM[k]) => h_flex().px(14).py(10).gap(12).items_start().border_b_1().border_color(c.border)
+    const status = ([k, title, sub], extra = null, sym = SYM[k], right = null) => h_flex().px(14).py(10).gap(12).items_start().border_b_1().border_color(c.border)
       .child(icon(k, sym))
       .child(v_flex().flex_1().min_w(0).gap(2).child(div().font_semibold().text_color(c.foreground).child(title))
-        .when(!!sub, (el) => el.child(div().text_size(12).text_color(c.dim).child(sub))).when(!!extra, (el) => el.child(extra)));
+        .when(!!sub, (el) => el.child(div().text_size(12).text_color(c.dim).child(sub))).when(!!extra, (el) => el.child(extra)))
+      .when(!!right, (el) => el.child(div().flex_none().child(right)));
     // GitHub's five squares: how much of a file's change is added, how much removed.
     const blocks = (add, del) => {
       const n = add + del, a = n ? Math.round((add / n) * 5) : 0, dl = n ? 5 - a : 0;
@@ -947,8 +948,7 @@ export default class Tasks extends View {
         // GitHub couldn't say: as before, grey while held back, the bypass beside it.
         : [pill("pr-merge", verb, ask(true), this.prAdmin ? "danger" : held ? "plain" : "go"), adminBox()];
       return v_flex().gap(4)
-        .child(row.children(main)
-          .when(!!d.behind && d.mergeable !== "CONFLICTING", (x) => x.child(div().flex_1()).child(pill("pr-update", acting === "update" ? "Updating…" : `Update branch · ${d.behind} behind`, (cx) => this.prAct("update", cx), acting ? "off" : "plain"))))
+        .child(row.children(main))
         .when(!!this.prActErr, (x) => x.child(div().text_size(12).text_color(c.blocked).child(this.prActErr)));
     };
     const runs = (d.statusCheckRollup ?? []).map((k) => ({ name: k.name ?? k.context ?? "check", flow: k.workflowName, res: checkResult(k) }))
@@ -1072,8 +1072,16 @@ export default class Tasks extends View {
           : running ? ["wait", "Checks running", `${running} of ${checks.length}`] : ["ok", "Checks passed"], checkList))
         .child(status(d.reviewDecision === "APPROVED" ? ["ok", "Approved"] : d.reviewDecision === "CHANGES_REQUESTED" ? ["bad", "Changes requested"]
           : known?.review === "passed" ? ["ok", "Reviewer agent passed it"] : d.reviewDecision === "REVIEW_REQUIRED" ? ["wait", "Review required"] : ["none", "No review required"], reviewList))
-        .child(status(d.mergeable === "CONFLICTING" ? ["bad", "Conflicts"] : d.mergeable === "MERGEABLE" ? ["ok", "No conflicts"] : ["none", "Checking for conflicts"], null,
-          d.mergeable === "MERGEABLE" || d.mergeable === "CONFLICTING" ? undefined : "?"))
+        // Behind its base: said here, with GitHub's Update branch at the row's end, as GitHub sets it; not with
+        // conflicts, which an agent has to rebase away.
+        .child(status([...(d.mergeable === "CONFLICTING" ? ["bad", "Conflicts"] : d.mergeable === "MERGEABLE" ? ["ok", "No conflicts"] : ["none", "Checking for conflicts"]),
+          d.behind ? `${d.behind} commit${d.behind > 1 ? "s" : ""} behind ${d.baseRefName}` : undefined], null,
+          d.mergeable === "MERGEABLE" || d.mergeable === "CONFLICTING" ? undefined : "?",
+          d.behind && d.mergeable !== "CONFLICTING" ? ((busy) => div().id("pr-update").px(10).h(26).flex().items_center().rounded(5).text_size(12)
+            .when(!!busy, (x) => x.bg(c.hover).text_color(c.dim))
+            .when(!busy, (x) => x.cursor_pointer().hover((y) => y.opacity(0.85)).bg(c.hover).text_color(c.foreground)
+              .on_click((_e, cx) => { cx.stop_propagation(); this.prAct("update", cx); }))
+            .child(this.prActing === "update" ? "Updating…" : "Update branch"))(this.prActing) : null))
         .child(div().px(14).py(10).child(controls())))))
       .child(h_flex().px(16).pt(20).gap(8).items_center().text_size(14).font_semibold().text_color(c.foreground)
         .child("Files").child(div().text_color(c.dim).font_normal().child(String(files.length)))
