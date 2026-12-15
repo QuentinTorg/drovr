@@ -356,6 +356,29 @@ function markWords(rows) {
     i = k > j ? k : j;
   }
 }
+// The same rows side by side, as GitHub's split view: an unchanged line on both sides; a run of removed lines beside the
+// run of added lines after it, paired in order, the longer run's extra lines beside nothing; a hunk's header or a note
+// across both. A note inside a run ("\ No newline at end of file", after a changed last line) doesn't split the pair:
+// it goes after it.
+function splitRows(rows) {
+  const out = [];
+  for (let i = 0; i < rows.length;) {
+    if (rows[i].kind === "-" || rows[i].kind === "+") {
+      const dels = [], adds = [], notes = [];
+      const take = (k, into) => { for (; rows[i]?.kind === k || (rows[i]?.kind === "note" && rows[i + 1]?.kind === k); i++) (rows[i].kind === "note" ? notes : into).push(rows[i]); };
+      take("-", dels);
+      if (rows[i]?.kind === "note" && rows[i + 1]?.kind === "+") notes.push(rows[i++]);
+      take("+", adds);
+      if (rows[i]?.kind === "note" && (dels.length || adds.length)) notes.push(rows[i++]); // after the run's last line
+      for (let x = 0; x < Math.max(dels.length, adds.length); x++) out.push({ kind: "pair", l: dels[x] ?? null, r: adds[x] ?? null });
+      out.push(...notes);
+      continue;
+    }
+    out.push(rows[i].kind === " " ? { kind: "pair", l: rows[i], r: rows[i] } : rows[i]);
+    i++;
+  }
+  return out;
+}
 const checkResult = (k) => k.__typename === "StatusContext" ? (k.state === "SUCCESS" ? "ok" : k.state === "FAILURE" || k.state === "ERROR" ? "bad" : "wait")
   : k.status !== "COMPLETED" ? "wait" : ["SUCCESS", "NEUTRAL", "SKIPPED"].includes(k.conclusion) ? "ok" : "bad";
 
@@ -1082,7 +1105,9 @@ export default class Tasks extends View {
     const STEP = 400; // a file's lines drawn at a time: a huge one (a lockfile) opened whole would stall the view
     // GitHub's diff colours (its dark theme's, as see-through tints so a light theme works too), in the terminal's font.
     const GD = { add: "#2ea04326", addNum: "#3fb9504d", addWord: "#2ea04380", addMark: "#3fb950",
-      del: "#f8514926", delNum: "#f851494d", delWord: "#f8514980", delMark: "#f85149", hunk: "#388bfd1a", hunkNum: "#388bfd33" };
+      del: "#f8514926", delNum: "#f851494d", delWord: "#f8514980", delMark: "#f85149", hunk: "#388bfd1a", hunkNum: "#388bfd33", none: "#6e768114" };
+    // Split or unified, as last picked (in shared state, so every PR view keeps it).
+    const split = shared("drovr-diff-split") === true;
     const mono = String(settings()?.font_family || "JetBrains Mono"), fs = Math.round((Number(settings()?.font_size) || 14) * 0.86 * 10) / 10;
     const LH = Math.round(fs * 1.7);
     const num = (n, bg) => div().w(48).flex_none().h_full().flex().items_center().justify_end().pr(10).text_color(c.dim).when(!!bg, (x) => x.bg(bg))
@@ -1104,9 +1129,28 @@ export default class Tasks extends View {
         .child(div().w(22).flex_none().text_center().text_color(add ? GD.addMark : del ? GD.delMark : c.dim).child(add ? "+" : del ? "−" : ""))
         .child(quiet ? div().pr(16).child(r.text) : lineText(r));
     };
+    // Split: one side of a pair, the old line's number on the left, the new one's on the right; nothing there, a grey.
+    // (each side's width set, wide enough for the longest line: see fileDiff)
+    const half = (r, left, w) => {
+      if (!r) return div().w(w).flex_none().h_full().bg(GD.none);
+      const add = r.kind === "+", del = r.kind === "-", side = add ? GD.addNum : del ? GD.delNum : null;
+      return h_flex().w(w).flex_none().h_full().items_center().overflow_hidden().when(add, (x) => x.bg(GD.add)).when(del, (x) => x.bg(GD.del))
+        .child(num(left ? r.o : r.n, side))
+        .child(div().w(22).flex_none().text_center().text_color(add ? GD.addMark : del ? GD.delMark : c.dim).child(add ? "+" : del ? "−" : ""))
+        .child(lineText(r));
+    };
+    const pairLine = (w) => (p) => (p.kind !== "pair" ? line(p) : h_flex().h(LH).items_center().text_color(c.foreground)
+      .child(half(p.l, true, w)).child(div().w(1).h_full().flex_none().bg(c.border)).child(half(p.r, false, w)));
+    // A line's width in columns: CJK, emoji and the like take two in a terminal font.
+    const cols = (t) => { let n = 0; for (const ch of t ?? "") n += ch.codePointAt(0) >= 0x1100 ? 2 : 1; return n; };
     const fileDiff = (f, i) => {
-      const shut = folded.has(f.path), upto = shown[f.path] ?? STEP, part = f.rows.slice(0, upto);
-      const longest = part.reduce((m, r) => Math.max(m, (r.text ?? "").length), 0);
+      const all = split ? (f.split ??= splitRows(f.rows)) : f.rows; // (made once per fetch: prFiles is made anew)
+      const shut = folded.has(f.path), upto = shown[f.path] ?? STEP, part = all.slice(0, upto);
+      const longest = (split ? f.rows : part).reduce((m, r) => Math.max(m, split ? cols(r.text) : (r.text ?? "").length), 0);
+      // Split: each side as wide as the longest line and a margin (a side clips what passes its edge), so both scroll
+      // together and pairs stay side by side.
+      const sideW = Math.round(Math.max(300, longest * fs * 0.62 * 1.15 + 110));
+      const wide = split ? 2 * sideW + 1 : Math.max(300, longest * fs * 0.62 + 140);
       const parts = (f.status === "renamed" && f.from ? `${f.from} → ${f.path}` : f.path).split("/"), name = parts.pop();
       return v_flex().id(`pr-fd-${i}`).mx(16).mt(16).rounded(8).border_1().border_color(c.border).overflow_hidden().bg(c.background)
         .child(h_flex().id(`pr-fh-${i}`).h(40).px(12).gap(10).items_center().bg(c.chrome).cursor_pointer().hover((x) => x.bg(c.hover))
@@ -1120,12 +1164,12 @@ export default class Tasks extends View {
           .child(h_flex().flex_none().gap(6).items_center().text_size(12).font_semibold()
             .child(div().text_color(GD.addMark).child(`+${f.add}`)).child(div().text_color(GD.delMark).child(`−${f.del}`)).child(blocks(f.add, f.del))))
         .when(!shut, (x) => x.child(div().id(`pr-fx-${i}`).w_full().overflow_x_scrollbar()
-            .child(v_flex().min_w(Math.max(300, longest * fs * 0.62 + 140)).py(4).font_family(mono).text_size(fs).whitespace_nowrap()
-              .children(f.rows.length ? part.map(line) : [line({ kind: "note", text: "No text changes" })])))
-          .when(f.rows.length > upto, (x) => x.child(div().id(`pr-fm-${i}`).h(36).flex().items_center().justify_center().border_t_1().border_color(c.border)
+            .child(v_flex().min_w(wide).py(4).font_family(mono).text_size(fs).whitespace_nowrap()
+              .children(f.rows.length ? part.map(split ? pairLine(sideW) : line) : [line({ kind: "note", text: "No text changes" })])))
+          .when(all.length > upto, (x) => x.child(div().id(`pr-fm-${i}`).h(36).flex().items_center().justify_center().border_t_1().border_color(c.border)
             .bg(GD.hunk).text_size(12).text_color(c.accent).cursor_pointer().hover((y) => y.bg(GD.hunkNum))
             .on_click((_e, cx) => { shown[f.path] = upto + STEP; cx.notify(); })
-            .child(`Show ${Math.min(STEP, f.rows.length - upto)} more of ${f.rows.length - upto} lines`))));
+            .child(`Show ${Math.min(STEP, all.length - upto)} more of ${all.length - upto} lines`))));
     };
     const fileDiffs = () => {
       const out = dfiles.map(fileDiff);
@@ -1183,7 +1227,12 @@ export default class Tasks extends View {
         .child(div().px(14).py(10).child(controls())))))
       .child(h_flex().px(16).pt(20).gap(8).items_center().text_size(14).font_semibold().text_color(c.foreground)
         .child("Files").child(div().text_color(c.dim).font_normal().child(String(files.length)))
-        .child(div().text_size(12.5).text_color(c.done).child(`+${d.additions}`)).child(div().text_size(12.5).text_color(c.blocked).child(`−${d.deletions}`)))
+        .child(div().text_size(12.5).text_color(c.done).child(`+${d.additions}`)).child(div().text_size(12.5).text_color(c.blocked).child(`−${d.deletions}`))
+        .when(dfiles.length > 0, (x) => x.child(div().flex_1()).child(h_flex().flex_none().p(2).gap(2).rounded(6).border_1().border_color(c.border).text_size(12).font_normal()
+          .children([["pr-diff-unified", "Unified", false], ["pr-diff-split", "Split", true]].map(([id, label, v]) => div().id(id).px(8).py(1).rounded(4)
+            .when(split === v, (y) => y.bg(c.hover).text_color(c.foreground)).when(split !== v, (y) => y.text_color(c.dim).cursor_pointer().hover((z) => z.text_color(c.foreground))
+              .on_click((_e, cx) => { setShared("drovr-diff-split", v); cx.notify(); }))
+            .child(label))))))
       .child(card("pr-files", v_flex().py(2).children(files.map((f, i) => {
         const parts = f.path.split("/"), name = parts.pop();
         // A click goes to the file in the diff.
