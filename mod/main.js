@@ -258,6 +258,7 @@ const openLink = (url, cx, on = null, prs = []) => (PR_LINK.test(url) && !popPR(
 
 // A pull request in a dialog over everything, drawn as the phone page draws it: title and state, description, checks,
 // review and conflicts, files, and the diff. One at a time, like the orchestrator's window. Null, or what went wrong.
+// link.js opens the same window for a Ctrl-click in a terminal: a change here goes there too.
 function popPR(url, on, prs = []) {
   try {
     const before = shared("drovr-pr-dialog");
