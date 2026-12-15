@@ -1544,12 +1544,25 @@ function sendLift(ev) {
 document.addEventListener("pointerdown", (ev) => {
   const b = ev.pointerType === "touch" && ev.isPrimary && ev.target.closest?.("#sendform button[type=submit]");
   const [x, y] = seen(ev);
-  sendTouch = b ? { b, value: b.value, x, y, id: ev.pointerId } : null;
+  sendTouch = b ? { b, value: b.value, x, y, id: ev.pointerId, at: Date.now() } : null;
   // On the button too: Safari may keep sending a touch's events to a button a redraw took out of the page, where they
   // never reach the document.
   if (b) b.addEventListener("pointerup", sendLift, { once: true });
 });
 document.addEventListener("pointerup", sendLift);
+// The keyboard going away while the finger is still down on Send: iOS does that when the tap ends dictation. The
+// buttons then drop to the bottom of the screen, out from under the finger, and iOS drops the lift (seen: a tap on
+// Send, the box losing focus 0.1 s later, the button 370 px lower, and nothing sent). That press is the Send, so it
+// goes now; taking the keyboard away has committed the dictated text into the box.
+document.addEventListener("focusout", (ev) => {
+  const s = sendTouch;
+  if (ev.target.id !== "box" || !s || Date.now() - s.at > 1500) return;
+  sendTouch = null;
+  const form = $("#sendform"), b = s.b.isConnected ? s.b : [...(form?.querySelectorAll("button[type=submit]") ?? [])].find((x) => x.value === s.value);
+  if (!form || !b || b.disabled) return;
+  sentByTouch = Date.now();
+  form.requestSubmit(b);
+});
 document.addEventListener("pointercancel", (ev) => { if (ev.pointerId === sendTouch?.id) sendTouch = null; });
 // The click that may still follow that tap would send it a second time.
 document.addEventListener("click", (ev) => {
