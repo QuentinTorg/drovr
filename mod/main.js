@@ -256,6 +256,10 @@ const openUrl = (url, cx) => /^https?:\/\//i.test(url) && (cx?.open_url ? cx.ope
 const PR_LINK = /^https?:\/\/[^/]+\/[^/]+\/[^/]+\/pull\/\d+\/?$/i;
 const openLink = (url, cx, on = null, prs = []) => (PR_LINK.test(url) && !popPR(url.replace(/\/$/, ""), on, prs) ? true : openUrl(url, cx));
 
+// A pull request beside its task's chat: the chat pane (a view of its own) takes it from shared state, as it takes a
+// pick of agent. Then the task's chat is opened, which also makes that pane if it isn't there yet.
+const askPR = (t, url) => setShared(`drovr-showpr:${t.on ?? ""}:${t.id}`, { url: url.replace(/\/$/, ""), at: Date.now() });
+
 // A pull request in a dialog over everything, drawn as the phone page draws it: title and state, description, checks,
 // review and conflicts, files, and the diff. One at a time, like the orchestrator's window. Null, or what went wrong.
 // link.js opens the same window for a Ctrl-click in a terminal: a change here goes there too.
@@ -460,6 +464,16 @@ export default class Tasks extends View {
     }
     if (!LOCAL.name) exec("hostname", []).then((r) => { if (r.code === 0) LOCAL.name = r.stdout.trim().split(".")[0] || null; }).catch(() => {});
     this.ticks = 0;
+    if (!this.settingsWindow) cx.timer.every(250, () => {
+      const req = shared("drovr-opentask");
+      if (!req?.at || Date.now() - req.at > 10000 || shared("drovr-opentask-done") === req.at) return;
+      const t = this.tasks.find((x) => x.id === req.id && (x.on ?? null) === (req.on ?? null));
+      if (!t) return; // a task this list doesn't know: left to link.js, which opens the PR's own window
+      setShared("drovr-opentask-done", req.at);
+      // Not open in this window, or its chat couldn't be opened: the PR's own window instead.
+      if (place(t)) this.openTask(t);
+      if ((!place(t) || this.said) && req.url) { setShared(`drovr-showpr-done:${t.on ?? ""}:${t.id}`, req.at); popPR(req.url, t.on ?? null, t.prs); }
+    });
     cx.timer.every(EVERY, (cx) => {
       // Less often while the window is in the background, but still fresh when you come back.
       if (window()?.active !== false || ++this.ticks % 5 === 0) this.refresh(cx);
@@ -1145,7 +1159,15 @@ export default class Tasks extends View {
       .when(!OPEN(p), (el) => el.line_through())
       .hover((el) => el.underline())
       .tooltip([p.state, OPEN(p) && p.review === "passed" && "review passed", p.wait !== p.state && p.wait].filter(Boolean).join(", "))
-      .on_click((_e, cx) => { this.linked = Date.now(); cx.stop_propagation(); openLink(p.url, cx, t.on ?? null, t.prs); })
+      .on_click((_e, cx) => {
+        this.linked = Date.now(); cx.stop_propagation();
+        // Beside the task's chat when the task is open in this window; otherwise its own window, as before.
+        if (PR_LINK.test(p.url) && place(t)) {
+          askPR(t, p.url);
+          this.openTask(t);
+          if (this.said) { setShared(`drovr-showpr-done:${t.on ?? ""}:${t.id}`, shared(`drovr-showpr:${t.on ?? ""}:${t.id}`)?.at); popPR(p.url.replace(/\/$/, ""), t.on ?? null, t.prs); }
+        } else openLink(p.url, cx, t.on ?? null, t.prs);
+      })
       .child(label(t, p));
     // The whole word is the target, not just its text: padding all round, and the press is kept from the row.
     // A small, plain button for what is rarely done.
@@ -1708,6 +1730,15 @@ export default class Tasks extends View {
           // fills the tab, so you can type to the one you just picked.
           if (this.inSight() && this.mine()?.zoomed) this.input.focus();
         }
+      }
+      // A pull request asked to show beside this chat (a click on one in the task list, or a Ctrl-click in a terminal):
+      // taken once, and only a fresh ask (one made before this pane started was for an earlier one).
+      // Taken is kept in shared state, so a pane started again soon after doesn't bring back a PR you put away.
+      const key = `${this.view.on ?? ""}:${this.view.id}`;
+      const sp = this.view.kind === "task" && shared(`drovr-showpr:${key}`);
+      if (sp?.at && Date.now() - sp.at < 15000 && shared(`drovr-showpr-done:${key}`) !== sp.at) {
+        setShared(`drovr-showpr-done:${key}`, sp.at);
+        if (this.pr?.url !== sp.url) { this.prWide = false; this.showPR(sp.url, cx); } // the one shown already: left as it is
       }
       // A chat pane just split off for openChat names and fills its tab itself, since openChat couldn't see it yet.
       const fillAt = shared(`drovr-fill:${this.view.tab}`);
