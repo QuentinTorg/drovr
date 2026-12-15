@@ -472,6 +472,12 @@ export default class Tasks extends View {
     if (!LOCAL.name) exec("hostname", []).then((r) => { if (r.code === 0) LOCAL.name = r.stdout.trim().split(".")[0] || null; }).catch(() => {});
     this.ticks = 0;
     if (!this.settingsWindow) cx.timer.every(250, () => {
+      // A notification about an orchestrator, clicked (see toast/): its chat's window.
+      const orq = shared("drovr-openorch");
+      if (orq?.at && Date.now() - orq.at < 10000 && shared("drovr-openorch-done") !== orq.at) {
+        setShared("drovr-openorch-done", orq.at);
+        this.said = popOrchestrator(orq.on ?? null);
+      }
       const req = shared("drovr-opentask");
       if (!req?.at || Date.now() - req.at > 10000 || shared("drovr-opentask-done") === req.at) return;
       const t = this.tasks.find((x) => x.id === req.id && (x.on ?? null) === (req.on ?? null));
@@ -512,6 +518,16 @@ export default class Tasks extends View {
       this.byMachine = heard;
       Object.assign(HEARD, { at: Date.now(), byMachine: heard });
       this.tasks = Object.values(heard).flat();
+      // Which task each agent's terminal is (and which are orchestrators), by its address as Herdr names it, for
+      // drovr's notifications (toast/): a click on one about an agent opens its chat, not its terminal. Written only
+      // when it changes: every shared write redraws every drovr pane.
+      const terms = {};
+      for (const t of this.tasks) for (const a of t.agents ?? []) if (a.terminal) terms[t.on ? `${t.on}/${a.terminal}` : a.terminal] = { id: t.id, on: t.on ?? null };
+      for (const o of terminals().filter((x) => x.name === "drovr-orchestrator")) {
+        const addr = String(o.address ?? ""); terms[addr] = { orch: true, on: addr.includes("/") ? addr.split("/")[0] : null };
+      }
+      const termsNow = JSON.stringify(terms);
+      if (termsNow !== this.termsSeen) { this.termsSeen = termsNow; setShared("drovr-term-tasks", terms); }
       // A computer that is only a window onto others needs no drovr of its own: complain only if no machine answered,
       // even while an old list is still shown (drovr broken by an update, say, would otherwise go unnoticed).
       this.problem = answered === 0 && failed.length ? failed[0] : null;

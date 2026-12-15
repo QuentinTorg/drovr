@@ -1,6 +1,6 @@
 import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { props, closeOverlay, run, theme, shared, setShared, placement, checking } from "herdr";
+import { props, closeOverlay, run, theme, shared, setShared, placement, checking, panes } from "herdr";
 
 // Notifications at the top right instead of Herdr's bottom right, where they covered the chat's message box. Two
 // copies of this mod: drovr's layout names it as the one Herdr hands each notification to (its "toast"), and that
@@ -14,7 +14,22 @@ const live = (list, now = Date.now()) => list.filter((n) => now - n.at < life(n)
 // Herdr's "needs login" notification: its command is what the person needs, so it gets a Copy button, as in Herdr's.
 const loginOf = (body) => /^([a-z0-9][a-z0-9_.-]{0,31}) needs login; run hc machine login \1$/.exec(body ?? "")?.[1] ?? null;
 
+// A click on one: Herdr's action (an agent's goes to its terminal), unless that terminal is one of drovr's agents or an
+// orchestrator, which opens its chat instead, as a click in the task list does. The task list publishes which terminal
+// is whose ("drovr-term-tasks") and takes the request ("drovr-opentask", "drovr-openorch").
+function open(n) {
+  const a = n.action;
+  if (!a?.name) return;
+  const args = a.args ?? {}, term = args.terminal ?? (args.pane != null ? panes().find((p) => p.id === args.pane)?.terminal : null);
+  const to = term != null ? (shared("drovr-term-tasks") ?? {})[String(term)] : null;
+  if (to?.orch) setShared("drovr-openorch", { on: to.on, at: Date.now() });
+  else if (to) setShared("drovr-opentask", { id: to.id, on: to.on, at: Date.now() });
+  else run(a.name, args);
+}
+
 export default class Toasts extends View {
+  open(n) { open(n); }
+
   // Handed one by Herdr: passed on to the floating copy. Looked at in render too, in case Herdr hands new props to a
   // copy still open rather than opening another; each set of props is passed on once. Not pruned here: one expired
   // but held under the pointer stays. At most six: a burst's oldest go.
@@ -57,7 +72,7 @@ export default class Toasts extends View {
     if (!list.length) return div(); // nothing: the block hides
     return v_flex().w(340).gap(4).children(list.map((n) => h_flex().id(`toast-${n.id}`).w_full().min_h(52).px(14).py(8).gap(12).items_center()
       .rounded(6).cursor_pointer().hover((s) => s.bg(t.hover))
-      .on_click(() => { if (n.action?.name) run(n.action.name, n.action.args ?? {}); this.dismiss(n.id); })
+      .on_click(() => { this.open(n); this.dismiss(n.id); })
       .child(n.icon ? image(n.icon).w(18).h(18).flex_none() : div().size(8).rounded(4).flex_none().bg(t[DOT[n.level] ?? "accent"]))
       .child(((login) => v_flex().flex_1().min_w(0)
         .child(div().truncate().font_semibold().text_size(13).text_color(t.foreground).child(login ? `${login} needs a login: run` : n.title.split("\n", 1)[0]))
