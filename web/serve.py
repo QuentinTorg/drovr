@@ -529,7 +529,13 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(data)
                 return
             if url.path == "/api/term/live":
-                return self.stream_live(q.get("task"), self.target(q.get("task"), q.get("to")))
+                size = None
+                if q.get("cols") and q.get("rows"):  # the phone's own size, asked for (see stream_live)
+                    try:
+                        size = (max(20, min(int(q["cols"]), 300)), max(5, min(int(q["rows"]), 200)))
+                    except ValueError:
+                        return self.reply(400, {"error": "cols and rows are numbers"})
+                return self.stream_live(q.get("task"), self.target(q.get("task"), q.get("to")), size, str(q.get("sid") or ""))
             if url.path == "/api/tasks":
                 states = terminals()
                 with held_lock:
@@ -625,6 +631,11 @@ class Handler(BaseHTTPRequestHandler):
                 dest.write_bytes(data)
                 return self.reply(200, {"path": str(dest)})
             body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 200_000)) or b"{}")
+            if path == "/api/term/alive":  # a page holding a terminal at its size is still there (see stream_live)
+                sid = str(body.get("sid") or "")
+                if sid in ALIVE:
+                    ALIVE[sid] = time.time()
+                return self.reply(200, {"ok": sid in ALIVE})
             if path == "/api/model":  # switch it, keeping its conversation; drovr checks the choice
                 if not body.get("model"):
                     raise ValueError("pick a model")
@@ -779,12 +790,13 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, RuntimeError, TypeError) as e:
             self.reply(400, {"error": str(e)})
 
-    def stream_live(self, tid, to):
+    def stream_live(self, tid, to, size=None, sid=""):
         """The terminal itself, as server-sent events, for the page's xterm.js: its size ("size" events, before the
         paint at that size and whenever it changes) and its output as it is drawn (base64, in order: a first paint of
         the whole screen, then what changes). Herdr's watch-only attach: this can never type into the terminal or
         resize it, and it is drawn at the terminal's own size, colors and all, so a full-screen program (a TUI) shows
-        as it is. Ends after a while, or when the agent or the shell has gone; the page reconnects."""
+        as it is. With a `size` (cols, rows), the one exception: it sizes the terminal to the phone while it lasts.
+        It still never types. Ends after a while, or when the agent or the shell has gone; the page reconnects."""
         proc, started = None, False
         try:
             # Unbuffered: select() then sees every byte that has come, none held in Python's buffer.
@@ -793,8 +805,11 @@ class Handler(BaseHTTPRequestHandler):
             info = core.call("terminal.get", {"terminal": to})
             if not isinstance(info.get("cols"), int) or not isinstance(info.get("rows"), int):
                 raise CoreError("Herdr gave no size for it")
-            # With history: the last lines that scrolled by come first, as the text view had them.
-            att = core.call("terminal.attach", {"terminal": to, "cols": info["cols"], "rows": info["rows"], "observe": True,
+            # With history: the last lines that scrolled by come first, as the text view had them. With a size (the
+            # phone's "phone size"), as a viewer that sizes the terminal: it takes that size, for every viewer, while
+            # this stream lasts, and Herdr puts the size it had back once it ends, however it ends. Otherwise watch-only.
+            cols, rows = size or (info["cols"], info["rows"])
+            att = core.call("terminal.attach", {"terminal": to, "cols": cols, "rows": rows, "observe": size is None,
                                                 "resize_notifications": True, "history": STREAM_LINES})
             channel = att["channel"]
             # A phone that stops reading without going away: the write gives up rather than holding this thread.
@@ -806,9 +821,16 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()
             # The size first: a resize frame comes before the first paint too, but a core that sends none still has one.
-            self.wfile.write(f"event: size\ndata: {json.dumps({'cols': info['cols'], 'rows': info['rows']})}\n\n".encode())
+            # The size it is drawn at: its own, or the one asked for (a viewer that sizes the terminal is told of no resize).
+            self.wfile.write(f"event: size\ndata: {json.dumps({'cols': cols, 'rows': rows})}\n\n".encode())
             self.wfile.flush()
             quiet, checked, end = time.time(), time.time(), time.time() + 1800
+            shown = (cols, rows)
+            if size:
+                # Kept past this stream's end: the page's own reconnect comes back with the same id. Old ones go here.
+                for k in [k for k, at in ALIVE.items() if time.time() - at > 300]:
+                    ALIVE.pop(k, None)
+                ALIVE[sid] = time.time()
             while time.time() < end:
                 got = core.frames(1.0)
                 if got is None:
@@ -832,7 +854,20 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.flush()
                 if gone(self.connection):
                     break  # the page went away: noticed now, not at the next write
-                if time.time() - checked > 5:
+                if size:
+                    # Holding the terminal's size: only while the page says it is still there (see /api/term/alive). A
+                    # phone that vanished without closing (out of range, off the wifi) leaves a connection that looks
+                    # open for many minutes, and the desktop would be held at the phone's size all that time.
+                    if time.time() - ALIVE.get(sid, 0) > 45:
+                        break
+                    # And told of a size something else set: Herdr sends no resize to a viewer that sizes the terminal.
+                    if time.time() - checked > 2:
+                        now = core.call("terminal.get", {"terminal": to})
+                        if (now.get("cols"), now.get("rows")) != shown and isinstance(now.get("cols"), int):
+                            shown = (now["cols"], now["rows"])
+                            self.wfile.write(f"event: size\ndata: {json.dumps({'cols': shown[0], 'rows': shown[1]})}\n\n".encode())
+                            self.wfile.flush()
+                if time.time() - checked > 5 or (size and time.time() - checked > 2):
                     checked = time.time()
                     try:
                         self.target(tid, to)  # raises ValueError once it is no longer one the page may see
@@ -915,6 +950,7 @@ STREAM_LINES = 400
 # kind byte between them) and its payload. Channel 0 carries JSON-RPC; an attach gets its own channel.
 FRAME_DATA, FRAME_CREDIT, FRAME_CLOSE, FRAME_RESIZE = 0, 1, 2, 3
 XTERM_VERSION = "6.0.0"
+ALIVE = {}  # a sized live stream's id: when its page last said it is still there
 VENDOR = {"xterm.js": "text/javascript; charset=utf-8", "xterm.css": "text/css; charset=utf-8", "addon-unicode11.js": "text/javascript; charset=utf-8"}
 
 
