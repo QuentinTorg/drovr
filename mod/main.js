@@ -7,7 +7,7 @@
 
 import { View, div, image, svg, list } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, ScrollHandle, Popover } from "gpui-base";
-import { exec, spaces, machines, focused, run, theme, window, checking, props, panes, terminals, terminalRows, shared, setShared, settings, layout, openOverlay, closeOverlay, home, appHome } from "herdr";
+import { exec, spaces, machines, focused, run, theme, window, checking, props, panes, terminals, terminalRows, shared, setShared, settings, layout, openOverlay, closeOverlay, home, appHome, notify } from "herdr";
 
 const EVERY = 4000; // ms between looks; reading the records costs no model call
 // The first sentence: what a glance shows. The whole ask is on hover and in `drovr show`.
@@ -520,6 +520,11 @@ export default class Tasks extends View {
       // Less often while the window is in the background, but still fresh when you come back.
       if (window()?.active !== false || ++this.ticks % 5 === 0) this.refresh(cx);
     });
+    // Herdr's notice about one of drovr's agents was dropped (toast/): a look now, so drovr's own isn't late.
+    cx.timer.every(500, (cx) => {
+      const at = shared("drovr-look-now");
+      if (at && at !== this.lookedNow) { this.lookedNow = at; this.refresh(cx); }
+    });
     this.refresh(cx);
   }
 
@@ -557,6 +562,7 @@ export default class Tasks extends View {
       }
       const termsNow = JSON.stringify(terms);
       if (termsNow !== this.termsSeen) { this.termsSeen = termsNow; setShared("drovr-term-tasks", terms); }
+      this.noteStages();
       // A computer that is only a window onto others needs no drovr of its own: complain only if no machine answered,
       // even while an old list is still shown (drovr broken by an update, say, would otherwise go unnoticed).
       this.problem = answered === 0 && failed.length ? failed[0] : null;
@@ -610,6 +616,42 @@ export default class Tasks extends View {
       const seen = JSON.stringify([this.settings, this.web, this.startup, this.modelLists, this.guides]);
       if (seen !== this.seen) { this.seen = seen; cx.notify(); }
     });
+  }
+
+  // drovr's own notifications, in place of Herdr's for its agents (dropped by toast/: mostly one agent handing work to
+  // the next): when a task comes to need you (or a merge), or is done, unless you're looking at it. Only a change: what
+  // each task was is kept in shared state, so a second window says nothing more and a restart nothing again; the very
+  // first look only notes them.
+  noteStages() {
+    if (checking()) return;
+    // One list says them, whichever window's: two would race (one's older look undoing the other's) and say each twice.
+    // It keeps the role while it looks; another takes it over once it hasn't for a minute (its window closed).
+    const me = (this.noterId ??= Math.random().toString(36).slice(2)), who = shared("drovr-noter");
+    if (who && who.id !== me && Date.now() - who.at < 60000) return;
+    if (!who || who.id !== me || Date.now() - who.at > 20000) setShared("drovr-noter", { id: me, at: Date.now() });
+    // A status error isn't a task needing you (the panel shows it); merge and you are both "you"; a task this list
+    // doesn't see now (its machine not answering) keeps what it was.
+    const was = shared("drovr-stages"), now = { ...(was ?? {}) }, f = focused(), awake = window()?.active !== false;
+    const group = (t, st = stage(t)) => (t.mark === "error" ? "error" : st);
+    const you = (g) => g === "you" || g === "merge";
+    for (const t of this.tasks) {
+      const k = seenKey(t.on, t.id), g = group(t), before = was?.[k];
+      now[k] = g;
+      if (!was || before === undefined || before === g || (you(before) && you(g))) continue;
+      if (!you(g) && g !== "done") continue;
+      if (g === "done" && before === "merge") continue; // just merged: by you, or as you allowed
+      const at = place(t);
+      if (awake && at && f?.tab === at.tab) continue; // its chat is in front of you
+      // The click goes to the agent asking, if one is; else the task's newest agent still running.
+      const asking = blocked(t) ? (t.doing ?? "").split(" ")[0] : null, live = (t.agents ?? []).filter((x) => x.terminal && !x.ended);
+      const a = live.find((x) => x.role === asking) ?? live.at(-1) ?? (t.agents ?? []).find((x) => x.terminal), s = t.status ?? {};
+      try {
+        notify({ title: t.name ?? t.id, body: g === "done" ? "Done" : brief(blocked(t) ? "An agent is asking something." : s.ask) || "Needs you",
+          level: g === "done" ? "success" : "warning",
+          action: a ? { name: "agent.focus", args: { terminal: t.on ? `${t.on}/${a.terminal}` : a.terminal, via: "drovr" } } : undefined });
+      } catch {} // a notice not shown is no reason to stop the list
+    }
+    if (JSON.stringify(now) !== JSON.stringify(was)) setShared("drovr-stages", now);
   }
 
   // What waits for an orchestrator to finish goes out once it's idle, here rather than in its window, which may be shut.

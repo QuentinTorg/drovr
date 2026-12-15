@@ -14,6 +14,20 @@ const live = (list, now = Date.now()) => list.filter((n) => now - n.at < life(n)
 // Herdr's "needs login" notification: its command is what the person needs, so it gets a Copy button, as in Herdr's.
 const loginOf = (body) => /^([a-z0-9][a-z0-9_.-]{0,31}) needs login; run hc machine login \1$/.exec(body ?? "")?.[1] ?? null;
 
+// The terminal a notification is about, if its action names one (or a pane showing one).
+const termOf = (a) => a?.args?.terminal ?? (a?.args?.pane != null ? panes().find((p) => p.pane === a.args.pane)?.terminal : null);
+// Herdr's own notice about one of drovr's agents (it stopped, or asks something) isn't shown: most are one agent
+// handing work to the next, or the orchestrator doing its own step. drovr says when a task needs you or is done (the
+// task list's own notices, marked via "drovr"). Kept: an orchestrator asking something in its terminal, which only
+// you can answer.
+function handOff(p) {
+  const a = p.action, term = termOf(a);
+  if (a?.args?.via === "drovr" || term == null) return false;
+  const whose = (shared("drovr-term-tasks") ?? {})[String(term)];
+  if (!whose) return false;
+  return !(whose.orch && /needs you/i.test(`${p.title ?? ""} ${p.body ?? ""}`));
+}
+
 // A click on one: Herdr's action (an agent's goes to its terminal), unless that terminal is one of drovr's agents or an
 // orchestrator, whose chat opens instead, as a click in the task list does. The task list publishes which terminals
 // are drovr's ("drovr-term-tasks", a hint only: it may be old) and opens the chat on request ("drovr-opennote"),
@@ -21,7 +35,7 @@ const loginOf = (body) => /^([a-z0-9][a-z0-9_.-]{0,31}) needs login; run hc mach
 async function open(n) {
   const a = n.action;
   if (!a?.name) return;
-  const args = a.args ?? {}, term = args.terminal ?? (args.pane != null ? panes().find((p) => p.pane === args.pane)?.terminal : null);
+  const { via, ...args } = a.args ?? {}, term = termOf(a); // (via: drovr's own mark, not for Herdr)
   if (term == null || !(shared("drovr-term-tasks") ?? {})[String(term)]) return run(a.name, args);
   const at = Math.max(Date.now(), (shared("drovr-opennote")?.at ?? 0) + 1); // each its own, even two in one millisecond
   setShared("drovr-opennote", { terminal: String(term), at });
@@ -41,7 +55,10 @@ export default class Toasts extends View {
     const p = props() ?? {}, seen = JSON.stringify(p);
     if (seen === this.relayed) return;
     this.relayed = seen;
-    if (!checking()) setShared(KEY, [...(shared(KEY) ?? []), {
+    // A notice dropped: the task list looks now rather than at its next look, so drovr's own comes soon after.
+    const dropped = !checking() && handOff(p);
+    if (dropped) setShared("drovr-look-now", Date.now());
+    if (!checking() && !dropped) setShared(KEY, [...(shared(KEY) ?? []), {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, at: Date.now(),
       title: p.title ?? "", body: p.body ?? "", level: p.level ?? "info", icon: p.icon ?? null, action: p.action ?? null,
       timeout: typeof p.timeout === "number" ? p.timeout : null,
