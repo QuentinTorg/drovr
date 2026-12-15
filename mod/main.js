@@ -2405,7 +2405,7 @@ export default class Tasks extends View {
     const chat = div().id("chat-col").size_full().on_size_change(({ width }, cx) => this.keepBottom(width, cx)).child(this.renderChatView(cx));
     // In the same place with or without a pull request beside it (the row, then its first column), so opening one
     // is a change of the chat's width, not a new chat.
-    if (!this.pr) return h_flex().id("chat-pr").size_full().bg(theme().background).child(div().flex_1().min_w(280).h_full().child(chat));
+    if (!this.pr) return h_flex().id("chat-pr").size_full().bg(theme().background).child(div().flex_1().min_w(0).h_full().child(chat)); // no 280 floor alone: a narrow split
     const c = theme();
     // The line between them drags to share the width (the chat keeps at least 280, the pull request 360: its bar with
     // Close fits). The share is kept for every chat and the next start, written once the drag ends: shared state
@@ -2432,9 +2432,8 @@ export default class Tasks extends View {
       .child(div().h_full().when(this.prWide, (x) => x.flex_1()).when(!this.prWide, (x) => (prW ? x.w(prW).flex_none() : x.w_3_5())).min_w(0).child(this.safePR(c)));
   }
 
-  // The chat's width changed: what was at the bottom of its window stays there. At the end, the end (exactly); further
-  // up, the message about as far down the chat as the window's bottom was, brought to the window's bottom (the scroll
-  // can only reveal a message, not take an offset, so that one is near, not exact).
+  // The chat's width changed: your place in it is kept. At the end, the end, exactly. Further up, by the messages that
+  // were at the window's edges (the scroll can only reveal a message, not take an offset): see below.
   keepBottom(width, cx) {
     if (width === this.chatW) return;
     const narrower = width < this.chatW, first = this.chatW == null;
@@ -2445,8 +2444,10 @@ export default class Tasks extends View {
     // At the end: the end. Further up, narrower: every message re-wraps taller and the one at the bottom sinks out of
     // view, so it is revealed at the bottom again. Wider: they get shorter and it rises; the scroll can only reveal a
     // message (with the least movement, so one above lands at the top), so the one that was at the top stays there.
+    // One message filling the window (a long reply being read): left alone, as revealing it would jump to one of its
+    // ends; the view stays inside it.
     if (a.pinned) this.toEnd(3);
-    else this.scroll.scroll_to_item(narrower ? a.bot : a.top);
+    else if (a.top !== a.bot) this.scroll.scroll_to_item(narrower ? a.bot : a.top);
     if (!this.drag) cx.notify(); // a drag redraws on every move already
   }
 
@@ -2540,6 +2541,7 @@ export default class Tasks extends View {
       let at = 0, top = 0, bot = 0;
       items.forEach((m, i) => { const h = hs.get(itemKeys[i]) ?? 0; if (at + h <= y) top = i + 1; if (at < y + vh) bot = i; at += h; });
       this.anchor = { pinned: this.atBottom(), top: Math.min(top, Math.max(0, items.length - 1)), bot };
+      if (hs.size > 2 * items.length + 50) { const now = new Set(itemKeys); for (const k of hs.keys()) if (!now.has(k)) hs.delete(k); } // gone from the chat
     }
     const bubble = (m, i) => {
       // drovr's own note in a turn, such as "author's turn was interrupted": said as it is, not taken for a Working line.
@@ -2561,7 +2563,7 @@ export default class Tasks extends View {
         const you = m.from === "person";
         // What the panel or page put in front of a message to the orchestrator shows as the ▸ task the box has.
         const about = m.to === "orchestrator" ? String(m.text ?? "").match(/^About task (\S+) \((.*?)\): ([\s\S]*)$/) : null;
-        return h_flex().mt(sz(14)).px(sz(8)).py(sz(8)).items_start().rounded(4).bg(c.hover)
+        return h_flex().px(sz(8)).py(sz(8)).items_start().rounded(4).bg(c.hover) // its space above: on its measured box (see the list)
           .child(div().flex_none().pr(sz(8)).text_color(c.dim).child(`${you ? "" : `${m.from} `}›`))
           .child(v_flex().flex_1().min_w(0)
             .when(!!about, (el) => el.child(div().text_size(sz(11)).text_color(about[1] === this.view.id ? c.accent : c.muted).child(`▸ ${about?.[2] || about?.[1]}`)))
@@ -2620,7 +2622,9 @@ export default class Tasks extends View {
         // Each message keyed by what it is, not where it sits: the chat is the last 30 turns, so a new turn shifts
         // every position, and position keys made every message lay out again, jumping the scroll up.
         // Each in a box that notes its height, for keepBottom.
-        .children(items.map((m, i) => { const k = itemKeys[i]; return div().id(`mh-${k}`).on_size_change(({ height }) => { (this.itemH ??= new Map()).set(k, height); }).child(bubble(m, k)); }))
+        // (an ask's space above is padding on that box, not a margin on the ask, so the box's height includes it).
+        .children(items.map((m, i) => { const k = itemKeys[i]; return div().id(`mh-${k}`).when(m.kind === "to", (x) => x.pt(sz(14)))
+          .on_size_change(({ height }) => { (this.itemH ??= new Map()).set(k, height / (Number(settings()?.zoom) || 1)); }).child(bubble(m, k)); }))
         // Held messages where they will land, at the end: shaped like what was asked but hollow and muted, since they
         // have not gone yet. Over each, who it waits for and "send now"; click the text to take it back and change it.
         .children(this.held.map((h, n) => v_flex().id(`held-${n}`).mt(sz(14)).px(sz(8)).py(sz(6)).gap(sz(4)).rounded(4)
