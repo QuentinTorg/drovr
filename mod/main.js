@@ -141,6 +141,14 @@ function showHome() {
 // shell, say, never sits in a task's space and leaves someone wondering whose it is. Each starts in that machine's
 // home folder: a new tab would otherwise start in the focused terminal's folder, a task's worktree as often as not.
 const SHELLS = "Shells";
+
+// The guidance sections the person writes (drovr guidance --section), each next to the settings it goes with: what it's
+// for, in a line, and an example. drovr writes the rest (when the person comes in, from the switches; how work is done).
+const GUIDE = {
+  involve: { hint: "Read after the rules above. Anything else that must come to you.", example: "e.g. Ask me before changing a database schema." },
+  models: { hint: "When to use another model or thinking level than the ones set above.", example: "e.g. Use the strongest model for architecture, or after two failed tries." },
+  prefs: { hint: "Anything else about how you like work done.", example: "e.g. Repos live under ~/dev. Builds run on the desktop." },
+};
 // Named so, not one called after where its first terminal is (a folder ~/Shells, say). `on`: null for this computer.
 const shellsOf = (on) => spaces().find((s) => (s.machine ?? null) === (on ?? null) && s.named && s.name === SHELLS);
 // Other machines' home folders, asked of each once (exec starts there); a failed ask is tried again after a minute,
@@ -355,13 +363,15 @@ export default class Tasks extends View {
     this.older = false; // whether tasks done for over a day are unfolded
     this.sort = shared("drovr-sort") ?? "status"; // "status": needs you, in progress, done; "repo": by repo
     this.settings = this.settingsWindow ? {} : null; // machine -> its drovr settings, read while the settings window is open
-    if (this.settingsWindow) {
-      this.guideBox = TextareaState.new({ placeholder: "e.g. Claude Opus, high, for design and reviews; Codex medium for small fixes", rows: 4 });
-      this.guideBox.set_auto_grow(3, 12);
-      this.guideBox.on("focus", () => { this.guideEditing = true; });
-      this.guideBox.on("change", (_e, cx) => cx.notify()); // so Save shows once it differs
-      this.guideBox.on("blur", (_e, cx) => { this.guideEditing = false; this.saveGuide(cx); });
-    } // machine -> its drovr settings, read while the settings window is open
+    // The guidance sections' boxes, one each for every machine (Herdr makes text boxes only here or in a handler).
+    if (this.settingsWindow) this.gboxes = Object.fromEntries(Object.keys(GUIDE).map((sec) => {
+      const st = TextareaState.new({ placeholder: GUIDE[sec].example, rows: 2 });
+      st.set_auto_grow(2, 12);
+      const b = { st, sec, ms: [], shown: undefined, saving: false };
+      st.on("change", (_e, cx) => cx.notify()); // so Save shows once it differs
+      st.on("blur", (_e, cx) => this.saveSection(b, cx));
+      return [sec, b];
+    }));
     this.said = null; // what the last park or resume answered, if it failed
     if (checking()) return;
     // The settings window only reads each machine's settings: not the list's looks, naming, closing of tabs or
@@ -445,7 +455,7 @@ export default class Tasks extends View {
           wantList ? get(["models"], 15000) : null, get(["guidance"], 10000)]);
         if (models && !models.unavailable) { (this.modelLists ??= {})[key] = models; (this.modelsAt ??= {})[key] = Date.now(); }
         // Not a look begun before a save of the guidance finished: it may hold the text from before.
-        if (guide && !this.guideSaving && (this.guideSavedAt ?? 0) < asked) (this.guides ??= {})[key] = guide;
+        if (guide && !Object.values(this.gboxes ?? {}).some((b) => b.saving) && (this.guideSavedAt ?? 0) < asked) (this.guides ??= {})[key] = guide;
         if (!fresh(key)) return;
         // A look that failed (the machine slow or away) keeps what was last seen.
         if (set && !set.unavailable) this.settings[key] = set;
@@ -591,41 +601,49 @@ export default class Tasks extends View {
     });
   }
 
-  // The guidance box shows the machines' standing guidance, unless you're writing in it: then it's yours until it
-  // loses the keyboard, when it is saved to every machine the card covers (see saveGuide).
-  // Never over what you wrote and haven't saved (the box no longer what it was last shown), nor while a save is going.
-  fillGuide() {
-    if (!this.guideBox || this.guideSaving) return;
-    if (this.guideShown !== undefined && this.guideBox.value() !== this.guideShown) return;
-    const text = this.guides?.[this.guideMachines()[0]]?.text ?? "";
-    if (this.guideBox.value() !== text) this.guideBox.set_value(text);
-    this.guideShown = text;
+  // The person's guidance, by section (see GUIDE): a box for each, shown by the settings it goes with, for every
+  // machine, one text on all of them as the guidance always was. A box shows what those machines have, unless you're writing in it: then it's
+  // yours until it loses the keyboard, when that section is saved to them (see saveSection). Never over what you
+  // wrote and haven't saved (the box no longer what it was last shown), nor while a save is going.
+  guideBox(sec, ms) {
+    const b = this.gboxes[sec];
+    b.ms = ms;
+    this.fillBox(b);
+    return b;
   }
+  fillBox(b) {
+    if (b.saving || (b.shown !== undefined && b.st.value() !== b.shown)) return;
+    const text = this.guides?.[b.ms[0]]?.sections?.[b.sec] ?? "";
+    if (b.st.value() !== text) b.st.set_value(text);
+    b.shown = text;
+  }
+  fillGuide() { for (const b of Object.values(this.gboxes ?? {})) this.fillBox(b); }
 
-  // The machines whose drovr keeps standing guidance, as last heard from.
-  guideMachines() { return Object.keys(this.settings ?? {}).filter((m) => this.guides?.[m] && !this.guides[m].unavailable); }
+  // The machines whose drovr keeps its guidance by section, as last heard from.
+  guideMachines() { return Object.keys(this.settings ?? {}).filter((m) => this.guides?.[m]?.sections); }
 
-  saveGuide(cx) {
+  saveSection(b, cx) {
     // Only what you changed: the box as it was shown is no change, even where the machines' texts differ.
-    const text = this.guideBox.value(), ms = this.guideMachines();
-    if (this.guideSaving || text === this.guideShown) return;
+    const text = b.st.value(), ms = b.ms.filter((m) => this.guides?.[m]?.sections);
+    if (b.saving || text === b.shown) return;
     this.said = null;
-    this.guideSaving = true;
+    b.saving = true;
     let failed = false;
     cx.notify();
     cx.spawn(async (cx) => {
       await Promise.all(ms.map(async (m) => {
         try {
           // exec has no stdin: the text goes in as an argument to a pipe.
-          const r = await exec("sh", ["-c", 'printf %s "$1" | drovr guidance --set - --json', "sh", text], { on: m || null, timeout: 15000 });
+          const r = await exec("sh", ["-c", 'printf %s "$1" | drovr guidance --section "$2" --set - --json', "sh", text, b.sec], { on: m || null, timeout: 15000 });
           if (r.code !== 0) { failed = true; this.tell(m, r.stderr.trim().replace(/^drovr: /, "") || "could not save the guidance"); }
           else this.guides[m] = JSON.parse(r.stdout);
         } catch (e) { failed = true; this.tell(m, String(e?.message ?? e)); }
       }));
       // Saved everywhere: that is what's shown now. Not saved somewhere: the box keeps your text, to try again.
       this.guideSavedAt = Date.now();
-      if (!failed) this.guideShown = text;
-      this.guideSaving = false;
+      if (!failed) b.shown = text;
+      b.saving = false;
+      this.fillGuide();
       cx.notify();
     });
   }
@@ -1030,23 +1048,14 @@ export default class Tasks extends View {
     const settingsRows = () => {
       const all = Object.keys(this.settings ?? {});
       const separate = all.length > 1 && !!shared("drovr-settings-separate");
-      const cards = (separate ? all.map((m) => [m]) : all.length ? [all] : []).map((ms) => settingsCard(ms, all.length > 1));
-      // The person's standing guidance, read by the orchestrator: one text for every machine, saved to each.
-      const gm = this.guideMachines(), texts = gm.map((m) => this.guides[m].text);
-      if (gm.length) cards.push(v_flex().mx(14).mt(12).px(14).py(12).gap(8).rounded(10).border_1().border_color(c.border).bg(c.chrome)
-        .child(h_flex().gap(8).items_center()
-          .child(div().flex_1().font_semibold().text_size(14).child("Guidance"))
-          // Saved with the button, or when the box loses the keyboard, if it does: a click on the window's plain parts
-          // may not take it away.
-          .child(this.guideSaving ? div().text_size(11.5).text_color(c.dim).child("saving…")
-            : this.guideBox.value() !== (this.guideShown ?? this.guideBox.value())
-              ? div().id("guide-save").px(10).h(22).flex().items_center().rounded(5).cursor_pointer().bg(c.accent).text_color("#ffffff").text_size(12)
-                .hover((x) => x.opacity(0.85)).on_click((_e, cx) => { cx.stop_propagation(); this.saveGuide(cx); }).child("Save")
-              : div()))
-        .child(div().text_size(11.5).text_color(texts.some((t) => t !== texts[0]) ? c.blocked : c.dim)
-          .child(texts.some((t) => t !== texts[0]) ? `differs between machines; this is ${gm[0] || "this computer"}'s. Change it and save to put one text on all`
-            : "In your words, how you like work done: which tool, model and thinking level for what kind of job. The orchestrator follows it when it starts agents."))
-        .child(Textarea.new(this.guideBox).w_full().bg(c.background).text_size(13).text_color(c.foreground)));
+      const cards = (separate ? all.map((m) => [m]) : all.length ? [all] : []).map((ms) => settingsCard(ms, all.length > 1, !separate && this.guideMachines().length > 0));
+      // The person's own preferences, last, for every machine: anything that isn't when they come in or which model.
+      // With a card per machine, the other sections here too.
+      const gm = this.guideMachines();
+      if (gm.length) cards.push(v_flex().mx(14).mt(12).py(12).gap(8).rounded(10).border_1().border_color(c.border).bg(c.chrome)
+        .child(h_flex().px(14).gap(8).items_center().child(div().flex_1().font_semibold().text_size(14).child(separate ? "Guidance" : "Preferences")))
+        .when(separate, (x) => x.children([...involveFolds(), modelFold()]).child(div().px(14).pt(6).text_size(13).child("Preferences")))
+        .child(div().px(14).child(guideEditor("prefs", gm, true))));
       return all.length > 1
         ? [h_flex().mx(14).mt(12).px(14).py(8).gap(12).items_center().rounded(10).border_1().border_color(c.border)
           .child(v_flex().flex_1().min_w(0).gap(1).child(div().text_size(13).child("Set each machine separately"))
@@ -1060,7 +1069,44 @@ export default class Tasks extends View {
       .child(div().size(14).rounded(7).bg("#ffffff"));
     // The settings of the machines given (one, or all), each control showing their shared value; where they differ,
     // nothing picked and "differs" under the label, and a change sets it on all of them.
-    const settingsCard = (ms, several) => {
+    // The guidance sections, folded until opened: next to the settings they go with, or, with a card per machine, together
+    // in the last card (the guidance is one text for every machine).
+    const gms = this.guideMachines();
+    const setNote = (sec) => gms.some((m) => this.guides[m].sections[sec]) ? "yours added" : null;
+    const told = () => {
+      const d = this.guides[gms[0]].drovr;
+      // As a new task gets it: each task's own switches set its own.
+      return v_flex().px(14).pb(10).gap(4).text_size(11.5).text_color(c.dim)
+        .child(div().text_color(c.muted).child("As a new task gets it; a task's own switches change it for that task."))
+        .children([d.involve, d.how].join("\n").split("\n").map((l) => div().child(l)));
+    };
+    const fold = (fid, label, note, body) => {
+      const open = !!this.folds?.[fid];
+      return v_flex().border_t_1().border_color(c.border)
+        .child(h_flex().id(`fold-${fid}`).px(14).py(8).gap(6).items_center().cursor_pointer().hover((x) => x.bg(c.hover))
+          .on_click((_e, cx) => { cx.stop_propagation(); (this.folds ??= {})[fid] = !open; cx.notify(); })
+          .child(div().w(10).text_size(10).text_color(c.dim).child(open ? "▾" : "▸")).child(div().flex_1().text_size(13).child(label))
+          .when(!!note, (x) => x.child(div().text_size(11.5).text_color(c.accent).child(note))))
+        .when(open, (x) => x.child(body));
+    };
+    const involveFolds = () => [fold("told", "What agents are told", null, told()), fold("involve", "Your own instructions", setNote("involve"), guideEditor("involve", gms))];
+    const modelFold = () => fold("models", "Model guidance", setNote("models"), guideEditor("models", gms));
+    // A guidance section's box: a line on what it's for, a note where machines differ, the box, and Save while it differs.
+    const guideEditor = (sec, ms, top = false) => {
+      const b = this.guideBox(sec, ms), texts = ms.map((m) => this.guides[m].sections[sec] ?? "");
+      const differs = texts.some((t) => t !== texts[0]);
+      return v_flex().gap(6).when(!top, (x) => x.px(14).pb(10))
+        .child(h_flex().gap(8).items_center()
+          .child(div().flex_1().text_size(11.5).text_color(differs ? c.blocked : c.dim)
+            .child(differs ? `differs between machines; this is ${ms[0] || "this computer"}'s. Saving puts it on all` : GUIDE[sec].hint))
+          .child(b.saving ? div().text_size(11.5).text_color(c.dim).child("saving…")
+            : b.st.value() !== (b.shown ?? b.st.value())
+              ? div().id(`guide-save-${sec}-${ms.join("+")}`).px(10).h(22).flex().items_center().rounded(5).cursor_pointer().bg(c.accent).text_color("#ffffff").text_size(12)
+                .hover((x) => x.opacity(0.85)).on_click((_e, cx) => { cx.stop_propagation(); this.saveSection(b, cx); }).child("Save")
+              : div()))
+        .child(Textarea.new(b.st).w_full().bg(c.background).text_size(13).text_color(c.foreground));
+    };
+    const settingsCard = (ms, several, inCard) => {
         const methods = ["squash", "merge", "rebase"];
         const named = (m) => m || "this computer";
         const same = (vals) => vals.length && vals.every((x) => x === vals[0]) ? vals[0] : undefined;
@@ -1144,14 +1190,17 @@ export default class Tasks extends View {
             row("Merge by", differs("method") ? "differs" : null, seg(`set-method-${id}`, methods, val("method"), (o, cx) => setAll("method", o, cx))),
             row("Review rounds without you", differs("cycles") ? "differs" : "before it asks you",
               ((cs) => step(`set-cycles-${id}`, val("cycles"), 1, 20, (n, cx) => setAll("cycles", n, cx), cs.length ? Math.min(...cs) : undefined, cs.length ? Math.max(...cs) : undefined))(
-                ms.map((m) => this.settings[m]?.cycles).filter((x) => typeof x === "number")))))
+                ms.map((m) => this.settings[m]?.cycles).filter((x) => typeof x === "number"))),
+            // What agents are told from these switches, and the person's own additions to it.
+            ...(inCard ? involveFolds() : [])))
           // A new agent's default only; one agent can still be the other.
           // Each with its default model and thinking level, from what the tool lists now (drovr models). Defaults
           // only: the orchestrator can still pick another per task, as the guidance says.
           .when(runs.length > 0, (el) => el.child(group("Runs on",
             ...[["agent", "New agents"], ["orchestrator", "Orchestrator"], ["summary", "Summaries"]]
               .filter(([k]) => runs.some((m) => this.settings[m][k]))
-              .flatMap(([k, label]) => runsRow(k, label)))))
+              .flatMap(([k, label]) => runsRow(k, label)),
+            inCard && modelFold())))
           // When drovr starts: at login (its services), and at boot before anyone logs in, which is also what brings
           // its agents back after a reboot with no one there.
           .child(group("Starts",

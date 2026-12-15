@@ -272,20 +272,84 @@ def live_terminals(agents=False):
     return {t["address"] for t in r["terminals"] if "/" not in t["address"] and (not agents or t.get("status"))}
 
 
-def guidance(task, everything=True):
-    """The person's guidance (their own file, else the shipped default) plus anything said for this task.
+# The person's standing guidance, in sections. drovr writes the parts that are its own and must stay true to it: when
+# the person is involved follows each task's switches (so it never says "I merge" to a task that may merge), and how
+# the work is done is drovr's mechanics. The person writes the rest, in guidance.md under these headings, each read
+# after drovr's part of it. HTML comments in the file (the template's instructions) are never sent.
+GUIDE_SECTIONS = {"involve": "When to involve me", "models": "Models", "prefs": "Preferences"}
+HOW = ("- Each task gets its own worktree, and an independent reviewer when the review loop is on.\n"
+       "- Finished work goes up as a draft pull request. If the author says it is done without one, have it push and open one.")
+# The bullets drovr's earlier default file had, now drovr's own (above or from the switches): left out of an old file.
+OLD_DEFAULTS = {
+    "When the author finishes a piece of work, that comes to me, unless the review loop is switched on for the task.",
+    "I merge. Nobody else does.",
+    "If an agent asks a question, wants approval, or faces a design choice, that comes to me.",
+    "Each task gets its own worktree, and an independent reviewer when the review loop is on.",
+    "Finished work goes up as a draft pull request. If the author says it is done without one, have it push and open one.",
+    "Start agents on drovr's settings (tool, model, effort) unless I say which suits a kind of work here.",
+}
+MODEL_WORDS = re.compile(r"\b(models?|effort|thinking|codex|claude|gpt[\w.-]*|opus|sonnet|haiku|fable)\b", re.I)
 
-    The file has two parts. "When to involve me" goes to both the status job and the
-    orchestrator. "How to do the work" (which agent for what, conventions) is for the
-    orchestrator only, so the status job passes everything=False.
-    """
+
+def guide_sections(text):
+    """The person's sections of a guidance file. An older file ("How to do the work", the old default bullets) is read
+    into the new sections: its model lines to Models, the rest to Preferences, drovr's old defaults left out."""
+    text = re.sub(r"(?s)<!--.*?-->", "", text)
+    names = {v.lower(): k for k, v in GUIDE_SECTIONS.items()}
+    out, cur, items = {k: [] for k in GUIDE_SECTIONS}, "prefs", []
+    for line in text.splitlines():
+        h = re.match(r"^##\s+(.*?)\s*$", line)
+        if h:
+            cur = names.get(h.group(1).lower(), "how" if h.group(1).lower() == "how to do the work" else "prefs")
+            continue
+        if line.startswith(("- ", "* ")) or not items or not line.startswith((" ", "\t")) or not line.strip():
+            items.append([cur, line])
+        else:
+            items[-1][1] += "\n" + line  # a bullet's continuation stays with it
+    for sec, item in items:
+        if item.lstrip("-* ").strip() in OLD_DEFAULTS:
+            continue
+        if sec == "how":
+            sec = "models" if MODEL_WORDS.search(item.split("\n")[0]) else "prefs"
+        out[sec].append(item)
+    return {k: "\n".join(v).strip() for k, v in out.items()}
+
+
+def guide_file():
     mine = CONFIG / "guidance.md"
-    text = (mine if mine.exists() else PROMPTS / "guidance.md").read_text().strip()
-    if not everything:
-        text = re.split(r"(?m)^## How to do the work", text)[0].strip()
-    only = [text for k, text in allowed().items() if k in (task.get("allow") or [])] + [task.get("guidance", "").strip()]
-    if any(only):
-        text += "\n\nFor this task only (wins over the above):\n" + "\n".join(filter(None, only))
+    return mine, (mine.read_text() if mine.exists() else "")
+
+
+def involve(allow):
+    """When the person comes in, as the switches set it (a task's, or the settings for new tasks)."""
+    s = allowed()
+    return "\n".join([
+        "- " + (s["review"] if "review" in allow else "When the author finishes a piece of work, that comes to me."),
+        "- " + (s["merge"] if "merge" in allow else "I merge. Nobody else does."),
+        "- If an agent asks a question, wants approval, or faces a design choice, that comes to me."])
+
+
+def models_line():
+    st = settings()
+    tool = st["agent"]
+    pick = " ".join(filter(None, [tool, st.get("agent_model"), st.get("agent_effort")]))
+    return (f"- New agents start on {pick} (drovr's settings). Where the lines below say another tool, model or thinking level "
+            "suits the work, start or switch the agent that way (`--agent`, `--model`, `--effort` on `drovr new` and `drovr add`).")
+
+
+def guidance(task, everything=True):
+    """The guidance in force for a task: drovr's part and the person's, section by section, then anything said for
+    this task alone. The status job gets only who is involved when (everything=False); the orchestrator all of it."""
+    mine = guide_sections(guide_file()[1])
+    part = lambda title, *texts: f"## {title}\n" + "\n".join(t for t in texts if t)
+    parts = [part("When to involve me", involve(task.get("allow") or []), mine["involve"])]
+    if everything:
+        parts += [part("How to do the work", HOW), part("Models", models_line(), mine["models"])]
+        if mine["prefs"]:
+            parts.append(part("Preferences", mine["prefs"]))
+    text = "\n\n".join(parts)
+    if task.get("guidance", "").strip():
+        text += "\n\nFor this task only (wins over the above):\n" + task["guidance"].strip()
     return text
 
 
@@ -1271,26 +1335,35 @@ def cmd_models(a):
 
 
 def cmd_guidance(a):
-    """The person's standing guidance (theirs, else the shipped default): show it, or replace it. Empty text goes
-    back to the default."""
-    mine = CONFIG / "guidance.md"
+    """The person's standing guidance: show it (drovr's part as the settings for new tasks set it, and theirs), or
+    replace it: the whole file (--set), or one section (--section NAME --set). Empty text goes back to the default."""
+    mine, text = guide_file()
     if a.set is not None:
-        text = (sys.stdin.read() if a.set == "-" else Path(a.set).read_text() if a.set else "").strip()
-        if text:
+        new = (sys.stdin.read() if a.set == "-" else Path(a.set).read_text() if a.set else "").strip()
+        if a.section:
+            secs = {**guide_sections(text), a.section: new}
+            new = "\n\n".join(f"## {GUIDE_SECTIONS[k]}\n\n{v}" for k, v in secs.items() if v.strip())
+        if new:
             CONFIG.mkdir(parents=True, exist_ok=True)
             # Whole-file replace, as write_json does, of the file itself: one kept elsewhere (dotfiles) and linked
             # here stays linked.
             target = mine.resolve() if mine.is_symlink() else mine
             tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
             try:
-                tmp.write_text(text + "\n")
+                tmp.write_text(new + "\n")
                 tmp.replace(target)
             except OSError as e:  # a link into a folder that isn't there, say
                 sys.exit(f"drovr: could not write the guidance to {target}: {e.strerror or e}")
         else:
             mine.unlink(missing_ok=True)
-    text = (mine if mine.exists() else PROMPTS / "guidance.md").read_text().strip()
-    print(json.dumps({"text": text, "default": not mine.exists()}) if a.json else text)
+        mine, text = guide_file()
+    st = settings()
+    new_task = {"allow": [k for k in ("review", "merge") if st[k]]}
+    if a.json:
+        print(json.dumps({"sections": guide_sections(text), "text": text.strip(), "default": not mine.exists(),
+                          "drovr": {"involve": involve(new_task["allow"]), "how": HOW, "models": models_line()}}))
+    else:
+        print(guidance(new_task))
 
 
 def cmd_guide(a):
@@ -1569,7 +1642,7 @@ def launch_orchestrator(a):
            if kind == "codex" else f"\n- Always run drovr as `{shlex.quote(str(mine))}` and hc as plain `hc`.\n")
     (ORCH / ("AGENTS.md" if kind == "codex" else "CLAUDE.md")).write_text(
         (PROMPTS / "orchestrator.md").read_text().strip() + how
-        + f"- When the person asks you for something directly, first read their guidance in `{CONFIG / 'guidance.md'}` "
+        + "- When the person asks you for something directly, first read their guidance with `drovr guidance` "
         "(drovr's steps already carry it): how they like work done, where their repos are, which agents to use.\n"
         "- Where their guidance says which tool, model or effort suits a kind of work, start agents that way with "
         "`--agent`, `--model` and `--effort` on `drovr new` and `drovr add` (`drovr models` lists the choices); otherwise "
@@ -2906,8 +2979,9 @@ def main():
     s.add_argument("--json", action="store_true"); s.set_defaults(fn=cmd_startup)
     s = sub.add_parser("models", help="the models and efforts Codex and Claude Code offer now, for the *_model and *_effort settings")
     s.add_argument("--json", action="store_true"); s.set_defaults(fn=cmd_models)
-    s = sub.add_parser("guidance", help="your standing guidance (how you like work done, which agent and model for what): show, or --set FILE (- for stdin; empty for the default)")
-    s.add_argument("--set", metavar="FILE"); s.add_argument("--json", action="store_true"); s.set_defaults(fn=cmd_guidance)
+    s = sub.add_parser("guidance", help="your standing guidance, as a new task gets it: show, or --set FILE (- for stdin; empty for the default), the whole file or one --section")
+    s.add_argument("--set", metavar="FILE"); s.add_argument("--section", choices=list(GUIDE_SECTIONS)); s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_guidance)
     s = sub.add_parser("guide", help="show the guidance in force for a task, or replace its task-only part")
     s.add_argument("task"); s.add_argument("text", nargs="?"); s.set_defaults(fn=cmd_guide)
 

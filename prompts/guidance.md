@@ -1,11 +1,11 @@
 ## When to involve me
 
-- When the author finishes a piece of work, that comes to me, unless the review loop is switched on for the task.
-- I merge. Nobody else does.
-- If an agent asks a question, wants approval, or faces a design choice, that comes to me.
+<!-- Anything else that must come to you, beyond what the review and merge switches set. One line each. -->
 
-## How to do the work
+## Models
 
-- Each task gets its own worktree, and an independent reviewer when the review loop is on.
-- Finished work goes up as a draft pull request. If the author says it is done without one, have it push and open one.
-- Start agents on drovr's settings (tool, model, effort) unless I say which suits a kind of work here.
+<!-- When to use another tool, model or thinking level than drovr's settings: a stronger model for hard work, or after repeated failures. -->
+
+## Preferences
+
+<!-- Anything else about how you like work done: where repos live, which machine for what, a project's conventions. -->
