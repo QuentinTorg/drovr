@@ -2401,7 +2401,8 @@ export default class Tasks extends View {
     if (seen && this.wasAway && !this.atEnd) this.settle = Math.max(this.settle ?? 0, 3);
     this.wasAway = !seen;
     if (!seen) return div().size_full().bg(theme().background);
-    const chat = this.renderChatView(cx);
+    // Measured so a change of its width keeps the bottom of the chat where it was (see keepBottom).
+    const chat = div().id("chat-col").size_full().on_size_change(({ width }, cx) => this.keepBottom(width, cx)).child(this.renderChatView(cx));
     if (!this.pr) return chat;
     const c = theme();
     // The line between them drags to share the width (the chat keeps at least 280, the pull request 360: its bar with
@@ -2427,6 +2428,19 @@ export default class Tasks extends View {
             .on_mouse_down("left", (e, cx) => { this.drag = { x: e.position.x, share: clamp(share) }; cx.stop_propagation(); }))
           .child(div().w(1).h_full().bg(c.border))))
       .child(div().h_full().when(this.prWide, (x) => x.flex_1()).when(!this.prWide, (x) => (prW ? x.w(prW).flex_none() : x.w_3_5())).min_w(0).child(this.safePR(c)));
+  }
+
+  // The chat's width changed: what was at the bottom of its window stays there. At the end, the end (exactly); further
+  // up, the message about as far down the chat as the window's bottom was, brought to the window's bottom (the scroll
+  // can only reveal a message, not take an offset, so that one is near, not exact).
+  keepBottom(width, cx) {
+    if (width === this.chatW) return;
+    const first = this.chatW == null;
+    this.chatW = width;
+    if (first || !this.listLen) return;
+    if (this.pinned) this.toEnd(3);
+    else this.scroll.scroll_to_item(Math.max(0, Math.min(this.listLen - 1, Math.ceil(this.bottomAt * this.listLen) - 1)));
+    cx.notify();
   }
 
   endDrag() {
@@ -2490,6 +2504,12 @@ export default class Tasks extends View {
     // Scroll to a marker after the last message: revealing a tall last message would stop at its top.
     // The message on its way, or gone but not yet read back (see send), in the chat it was for.
     const going = [...this.sent.map((g) => ({ ...g, gone: true })), ...this.outbox].filter((g) => g.to === this.to);
+    this.listLen = items.length + this.held.length + going.length + 1; // the scroll's children, its end marker last
+    // What sits at the bottom of the chat's window, from the last layout: a change of width (a pull request opening
+    // beside it, the line between them dragged) re-wraps every message, and the same offset from the top would then
+    // show something higher up. Kept here, before the new width is laid out, for keepBottom to restore.
+    { const p = this.scroll, ch = p.content_size().height;
+      this.pinned = this.atBottom(); this.bottomAt = ch > 0 ? Math.min(1, (p.offset().y + p.viewport_size().height) / ch) : 1; }
     if (!this.atEnd && items.length) { this.scroll.scroll_to_item(items.length + this.held.length + going.length); this.atEnd = true; }
     const clock = (ts) => { // local time, as the terminal shows it
       const d = new Date(ts ?? "");
