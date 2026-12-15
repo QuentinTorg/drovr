@@ -14,7 +14,15 @@ export async function handleLink({ link, source }) {
     const r = await exec("drovr", ["ls", "--json"], { on, timeout: 8000 });
     const d = r.code === 0 ? JSON.parse(r.stdout) : null;
     const tasks = Array.isArray(d) ? d : d?.tasks ?? [];
-    prs = tasks.find((t) => (t.prs ?? []).some((p) => p.url === url))?.prs ?? [];
+    const task = tasks.find((t) => (t.prs ?? []).some((p) => p.url === url));
+    prs = task?.prs ?? [];
+    // A task's own PR: beside that task's chat (main.js's askPR and the task list's open request), not over it all.
+    if (task) {
+      const at = Date.now();
+      setShared(`drovr-showpr:${on ?? ""}:${task.id}`, { url, at });
+      setShared("drovr-opentask", { id: task.id, on, at, url });
+      return "handled";
+    }
   } catch {}
   try {
     const before = shared("drovr-pr-dialog");
