@@ -6,7 +6,7 @@
 // The data is `drovr ls --json`, asked of this computer and every connected machine.
 
 import { View, div, image, svg, list } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, ScrollHandle, Popover, Scrollbar } from "gpui-base";
+import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, ScrollHandle, Popover } from "gpui-base";
 import { exec, spaces, machines, focused, run, theme, window, checking, props, panes, terminals, terminalRows, shared, setShared, settings, layout, openOverlay, closeOverlay, home } from "herdr";
 
 const EVERY = 4000; // ms between looks; reading the records costs no model call
@@ -851,8 +851,6 @@ export default class Tasks extends View {
       .child(btn("pr-close", "×", close));
     const note = (text, col = c.dim) => div().px(16).py(12).text_size(13).text_color(col).child(text);
     if (!d) return v_flex().size_full().bg(c.background).child(bar).child(note(this.prErr ? `GitHub could not be reached: ${this.prErr}` : "Fetching it…", this.prErr ? c.blocked : c.dim));
-    // Two views: what it is (a plain scroll, links live) and its diff (a list drawing only the rows on screen, which
-    // allows no handlers in them: so nothing to click there).
     // Drawn as the phone page draws it (web/index.html): GitHub's colours for its states, cards with a header strip,
     // round status icons.
     const GH = { ok: "#238636", bad: "#da3633", wait: "#9e6a03", merged: "#8957e5", draft: "#6e7681" };
@@ -949,11 +947,17 @@ export default class Tasks extends View {
       const rows = diffRows(d.diff ?? []);
       this.prFiles = [];
       for (const r of rows) if (r.kind === "file") this.prFiles.push({ ...r, rows: [] }); else this.prFiles.at(-1)?.rows.push(r);
-      this.prFolded = new Set();
-      let open = 0;
-      for (const f of this.prFiles) { if (f.rows.length >= 300 || open + f.rows.length > 1000) this.prFolded.add(f.path); else open += f.rows.length; }
+      // Fetched again (↻, or after a merge or update): what you folded or opened stays so; a new PR starts afresh.
+      if (this.prFoldsFor !== url) {
+        this.prFoldsFor = url;
+        this.prFolded = new Set();
+        this.prShown = {};
+        let open = 0;
+        for (const f of this.prFiles) { if (f.rows.length >= 300 || open + f.rows.length > 1000) this.prFolded.add(f.path); else open += f.rows.length; }
+      }
     }
-    const folded = this.prFolded, dfiles = this.prFiles;
+    const folded = this.prFolded, dfiles = this.prFiles, shown = this.prShown;
+    const STEP = 400; // a file's lines drawn at a time: a huge one (a lockfile) opened whole would stall the view
     const tint = (col, a) => (/^#[0-9a-f]{6}$/i.test(col) ? col + a : col);
     const num = (n, bg) => div().w(44).flex_none().pr(8).text_right().text_color(c.dim).when(!!bg, (x) => x.bg(bg)).child(n === "" || n == null ? "" : String(n));
     const STATUS = { added: ["Added", GH.ok], deleted: ["Deleted", GH.bad], renamed: ["Renamed", GH.draft] };
@@ -973,7 +977,8 @@ export default class Tasks extends View {
         .child(r.kind === "@" || r.kind === "note" ? div().pl(4).pr(12).child(r.text) : lineText(r));
     };
     const fileDiff = (f, i) => {
-      const shut = folded.has(f.path), longest = f.rows.reduce((m, r) => Math.max(m, (r.text ?? "").length), 0);
+      const shut = folded.has(f.path), upto = shown[f.path] ?? STEP, part = f.rows.slice(0, upto);
+      const longest = part.reduce((m, r) => Math.max(m, (r.text ?? "").length), 0);
       return v_flex().id(`pr-fd-${i}`).mx(16).mt(12).rounded(10).border_1().border_color(c.border).overflow_hidden()
         .child(h_flex().id(`pr-fh-${i}`).px(12).py(7).gap(8).items_center().bg(c.chrome).text_size(12.5).cursor_pointer()
           .when(!shut, (x) => x.border_b_1().border_color(c.border))
@@ -986,7 +991,10 @@ export default class Tasks extends View {
           .child(blocks(f.add, f.del)))
         .when(!shut, (x) => x.child(div().id(`pr-fx-${i}`).w_full().overflow_x_scrollbar()
           .child(v_flex().min_w(Math.max(300, longest * 7.3 + 110)).font_family("monospace").text_size(12).whitespace_nowrap()
-            .children(f.rows.length ? f.rows.map(line) : [line({ kind: "note", text: "No text changes" })]))));
+            .children(f.rows.length ? part.map(line) : [line({ kind: "note", text: "No text changes" })])))
+          .when(f.rows.length > upto, (x) => x.child(div().id(`pr-fm-${i}`).px(12).py(6).border_t_1().border_color(c.border).text_size(12).text_color(c.accent)
+            .cursor_pointer().hover((y) => y.underline()).on_click((_e, cx) => { shown[f.path] = upto + STEP; cx.notify(); })
+            .child(`Show ${Math.min(STEP, f.rows.length - upto)} more of ${f.rows.length - upto} lines`))));
     };
     const fileDiffs = () => {
       const out = dfiles.map(fileDiff);
@@ -994,17 +1002,21 @@ export default class Tasks extends View {
       if (d.diffError) out.push(div().px(16).pt(10).text_size(12).text_color(c.blocked).child(`The diff could not be fetched: ${d.diffError}`));
       return out;
     };
-    // A file picked in the Files list opens and comes into view: its card is a direct child of the overview's scroll,
-    // after the parts above it.
-    if (this.prJump) {
-      const at = dfiles.findIndex((f) => f.path === this.prJump);
-      if (at >= 0) {
-        folded.delete(this.prJump);
-        const above = 1 + (d.body ? 1 : 0) + (d.state === "OPEN" ? 1 : 0) + 2;
-        this.prOverScroll?.scroll_to_item(above + at);
-      }
-      this.prJump = null;
-    }
+    // A file picked in the Files list opens and its card's top comes into view. The scroll can only reveal a child with
+    // the least movement, which for a card taller than the screen below it shows the card's end; from the bottom, though,
+    // revealing it scrolls up to its top. So: to the last card, then to this one. (Each card is a direct child of the
+    // overview's scroll, after the parts above it.) One past the diff's cut: on GitHub.
+    const goFile = (path, cx) => {
+      const at = dfiles.findIndex((f) => f.path === path);
+      if (at < 0) { openUrl(`${d.url ?? url}/files`, cx); return; }
+      folded.delete(path);
+      const above = 1 + (d.body ? 1 : 0) + (d.state === "OPEN" ? 1 : 0) + 2;
+      cx.notify();
+      cx.spawn(async (cx) => {
+        await cx.sleep(30); this.prOverScroll?.scroll_to_item(above + dfiles.length - 1); cx.notify();
+        await cx.sleep(60); this.prOverScroll?.scroll_to_item(above + at); cx.notify();
+      });
+    };
     const overview = () => v_flex().id("pr-overview").flex_1().min_h(0).overflow_y_scrollbar().pb(16).when(!!this.prOverScroll, (x) => x.track_scroll(this.prOverScroll))
       .child(v_flex().px(16).pt(14).gap(8)
         .child(div().text_size(19).font_semibold().text_color(c.foreground).child(`${d.title}  `).child(div().text_color(c.dim).child(`#${d.number}`)))
@@ -1036,7 +1048,7 @@ export default class Tasks extends View {
         // A click goes to the file in the diff.
         return h_flex().id(`pr-file-${i}`).px(12).py(5).gap(8).items_center().text_size(12.5).cursor_pointer().hover((x) => x.bg(c.hover))
           .when(i < files.length - 1, (x) => x.border_b_1().border_color(c.border))
-          .on_click((_e, cx) => { this.prJump = f.path; cx.notify(); })
+          .on_click((_e, cx) => goFile(f.path, cx))
           .child(h_flex().flex_1().min_w(0).child(div().min_w(0).truncate().text_color(c.dim).child(parts.length ? `${parts.join("/")}/` : "")).child(div().flex_none().text_color(c.foreground).child(name)))
           .child(div().flex_none().text_color(c.done).child(`+${f.additions}`)).child(div().flex_none().text_color(c.blocked).child(`−${f.deletions}`))
           .child(blocks(f.additions, f.deletions));
@@ -2290,8 +2302,8 @@ export default class Tasks extends View {
   showPR(url, cx) {
     if (this.pr?.url === url) return;
     this.pr = { url, on: this.view.on ?? null, prs: this.task?.prs ?? [] };
-    Object.assign(this, { prData: null, prErr: null, prTab: "overview", prConfirm: false, prAdmin: false, prActErr: null,
-      prReady: undefined, prUnknownRetried: false, prChecksOpen: false, prJump: null, prActing: null, prBusy: false });
+    Object.assign(this, { prData: null, prErr: null, prConfirm: false, prAdmin: false, prActErr: null,
+      prReady: undefined, prUnknownRetried: false, prChecksOpen: false, prActing: null, prBusy: false });
     this.prOverScroll?.scroll_to_item(0); // a PR starts at its top, not where the last one was left
     cx.spawn(async (cx) => this.loadPR(cx));
     cx.notify();
