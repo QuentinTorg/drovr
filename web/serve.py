@@ -529,7 +529,13 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(data)
                 return
             if url.path == "/api/term/live":
-                return self.stream_live(q.get("task"), self.target(q.get("task"), q.get("to")))
+                size = None
+                if q.get("cols") and q.get("rows"):  # the phone's own size, asked for (see stream_live)
+                    try:
+                        size = (max(20, min(int(q["cols"]), 300)), max(5, min(int(q["rows"]), 200)))
+                    except ValueError:
+                        return self.reply(400, {"error": "cols and rows are numbers"})
+                return self.stream_live(q.get("task"), self.target(q.get("task"), q.get("to")), size)
             if url.path == "/api/tasks":
                 states = terminals()
                 with held_lock:
@@ -779,12 +785,13 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, RuntimeError, TypeError) as e:
             self.reply(400, {"error": str(e)})
 
-    def stream_live(self, tid, to):
+    def stream_live(self, tid, to, size=None):
         """The terminal itself, as server-sent events, for the page's xterm.js: its size ("size" events, before the
         paint at that size and whenever it changes) and its output as it is drawn (base64, in order: a first paint of
         the whole screen, then what changes). Herdr's watch-only attach: this can never type into the terminal or
         resize it, and it is drawn at the terminal's own size, colors and all, so a full-screen program (a TUI) shows
-        as it is. Ends after a while, or when the agent or the shell has gone; the page reconnects."""
+        as it is. With a `size` (cols, rows), the one exception: it sizes the terminal to the phone while it lasts.
+        It still never types. Ends after a while, or when the agent or the shell has gone; the page reconnects."""
         proc, started = None, False
         try:
             # Unbuffered: select() then sees every byte that has come, none held in Python's buffer.
@@ -793,8 +800,11 @@ class Handler(BaseHTTPRequestHandler):
             info = core.call("terminal.get", {"terminal": to})
             if not isinstance(info.get("cols"), int) or not isinstance(info.get("rows"), int):
                 raise CoreError("Herdr gave no size for it")
-            # With history: the last lines that scrolled by come first, as the text view had them.
-            att = core.call("terminal.attach", {"terminal": to, "cols": info["cols"], "rows": info["rows"], "observe": True,
+            # With history: the last lines that scrolled by come first, as the text view had them. With a size (the
+            # phone's "phone size"), as a viewer that sizes the terminal: it takes that size, for every viewer, while
+            # this stream lasts, and Herdr puts the size it had back once it ends, however it ends. Otherwise watch-only.
+            cols, rows = size or (info["cols"], info["rows"])
+            att = core.call("terminal.attach", {"terminal": to, "cols": cols, "rows": rows, "observe": size is None,
                                                 "resize_notifications": True, "history": STREAM_LINES})
             channel = att["channel"]
             # A phone that stops reading without going away: the write gives up rather than holding this thread.
@@ -806,7 +816,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()
             # The size first: a resize frame comes before the first paint too, but a core that sends none still has one.
-            self.wfile.write(f"event: size\ndata: {json.dumps({'cols': info['cols'], 'rows': info['rows']})}\n\n".encode())
+            # The size it is drawn at: its own, or the one asked for (Herdr tells no viewer of a resize it made itself).
+            self.wfile.write(f"event: size\ndata: {json.dumps({'cols': cols, 'rows': rows})}\n\n".encode())
             self.wfile.flush()
             quiet, checked, end = time.time(), time.time(), time.time() + 1800
             while time.time() < end:
