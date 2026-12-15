@@ -88,7 +88,7 @@ def terminals():
         return {}
     states = {}
     for t in ts:
-        if "/" in str(t.get("address", "")):  # another machine's ("qt-desktop/t74"): its names are this one's too
+        if "/" in str(t.get("address", "")):  # another machine's ("desk/t74"): its names are this one's too
             continue
         state = t.get("status")
         if state == "working" and t.get("agent") == "claude-code":  # ls leaves out the message
@@ -386,7 +386,7 @@ def repo_image(tid, url):
             if hit[1] is None:  # failed lately: each try is several calls to GitHub, so not again for a while
                 raise RuntimeError("could not fetch the image")
             return hit[1], hit[2]
-    # A branch's name may have slashes in it (qtorgerson/x), so where it ends and the file's path starts is tried
+    # A branch's name may have slashes in it (yourname/x), so where it ends and the file's path starts is tried
     # from the shortest name on, as GitHub does.
     for cut in range(1, min(len(segs), 6)):
         ref, path = "/".join(segs[:cut]), "/".join(quote(x, safe="") for x in segs[cut:])

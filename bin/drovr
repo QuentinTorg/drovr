@@ -62,7 +62,7 @@ DEFAULTS = {
     "merge": False,      # new tasks start with the orchestrator allowed to merge
     "method": "squash",  # how it merges: squash, merge or rebase
     "cycles": 4,         # review rounds in a row without the person before they are flagged anyway
-    "prefix": "",        # put before a new task's branch name, for example "qtorgerson/"
+    "prefix": "",        # put before a new task's branch name, for example "yourname/"
     "agent": "codex",         # what a task's agents run unless told otherwise: codex or claude
     "orchestrator": "codex",  # what the orchestrator runs (takes effect when it next starts)
     "summary": "codex",       # what writes drovr's status summaries and catch-ups
@@ -266,7 +266,7 @@ def all_tasks():
 
 
 def here_terminals():
-    """hc's live terminals on this machine. hc also lists other machines' (as "qt-desktop/t74"), which share the names
+    """hc's live terminals on this machine. hc also lists other machines' (as "desk/t74"), which share the names
     drovr gives its own, such as drovr-orchestrator: taking one for this machine's adopted or killed the other's."""
     return [t for t in (hc_json("ls") or {}).get("terminals", []) if "/" not in str(t.get("address", ""))]
 
@@ -2549,8 +2549,8 @@ _logins = {}
 
 
 def gh_login(host="github.com"):
-    """The account gh acts as on a GitHub server, or None if it can't say. Per server: you may be QuentinTorg on
-    github.com and someone else on an enterprise server, and asking only github.com turned down all your PRs there."""
+    """The account gh acts as on a GitHub server, or None if it can't say. Per server: you may be one account on
+    github.com and another on an enterprise server, and asking only github.com turned down all your PRs there."""
     if host not in _logins:  # only an answer is kept: a server not reachable yet is asked again next time
         with contextlib.suppress(subprocess.TimeoutExpired):
             r = sh("gh", "api", "user", "--hostname", host, "-q", ".login", check=False, timeout=30)
