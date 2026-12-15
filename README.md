@@ -26,7 +26,7 @@ After a reboot, `drovr orchestrator` brings it back up in its last session (`--f
 
 Records live in `~/.local/state/drovr/tasks/`. Anything can read them: a Herdr mod, an orchestrator, a script.
 
-How you work is plain text: copy `prompts/guidance.md` to `~/.config/drovr/guidance.md` and edit it. Add something for one task with `drovr guide <task> "..."`.
+How you work is plain text in `~/.config/drovr/guidance.md`, in three sections (start from `prompts/guidance.md`), also editable in the panel's settings. drovr adds its own part: when you're involved, from each task's review and merge switches, and how the work is done. Add something for one task with `drovr guide <task> "..."`.
 
 By default every finished piece of work comes to you. Per task you can switch on the review loop (`drovr allow <task> review`) and merging (`drovr allow <task> merge`); `--off` switches back. The app panel has the same two checkboxes.
 
