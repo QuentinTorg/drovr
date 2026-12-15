@@ -115,6 +115,12 @@
   .term .xt { padding:6px 8px; width:max-content; min-width:100%; box-sizing:border-box; }
   .term .xt[hidden], .term #screen[hidden] { display:none; }
   .term.live { overflow-x:auto; }
+  .term { position:relative; }
+  /* Fit the whole width, or back to readable: over the terminal's top right corner, staying there as it scrolls. */
+  .term .fitbtn { position:sticky; float:right; top:6px; right:6px; margin:6px 6px -40px 0; z-index:2; width:34px; height:34px; border-radius:8px;
+    display:flex; align-items:center; justify-content:center; background:rgba(40,45,54,.85); color:var(--muted); }
+  .term .fitbtn.on { background:var(--accent); color:#0b1020; }
+  .term .fitbtn[hidden] { display:none; }
   /* Its text can be selected and copied with a long press, as in the text view (xterm.js turns that off). */
   .term .xt .xterm, .term .xt .xterm-rows { -webkit-user-select:text; user-select:text; }
   .keys { display:flex; gap:6px; overflow-x:auto; padding:6px 10px; background:var(--panel); border-top:1px solid var(--line); scrollbar-width:none; }
@@ -560,7 +566,11 @@ function termEl() {
   if (!S.termEl) {
     S.termEl = document.createElement("div");
     S.termEl.className = "scroll term";
-    S.termEl.innerHTML = '<div id="screen"></div><div class="xt" hidden></div>';
+    S.termEl.innerHTML = '<button type="button" class="fitbtn" hidden title="fit the whole width"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M1 5V1h4M11 1h4v4M15 11v4h-4M5 15H1v-4"/></svg></button><div id="screen"></div><div class="xt" hidden></div>';
+    S.termEl.querySelector(".fitbtn").addEventListener("click", (ev) => {
+      ev.stopPropagation(); // not a tap on the terminal (which brings the keyboard up in keys mode)
+      fitAll = !fitAll; localStorage.termFit = fitAll ? "1" : "0"; fitLive();
+    });
     // Keys mode, the box out of sight: a tap anywhere on the terminal brings the keyboard up, as in a terminal app;
     // not when the tap ended a text selection (copying). On the element itself: iOS sends a tap on a plain element
     // as a click only to listeners on its own path, short of the document.
@@ -639,11 +649,16 @@ function showLive(on) {
 // The font size whose cells fill the view's width with the terminal's columns, between 6 and 13 px; narrower than that
 // fits, it pans sideways.
 const CELL = (() => { const c = document.createElement("canvas").getContext("2d"); c.font = "100px ui-monospace, Menlo, monospace"; return c.measureText("W").width / 100 || 0.6; })();
+// Or, with the fit button on (kept on this phone), the whole width at once however small: a terminal sized on the
+// desktop (a TUI laid out for 200 columns) seen whole, as it is there.
+let fitAll = localStorage.termFit === "1";
 function fitLive() {
   if (!live?.term || !S.termEl) return;
   const room = S.termEl.clientWidth - 16;
-  const size = Math.max(6, Math.min(13, Math.floor((room / (live.cols * CELL)) * 4) / 4));
+  const size = Math.max(fitAll ? 1 : 6, Math.min(13, Math.floor((room / (live.cols * CELL)) * 4) / 4));
   if (live.term.options.fontSize !== size) live.term.options.fontSize = size;
+  const b = S.termEl.querySelector(".fitbtn");
+  if (b) { b.classList.toggle("on", fitAll); b.hidden = !fitAll && size > 6; } // nothing to fit while it fits anyway
 }
 window.addEventListener("resize", fitLive);
 function closeLive() { live?.es.close(); live?.term?.dispose(); live = null; }
