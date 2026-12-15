@@ -1020,7 +1020,7 @@ function renderChat() {
     S.defaultAgent = null; api("/api/settings").then((j) => { S.defaultAgent = j.agent ?? "codex"; renderChat(); }).catch(() => {});
   }
   const html = `
-    <header><button class="pill back" data-act="back">‹ Tasks</button><h1>${esc(shells ? `Shells${r.on ? ` · ${r.on}` : ""}` : r.task === "orchestrator" ? "Orchestrator" : t?.name ?? r.task)}</h1></header>
+    <header><button class="pill back" data-act="back">‹ Tasks</button><h1>${esc(shells ? `Shells · ${r.on ?? S.shells.find((m) => !m.on)?.name ?? "this computer"}` : r.task === "orchestrator" ? "Orchestrator" : t?.name ?? r.task)}</h1></header>
     <div class="tabs">
       ${agents.map((a) => `<button class="tab ${a.role === role ? "on" : ""}" data-act="tab" data-role="${esc(a.role)}">${esc(a.label ?? a.role)}<span class="st">${esc(a.state ?? "")}</span></button>`).join("")}
       ${shells ? `<button class="tab" data-act="newshell" data-on="${esc(r.on ?? "")}" title="a new shell"${S.opening ? " disabled" : ""}>+</button>`
