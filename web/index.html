@@ -512,7 +512,7 @@ function chatAgents(r) {
 
 // The tab a chat shows: the one in the address, else the author, else the first live agent. Everything that acts on
 // "this agent" (screen, keys, held messages) must use the same choice as the drawing.
-const shownRole = (r) => r.role ?? (chatAgents(r).find((a) => a.role === "author") ?? chatAgents(r)[0])?.role;
+const shownRole = (r) => (r.task === ":shells" && !chatAgents(r).some((a) => a.role === r.role) ? null : r.role) ?? (chatAgents(r).find((a) => a.role === "author") ?? chatAgents(r)[0])?.role;
 // Whose chat to fetch: the orchestrator's on its tab, else the task's. Before the task list has come, the task's
 // agents aren't known and the default tab would look like the orchestrator's.
 const chatKey = (r) => (r.task === "orchestrator" || (shownRole(r) === "orchestrator" && S.tasks.some((t) => t.id === r.task)) ? "orchestrator" : r.task);
@@ -1197,10 +1197,17 @@ function grow(el) {
 
 // ---------- loading ----------
 
+// The machines' shells, asked on their own and not waited for: a slow machine holds up only its Shells buttons.
+let shellsAsked = false;
+async function loadShells() {
+  if (shellsAsked) return;
+  shellsAsked = true;
+  try { S.shells = (await api("/api/shells")).machines; render(); } catch {}
+  shellsAsked = false;
+}
 async function loadTasks() {
   try {
-    const [j, sh] = await Promise.all([api("/api/tasks"), api("/api/shells").catch(() => null)]);
-    if (sh) S.shells = sh.machines;
+    const j = await api("/api/tasks");
     S.tasks = j.tasks; S.orch = j.orchestrator; S.held = j.held; S.err = null;
     // The first time on this phone, everything so far counts as seen; after that a new task is seen as it appears,
     // and it is the news after that which marks it. The task whose chat is open is seen as its news arrives.
@@ -1243,6 +1250,7 @@ function fitPRs() {
 window.addEventListener("resize", fitPRs);
 
 async function tick() {
+  loadShells();
   await Promise.all([loadTasks(), loadChat()]);
   render();
 }
@@ -1300,7 +1308,7 @@ document.addEventListener("click", async (ev) => {
       S.opening = true; S.err = null; render();
       try {
         const j = await api("/api/shells/new", { on: d.on || null });
-        await loadTasks();
+        S.shells = (await api("/api/shells")).machines;
         nav(shellsHash(d.on || null, j.terminal), inChat(route()));
       } catch (e) { S.err = e.message; }
       S.opening = false; render(); break;
@@ -1596,7 +1604,7 @@ function attach(file) {
     if (!S.attach.includes(a)) return; // already dropped by leaving the chat: its marker went then, and this is another chat
     S.attach = S.attach.filter((x) => x !== a); S.err = e.message;
     const box = $("#box"); if (box) { box.value = unmark(box.value, a.mark); grow(box); } // not left to go out as text
-    unmarkSaved(a.mark); // nor in the chat's message kept while the terminal is shown
+    if (S.boxes.chat) S.boxes.chat = unmark(S.boxes.chat, a.mark); // nor in the chat's message kept while a shell is shown
     renderChat();
   });
   S.attach.push(a); renderChat();
@@ -1626,12 +1634,14 @@ document.addEventListener("paste", (ev) => {
 
 // Arriving anywhere draws it afresh, from the top: the pull request, issue and file views share a container, and each
 // one's "already drawn" and "keep your place" checks would otherwise take what another view left there for its own.
-// A marker taken out of every message kept aside while a terminal was shown (see "term"), whichever chat it was for.
-function unmarkSaved(mark) { for (const k of Object.keys(S.boxes)) if (k.endsWith(":chat")) S.boxes[k] = unmark(S.boxes[k], mark); }
 function routed() {
-  // The box's text carries over to where you go, but its images don't: their markers stay behind with them.
+  // The box's text carries over to where you go, but its images don't: their markers stay behind with them. Not
+  // between a chat and a shell: a message half-written to an agent would run as a command, and a command (a password,
+  // say) would go to an agent. Each waits for you on its own side.
   const box = $("#box");
-  for (const a of S.attach) { if (box) box.value = unmark(box.value, a.mark); unmarkSaved(a.mark); }
+  for (const a of S.attach) { if (box) box.value = unmark(box.value, a.mark); if (S.boxes.chat) S.boxes.chat = unmark(S.boxes.chat, a.mark); }
+  const kind = route() ? (route().task === ":shells" ? "shell" : "chat") : null, was = S.term ? "shell" : "chat"; // S.term: still the view left
+  if (box && kind && kind !== was) { S.boxes[was] = box.value.replaceAll(ZW, ""); box.value = S.boxes[kind] ?? ""; delete S.boxes[kind]; }
   S.prDrawn = S.issueDrawn = S.fileDrawn = S.prShown = S.issueShown = null; if (route()?.task && route().task !== ":shells") markSeen(route().task); S.attach.forEach((a) => URL.revokeObjectURL(a.url)); S.attach = []; S.chat = []; S.screen = ""; S.err = null; S.chatHtml = null; S.term = route()?.task === ":shells"; render();
   tick(); if (S.term) loadScreen(); }
 window.addEventListener("popstate", routed);

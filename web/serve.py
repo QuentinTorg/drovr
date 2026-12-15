@@ -91,54 +91,97 @@ def terminals():
 
 
 # Plain shells, no task's: the terminals in each machine's "Shells" space, as the desktop panel's Shells buttons open
-# them. The space is found by name where Herdr has placed its terminals ("where": "Shells / 2"), and by id for one
-# made from here, which carries drovr's own id until the panel names it.
+# them. A space is a Shells space once Herdr has placed one of its shells there ("where": "Shells / 2"; a terminal
+# with a name is drovr's, never a plain shell) or drovr made it (drovr's own id, until the panel names it). Its id is
+# then remembered, and its shells are listed by that label too, since a shell just opened has no "where" until
+# Herdr places it, and none at all while no Herdr window is open.
 SHELLS = "Shells"
 SHELLS_ID = "drovr-shells"
+shell_spaces = {}  # machine (None: this one) -> the Shells space's id there, as learned
+
+
+def hc_ls(*args):
+    code, out, _ = run("hc", "ls", "--json", *args, timeout=15)
+    try:
+        return json.loads(out).get("terminals", []) if code == 0 else []
+    except (ValueError, AttributeError):
+        return []
+
+
+def machine_of(addr):
+    return addr.split("/")[0] if "/" in addr else None
+
+
+def placed(t):
+    """A shell Herdr shows in a Shells space: by where it is, and not one of drovr's (those have names)."""
+    return str(t.get("where") or "").startswith(SHELLS + " / ") and not t.get("name")
+
+
+def labels(addr):
+    code, out, _ = run("hc", "get", "--json", addr, timeout=15)
+    try:
+        return json.loads(out).get("labels") or {} if code == 0 else None
+    except (ValueError, AttributeError):
+        return None
 
 
 def shells():
     """Each machine hc reaches (None: this one) and the shells on it: [{on, shells: [{terminal, tab, state}]}]."""
-    def ls(*args):
-        code, out, _ = run("hc", "ls", "--json", *args, timeout=15)
-        try:
-            return json.loads(out).get("terminals", []) if code == 0 else []
-        except (ValueError, AttributeError):
-            return []
     code, out, _ = run("hc", "machine", "ls", timeout=15)
     try:
         ms = [m["name"] for m in json.loads(out).get("machines", []) if m.get("state") == "connected"] if code == 0 else []
     except (ValueError, AttributeError, KeyError, TypeError):
         ms = []
-    found = {t["address"]: t for t in ls() if str(t.get("where") or "").startswith(SHELLS + " / ")}
-    found.update({t["address"]: t for t in ls("--label", f"herdr.space={SHELLS_ID}") if t["address"] not in found})
+    found = {t["address"]: t for t in hc_ls() if placed(t)}
+    for addr in found:  # each machine's Shells space id, read once from one of its shells
+        on = machine_of(addr)
+        if on not in shell_spaces and (lb := labels(addr)) and lb.get("herdr.space"):
+            shell_spaces[on] = lb["herdr.space"]
+    for sid in {SHELLS_ID, *shell_spaces.values()}:
+        for t in hc_ls("--label", f"herdr.space={sid}"):
+            on = machine_of(t["address"])
+            if t["address"] not in found and not t.get("name") and (sid == SHELLS_ID or shell_spaces.get(on) == sid):
+                found[t["address"]] = t
     machines = {None: [], **{m: [] for m in ms}}
     for addr, t in found.items():
         if t.get("state") not in (None, "live"):
             continue
-        on = addr.split("/")[0] if "/" in addr else None
         where = str(t.get("where") or "")
-        machines.setdefault(on, []).append({"terminal": addr, "tab": where[len(SHELLS) + 3:] if where.startswith(SHELLS + " / ") else "new",
-                                            "state": t.get("status")})
+        machines.setdefault(machine_of(addr), []).append(
+            {"terminal": addr, "tab": where[len(SHELLS) + 3:] if where.startswith(SHELLS + " / ") else "new", "state": t.get("status")})
     for v in machines.values():
-        v.sort(key=lambda x: (int(re.sub(r"\D", "", x["terminal"].split("/")[-1]) or 0)))  # opened order
+        v.sort(key=lambda x: int(re.sub(r"\D", "", x["terminal"].split("/")[-1]) or 0))  # opened order
     return [{"on": on, "shells": v} for on, v in machines.items()]
+
+
+def is_shell(addr):
+    """Whether this one terminal is a live shell in a Shells space: one hc call, for each key typed into it. None when
+    hc can't say right now."""
+    code, out, _ = run("hc", "get", "--json", addr, timeout=15)
+    try:
+        t = json.loads(out) if code == 0 else None
+    except ValueError:
+        t = None
+    if not isinstance(t, dict):
+        return None
+    lb = t.get("labels") or {}
+    if t.get("state") != "live" or t.get("name"):
+        return False
+    sid = lb.get("herdr.space")
+    return str(lb.get("where") or "").startswith(SHELLS + " / ") or sid == SHELLS_ID or (sid is not None and shell_spaces.get(machine_of(addr)) == sid)
 
 
 def new_shell(on):
     """A shell in that machine's Shells space, in a tab of its own, starting in that machine's home. Its address."""
-    ms = shells()
-    mine = next((m for m in ms if m["on"] == on), None)
+    mine = next((m for m in shells() if m["on"] == on), None)  # also learns the space's id
     if mine is None:
         raise ValueError("not a machine this computer reaches")
-    space = SHELLS_ID
-    for sh in mine["shells"]:  # the space Herdr already has, by its id
-        code, out, _ = run("hc", "get", "--json", sh["terminal"], timeout=15)
-        try:
-            space = json.loads(out)["labels"]["herdr.space"] if code == 0 else space
-            break
-        except (ValueError, KeyError, TypeError):
-            continue
+    space = shell_spaces.get(on)
+    if not space:
+        # With shells there whose space couldn't be read, a new space would be a second "Shells": refused instead.
+        if any(sh["tab"] != "new" for sh in mine["shells"]):
+            raise RuntimeError("couldn't tell which space the shells are in; try again")
+        space = SHELLS_ID
     args = ["run", "--bg", "--json", "--no-parent", "--no-notify", "--keep",
             "--label", f"herdr.space={space}", "--label", f"herdr.tab=drovr-shell-{secrets.token_hex(4)}"]
     # Another machine's starts in its home already; this one's would start where drovr-web runs.
@@ -722,7 +765,10 @@ class Handler(BaseHTTPRequestHandler):
                 code, out, _ = run("hc", "read", to, "--lines", str(STREAM_LINES), timeout=15)
                 if time.time() - checked > 5:
                     checked = time.time()
-                    self.target(tid, to)  # raises once it is no longer one of the task's running agents
+                    try:
+                        self.target(tid, to)  # raises once it is no longer one of the task's running agents
+                    except RuntimeError:
+                        pass  # couldn't say just now (hc slow): asked again next time, the stream kept
                 if code != 0:
                     break
                 new = out.rstrip().split("\n")
@@ -745,7 +791,10 @@ class Handler(BaseHTTPRequestHandler):
         if to == ORCH:
             return ORCH
         if tid == ":shells":
-            if not any(sh["terminal"] == to for m in shells() for sh in m["shells"]):
+            ok = is_shell(str(to))
+            if ok is None:
+                raise RuntimeError("couldn't check that shell just now")
+            if not ok:
                 raise ValueError("not one of the shells")
             return to
         t = task(str(tid)) if tid else None
