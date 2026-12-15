@@ -67,6 +67,8 @@ mkdir -p "$app/mods/drovr"
 cp "$here/mod/main.js" "$here/mod/link.js" "$here/mod/mod.json" "$app/mods/drovr/"
 mkdir -p "$app/mods/drovr-pane"
 cp "$here/header/main.js" "$here/header/mod.json" "$app/mods/drovr-pane/"
+mkdir -p "$app/mods/drovr-toast"
+cp "$here/toast/main.js" "$here/toast/mod.json" "$app/mods/drovr-toast/"
 mkdir -p "$app/mods/drovr-bar"
 cp "$here/bar/main.js" "$here/bar/mod.json" "$app/mods/drovr-bar/"
 # A layout of your own: the shipped one with the agents list swapped for drovr's tasks, spaces kept below.
@@ -145,6 +147,13 @@ if tabs_at and not find(layout, "top-bar"):
 if find(layout, "spaces"):
     options["drovr_spaces"] = {"kind": "switch", "label": "Spaces list", "description": "Herdr's list of spaces, below the task list.",
                                "default": False, "set": {"on": {"spaces": {"hidden": False}}, "off": {"spaces": {"hidden": True}}}}
+# Notifications at the top right of the work area, not Herdr's bottom right over the chat's message box: Herdr hands
+# each to drovr-toast, which passes it to a block floating there (see toast/main.js).
+main = find(layout, "main")
+if main is not None:
+    layout["toast"] = "drovr-toast"
+    main["floating"] = [f for f in main.get("floating") or [] if f.get("id") != "toasts"] + [
+        {"id": "toasts", "content": {"mod": "drovr-toast"}, "edge": "top", "align": "end"}]
 # Ctrl-clicks in terminals go to drovr first (a pull request's link opens drovr's window for it; see mod/link.js).
 # Herdr adds a mod with link rules to a layout only the first time it sees it, and this file is made afresh, so drovr
 # is named here each time; link handlers someone added to the old file are kept after it.
