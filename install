@@ -67,6 +67,8 @@ mkdir -p "$app/mods/drovr"
 cp "$here/mod/main.js" "$here/mod/link.js" "$here/mod/mod.json" "$app/mods/drovr/"
 mkdir -p "$app/mods/drovr-pane"
 cp "$here/header/main.js" "$here/header/mod.json" "$app/mods/drovr-pane/"
+mkdir -p "$app/mods/drovr-bar"
+cp "$here/bar/main.js" "$here/bar/mod.json" "$app/mods/drovr-bar/"
 # A layout of your own: the shipped one with the agents list swapped for drovr's tasks, spaces kept below.
 python3 - "$app/layouts" <<'PY'
 import json, sys
@@ -118,6 +120,31 @@ for block in tab_blocks(layout):
     header["reveal"] = "always"
     header["position"] = "bottom"  # under the chat's box, and still there when an agent's live terminal fills the tab
     pane["lone"] = True  # a zoomed tab shows one pane: it still needs the switch
+# Herdr's tab row and its Spaces list: drovr's task list shows the same tasks and spaces, so by default both are put
+# away (a second list of them read as a different one). Each comes back with a switch in Settings > Look. Without the
+# tab row, drovr's bar keeps what else that row held (window buttons, Files, Changes, the sidebar's restore button).
+# Its block id outside drovr's own "drovr-<name>" spaces and tabs, as above: a block named like one took clicks as a
+# switch to it, and a task called "bar" would have one.
+def place_of(node, wanted):
+    for i, child in enumerate(node.get("children") or []):
+        if child.get("id") == wanted:
+            return node["children"], i
+        hit = place_of(child, wanted)
+        if hit:
+            return hit
+
+options = layout.setdefault("options", {})
+tabs_at = place_of(layout, "tabs")
+if tabs_at and not find(layout, "top-bar"):
+    kids, i = tabs_at
+    kids.insert(i + 1, {"id": "top-bar", "type": "block", "size": dict(kids[i].get("size") or {"px": 46}), "window_drag": True,
+                        "content": {"mod": "drovr-bar"}})
+    options["drovr_tabs"] = {"kind": "switch", "label": "Tab bar", "description": "Herdr's tabs along the top. The task list does their job.",
+                             "default": False, "set": {"on": {"tabs": {"hidden": False}, "top-bar": {"hidden": True}},
+                                                       "off": {"tabs": {"hidden": True}, "top-bar": {"hidden": False}}}}
+if find(layout, "spaces"):
+    options["drovr_spaces"] = {"kind": "switch", "label": "Spaces list", "description": "Herdr's list of spaces, below the task list.",
+                               "default": False, "set": {"on": {"spaces": {"hidden": False}}, "off": {"spaces": {"hidden": True}}}}
 # Ctrl-clicks in terminals go to drovr first (a pull request's link opens drovr's window for it; see mod/link.js).
 # Herdr adds a mod with link rules to a layout only the first time it sees it, and this file is made afresh, so drovr
 # is named here each time; link handlers someone added to the old file are kept after it.
