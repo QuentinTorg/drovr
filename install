@@ -64,7 +64,7 @@ if [ ! -f "$app/layouts/main.json" ]; then
     exit 0
 fi
 mkdir -p "$app/mods/drovr"
-cp "$here/mod/main.js" "$here/mod/mod.json" "$app/mods/drovr/"
+cp "$here/mod/main.js" "$here/mod/link.js" "$here/mod/mod.json" "$app/mods/drovr/"
 mkdir -p "$app/mods/drovr-pane"
 cp "$here/header/main.js" "$here/header/mod.json" "$app/mods/drovr-pane/"
 # A layout of your own: the shipped one with the agents list swapped for drovr's tasks, spaces kept below.
@@ -118,6 +118,15 @@ for block in tab_blocks(layout):
     header["reveal"] = "always"
     header["position"] = "bottom"  # under the chat's box, and still there when an agent's live terminal fills the tab
     pane["lone"] = True  # a zoomed tab shows one pane: it still needs the switch
+# Ctrl-clicks in terminals go to drovr first (a pull request's link opens drovr's window for it; see mod/link.js).
+# Herdr adds a mod with link rules to a layout only the first time it sees it, and this file is made afresh, so drovr
+# is named here each time; link handlers someone added to the old file are kept after it.
+try:
+    before = json.loads((layouts / "drovr.json").read_text()).get("link_handlers") or []
+except (OSError, ValueError, AttributeError):
+    before = []
+layout["link_handlers"] = ["drovr"] + [h for h in before + (layout.get("link_handlers") or []) if isinstance(h, str) and h != "drovr"]
+layout["link_handlers"] = list(dict.fromkeys(layout["link_handlers"]))
 (layouts / "drovr.json").write_text(json.dumps(layout, indent=2) + "\n")
 PY
 echo "task list -> layout 'drovr' (switch with ctrl-shift-l, or: herdr-app do layout.switch --name drovr)"
