@@ -36,6 +36,18 @@ def a_key(k):
 VERBS = {"park", "resume", "continue", "close", "allow", "attach"}
 
 
+def hc_read(to, *more, timeout=15):
+    """A terminal's screen, as text alone. Read as JSON: plain `hc read` ends with a note of its own when it couldn't
+    read everything ("[hc] incomplete: older output may be missing"), which would show as the terminal's last line."""
+    code, out, err = run("hc", "read", to, *more, "--json", timeout=timeout)
+    if code:
+        return code, "", err
+    try:
+        return 0, json.loads(out)["text"], err
+    except (ValueError, KeyError, TypeError):
+        return 1, "", "hc read gave no text"
+
+
 def run(*cmd, timeout=60):
     try:
         r = subprocess.run(cmd, text=True, capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL)
@@ -224,7 +236,7 @@ def codex(to):
 
 def send(to, text):
     # Claude shows some questions without hc counting it as blocked; typed text and Enter would answer them.
-    code, screen, _ = run("hc", "read", to, timeout=15)
+    code, screen, _ = hc_read(to)
     if code == 0 and "enter to confirm" in screen[-800:].lower() and not codex(to):  # any case: "Switch model?" says it lower
         return "it is showing a question; answer it in its terminal first"
     # Claude's model picker left open (a switch that failed): Enter there would save a model as the person's default.
@@ -517,7 +529,7 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/api/screen":
                 to = self.target(q.get("task"), q.get("to"))
                 lines = max(10, min(int(q.get("lines") or 40), 400))
-                code, out, err = run("hc", "read", to, "--lines", str(lines), timeout=15)
+                code, out, err = hc_read(to, "--lines", str(lines))
                 return self.reply(200, {"screen": out if code == 0 else ""})
             if url.path == "/api/pr":
                 # Only the named task's own pull requests: this page is not a way to read any URL.
@@ -762,7 +774,7 @@ class Handler(BaseHTTPRequestHandler):
         old, quiet, checked, end = [], time.time(), time.time(), time.time() + 600
         try:
             while time.time() < end:
-                code, out, _ = run("hc", "read", to, "--lines", str(STREAM_LINES), timeout=15)
+                code, out, _ = hc_read(to, "--lines", str(STREAM_LINES))
                 if time.time() - checked > 5:
                     checked = time.time()
                     try:
