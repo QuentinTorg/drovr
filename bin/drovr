@@ -157,6 +157,16 @@ def sh(*cmd, check=True, cwd=None, stdin=None, timeout=None):
     return r
 
 
+def hc_read(terminal, *more, timeout=15):
+    """A terminal's screen, as text alone ("" if it can't be read). Read as JSON: plain `hc read` ends with a note of
+    its own when it couldn't read everything ("[hc] incomplete: ..."), and it would be taken for the screen's last line."""
+    r = sh("hc", "read", terminal, *more, "--json", check=False, timeout=timeout)
+    try:
+        return json.loads(r.stdout)["text"] if r.returncode == 0 else ""
+    except (ValueError, KeyError, TypeError):
+        return ""
+
+
 def hc_json(*args):
     r = sh("hc", args[0], "--json", *args[1:], check=False)  # before any program arguments
     try:
@@ -547,7 +557,7 @@ def launch(name, cwd, space, tab, labels, cmd, agent=True, replace=False, trust=
     # Codex asks once per new folder whether to trust it; asking drovr to work there was the person's yes, so answer
     # it. (Claude's is answered before it starts, in its settings; see claude_trusts.)
     for _ in range(15 if trust else 0):
-        if "Trust this folder?" in sh("hc", "read", t["address"], check=False).stdout[-1500:]:
+        if "Trust this folder?" in hc_read(t["address"])[-1500:]:
             sh("hc", "keys", t["address"], "enter", check=False)
             break
         if ((hc_json("get", t["address"]) or {}).get("status") or {}).get("state") in ("working", "idle", "done"):
@@ -1711,7 +1721,7 @@ def asking(terminal):
     """Whether the terminal shows a question hc doesn't count as blocked (Claude's own popups, its model picker left
     open by a switch that failed): typing would answer it, and Enter in the picker would save a default."""
     try:
-        screen = sh("hc", "read", terminal, check=False, timeout=15).stdout
+        screen = hc_read(terminal)
     except subprocess.TimeoutExpired:
         return False
     # Any case: its questions say "Enter to confirm", its "Switch model?" warning "enter to confirm".
@@ -1776,7 +1786,7 @@ def footer(terminal):
     """What Claude shows under its prompt box: the line with its mode and background shells, then any background tasks
     it lists. Only that: hc read always gives the whole screen (--lines adds history above it), where earlier output
     could say anything. "" when there is no prompt box on screen (a question it is asking, say)."""
-    lines = sh("hc", "read", terminal, check=False, timeout=15).stdout.splitlines()
+    lines = hc_read(terminal).splitlines()
     box = max((i for i, x in enumerate(lines) if x.lstrip().startswith("❯")), default=None)
     rule = next((i for i in range(box + 1, len(lines)) if lines[i].strip() and not lines[i].strip().strip("─")), None) \
         if box is not None else None
@@ -1839,7 +1849,7 @@ def claude_switch(terminal, pick, want):
     hold the same words (an agent working on drovr prints them)."""
     keys = lambda *k: sh("env", "-u", "HC_TERMINAL_ID", "-u", "HC_TERMINAL_SOCKET", "hc", "keys", terminal, *k, check=False, timeout=15)
     # Its prompt is "❯" and a no-break space; read as a plain one.
-    screen = lambda *more: sh("hc", "read", terminal, *more, check=False, timeout=15).stdout.replace("\u00a0", " ")
+    screen = lambda *more: hc_read(terminal, *more).replace("\u00a0", " ")
     def bottom():
         lines = screen().splitlines()
         while lines and not lines[-1].strip():
@@ -2003,7 +2013,7 @@ def cmd_model(a):
         # Typed as the person would: called from inside an hc terminal (the orchestrator's, say), hc send marks the
         # text as from that terminal, and Codex then reads the command as a message instead of running it.
         said = f"Model changed to {pick['id']}" + (f" {want}" if want else "") + " "
-        seen = lambda: sh("hc", "read", terminal, "--lines", "200", check=False, timeout=15).stdout.count(said)
+        seen = lambda: hc_read(terminal, "--lines", "200").count(said)
         before = seen()  # an earlier switch to the same pick is still on screen
         r = sh("env", "-u", "HC_TERMINAL_ID", "-u", "HC_TERMINAL_SOCKET", "hc", "send", terminal, "--", f"/model {pick['id']}" + (f" --reasoning={want}" if want else ""), check=False, timeout=60)
         if r.returncode != 0:
