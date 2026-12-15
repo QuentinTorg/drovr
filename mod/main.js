@@ -1896,7 +1896,12 @@ export default class Tasks extends View {
   set held(list) { setShared(this.heldKey(), list); }
 
   // This view's own pane, found by its tab: there is one chat pane per tab. None for the orchestrator's window.
-  mine() { return this.view.popout ? null : panes().find((p) => p.tab === this.view.tab && p.mod === "drovr"); }
+  // This chat's own pane: named so (see openChat), not merely the tab's first drovr pane, which might be another.
+  mine() {
+    if (this.view.popout) return null;
+    const ours = panes().filter((p) => p.tab === this.view.tab && p.mod === "drovr");
+    return ours.find((p) => p.name === CHAT) ?? ours[0];
+  }
 
   // Outside the drovr layout there is no bar under the panes: the chat's own header switches instead (see render).
   showChat() {
@@ -2375,6 +2380,17 @@ export default class Tasks extends View {
   // The chat, and a pull request beside it when one is open: the chat keeps at least its narrow width; ⤢ gives the
   // pull request the whole pane.
   renderView(cx) {
+    // Off screen (another task's tab, or behind a zoomed terminal): only the background. Herdr redraws every copy of
+    // this mod whenever agents, terminals, focus or shared state change, and they share one engine: with a chat per
+    // task, each drawing its whole history every time, a busy moment ran past what a render may take ("This view could
+    // not be re-rendered"). A focus change is one of those redraws, so a chat is drawn in full the moment it shows.
+    // Its state (the box, the scroll, a pull request beside it) lives on the view, not in what is drawn.
+    const seen = this.inSight();
+    // Back in view after messages came while away: settled at the end over the next few checks, as a fresh list's
+    // long messages finish laying out after the first frame.
+    if (seen && this.wasAway && !this.atEnd) this.settle = Math.max(this.settle ?? 0, 3);
+    this.wasAway = !seen;
+    if (!seen) return div().size_full().bg(theme().background);
     const chat = this.renderChatView(cx);
     if (!this.pr) return chat;
     const c = theme();
