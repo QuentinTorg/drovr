@@ -1894,7 +1894,8 @@ export default class Tasks extends View {
     if (!can) { this.pickOpen = false; this.pickStep = null; return trigger; } // shut, so it does not open by itself once the turn ends
     // Two steps in one small menu, as Codex does it: the model, then (if it takes any) its thinking level, which makes
     // the switch and shuts the menu. Shut before the second step, nothing changes. ← goes back to the models.
-    const step = this.pickStep?.to === this.to ? d.models.find((x) => x.id === this.pickStep.model) : null;
+    if (this.pickStep && this.pickStep.to !== this.to) this.pickStep = null; // another agent's, left with the menu open
+    const step = this.pickStep ? d.models.find((x) => x.id === this.pickStep.model) : null;
     const row = (id, text, on, fn, extra) => h_flex().id(id).px(sz(8)).py(sz(3)).gap(sz(8)).rounded(4).cursor_pointer()
       .text_color(on ? c.accent : c.foreground).when(on, (el) => el.bg(c.selected)).hover((el) => el.bg(c.hover))
       .on_click((_e, cx) => fn(cx)).child(div().flex_1().child(text)).when(!!extra, (el) => el.child(div().text_color(c.dim).child(extra)));
