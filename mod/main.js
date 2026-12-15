@@ -1052,6 +1052,10 @@ export default class Tasks extends View {
       // The person's own preferences, last, for every machine: anything that isn't when they come in or which model.
       // With a card per machine, the other sections here too.
       const gm = this.guideMachines();
+      // A machine whose drovr keeps one undivided text can't take these sections: said, rather than left out unseen.
+      const older = all.filter((m) => this.guides?.[m] && !this.guides[m].sections && !this.guides[m].unavailable);
+      if (older.length) cards.push(div().mx(14).mt(12).text_size(11.5).text_color(c.blocked)
+        .child(`Guidance not on ${older.map((m) => m || "this computer").join(", ")}: needs a newer drovr there.`));
       if (gm.length) cards.push(v_flex().mx(14).mt(12).py(12).gap(8).rounded(10).border_1().border_color(c.border).bg(c.chrome)
         .child(h_flex().px(14).gap(8).items_center().child(div().flex_1().font_semibold().text_size(14).child(separate ? "Guidance" : "Preferences")))
         .when(separate, (x) => x.children([...involveFolds(), modelFold()]).child(div().px(14).pt(6).text_size(13).child("Preferences")))
@@ -1074,23 +1078,26 @@ export default class Tasks extends View {
     const gms = this.guideMachines();
     const setNote = (sec) => gms.some((m) => this.guides[m].sections[sec]) ? "yours added" : null;
     const told = () => {
-      const d = this.guides[gms[0]].drovr;
+      const d = this.guides[gms[0]].drovr, differs = gms.some((m) => this.guides[m].drovr.involve !== d.involve);
       // As a new task gets it: each task's own switches set its own.
       return v_flex().px(14).pb(10).gap(4).text_size(11.5).text_color(c.dim)
-        .child(div().text_color(c.muted).child("As a new task gets it; a task's own switches change it for that task."))
+        .child(div().text_color(differs ? c.blocked : c.muted).child(differs ? `Differs between machines, as their switches do; this is ${gms[0] || "this computer"}'s.`
+          : "As a new task gets it; a task's own switches change it for that task."))
         .children([d.involve, d.how].join("\n").split("\n").map((l) => div().child(l)));
     };
-    const fold = (fid, label, note, body) => {
-      const open = !!this.folds?.[fid];
+    // Folding a box away saves what's in it: out of sight, it would sit unsaved behind "yours added" of the saved text.
+    const fold = (fid, label, note, body, sec) => {
+      const open = !!this.folds?.[fid], b = sec && this.gboxes[sec];
+      const unsaved = b && b.shown !== undefined && b.st.value() !== b.shown;
       return v_flex().border_t_1().border_color(c.border)
         .child(h_flex().id(`fold-${fid}`).px(14).py(8).gap(6).items_center().cursor_pointer().hover((x) => x.bg(c.hover))
-          .on_click((_e, cx) => { cx.stop_propagation(); (this.folds ??= {})[fid] = !open; cx.notify(); })
+          .on_click((_e, cx) => { cx.stop_propagation(); if (open && unsaved) this.saveSection(b, cx); (this.folds ??= {})[fid] = !open; cx.notify(); })
           .child(div().w(10).text_size(10).text_color(c.dim).child(open ? "▾" : "▸")).child(div().flex_1().text_size(13).child(label))
-          .when(!!note, (x) => x.child(div().text_size(11.5).text_color(c.accent).child(note))))
+          .when(!!(unsaved ? "unsaved" : note), (x) => x.child(div().text_size(11.5).text_color(unsaved ? c.blocked : c.accent).child(unsaved ? "unsaved" : note))))
         .when(open, (x) => x.child(body));
     };
-    const involveFolds = () => [fold("told", "What agents are told", null, told()), fold("involve", "Your own instructions", setNote("involve"), guideEditor("involve", gms))];
-    const modelFold = () => fold("models", "Model guidance", setNote("models"), guideEditor("models", gms));
+    const involveFolds = () => [fold("told", "What agents are told", null, told()), fold("involve", "Your own instructions", setNote("involve"), guideEditor("involve", gms), "involve")];
+    const modelFold = () => fold("models", "Model guidance", setNote("models"), guideEditor("models", gms), "models");
     // A guidance section's box: a line on what it's for, a note where machines differ, the box, and Save while it differs.
     const guideEditor = (sec, ms, top = false) => {
       const b = this.guideBox(sec, ms), texts = ms.map((m) => this.guides[m].sections[sec] ?? "");

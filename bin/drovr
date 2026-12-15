@@ -291,27 +291,39 @@ OLD_DEFAULTS = {
 MODEL_WORDS = re.compile(r"\b(models?|effort|thinking|codex|claude|gpt[\w.-]*|opus|sonnet|haiku|fable)\b", re.I)
 
 
-def guide_sections(text):
-    """The person's sections of a guidance file. An older file ("How to do the work", the old default bullets) is read
-    into the new sections: its model lines to Models, the rest to Preferences, drovr's old defaults left out."""
-    text = re.sub(r"(?s)<!--.*?-->", "", text)
+def guide_sections(text, comments=False):
+    """The person's sections of a guidance file, each its text as written: their own "##" headings kept, inside
+    Preferences, as "###". HTML comments are left out unless `comments` (for rewriting the file: a save keeps them).
+    An older file ("How to do the work", the old default bullets) is read into the new sections: its model bullets to
+    Models, the rest to Preferences, drovr's old defaults left out (only there: in the new layout every line is kept)."""
+    if not comments:
+        text = re.sub(r"(?s)<!--.*?-->", "", text)
+    lines = text.replace("\r\n", "\n").split("\n")
     names = {v.lower(): k for k, v in GUIDE_SECTIONS.items()}
-    out, cur, items = {k: [] for k in GUIDE_SECTIONS}, "prefs", []
-    for line in text.splitlines():
+    legacy = any(re.match(r"^##\s+how to do the work\s*$", l, re.I) for l in lines)
+    # Split into items: a heading, or a bullet or paragraph with its indented continuation (blank lines inside kept).
+    items, cur = [], "prefs"
+    for line in lines:
         h = re.match(r"^##\s+(.*?)\s*$", line)
         if h:
-            cur = names.get(h.group(1).lower(), "how" if h.group(1).lower() == "how to do the work" else "prefs")
+            name = h.group(1).lower()
+            cur = names.get(name) or ("how" if legacy and name == "how to do the work" else "prefs")
+            if cur == "prefs" and name not in names:
+                items.append([cur, f"### {h.group(1)}", True])  # a heading of the person's own, kept
             continue
-        if line.startswith(("- ", "* ")) or not items or not line.startswith((" ", "\t")) or not line.strip():
-            items.append([cur, line])
-        else:
-            items[-1][1] += "\n" + line  # a bullet's continuation stays with it
-    for sec, item in items:
-        if item.lstrip("-* ").strip() in OLD_DEFAULTS:
+        if items and (not line.strip() or line.startswith((" ", "\t"))) and items[-1][0] == cur and not items[-1][2]:
+            items[-1][1] += "\n" + line
+        elif line.strip():
+            items.append([cur, line, line.startswith("#")])
+    out = {k: [] for k in GUIDE_SECTIONS}
+    sub = False  # under a "###" of the person's own in the old section: kept together, in Preferences
+    for sec, item, heading in items:
+        if legacy and item.lstrip("-* ").strip() in OLD_DEFAULTS:
             continue
         if sec == "how":
-            sec = "models" if MODEL_WORDS.search(item.split("\n")[0]) else "prefs"
-        out[sec].append(item)
+            sub = sub or heading
+            sec = "models" if not sub and MODEL_WORDS.search(item.split("\n")[0]) else "prefs"
+        out[sec].append(item.rstrip())
     return {k: "\n".join(v).strip() for k, v in out.items()}
 
 
@@ -339,10 +351,17 @@ def models_line():
 
 def guidance(task, everything=True):
     """The guidance in force for a task: drovr's part and the person's, section by section, then anything said for
-    this task alone. The status job gets only who is involved when (everything=False); the orchestrator all of it."""
+    this task alone. The status job gets only who is involved when (everything=False); the orchestrator all of it.
+    With no task, the standing guidance alone: review and merging are then each task's own switches, said as such,
+    so nothing read from it is taken as leave to merge a task whose switch is off."""
     mine = guide_sections(guide_file()[1])
     part = lambda title, *texts: f"## {title}\n" + "\n".join(t for t in texts if t)
-    parts = [part("When to involve me", involve(task.get("allow") or []), mine["involve"])]
+    rules = (involve(task.get("allow") or []) if task is not None else
+             "- Reviewing without me and merging follow each task's own switches: `drovr guide <task>` shows a task's.\n"
+             "- If an agent asks a question, wants approval, or faces a design choice, that comes to me.")
+    task = task or {}
+    extra = mine["involve"] and "Also, from the person (where these disagree with the lines above, the lines above win):\n" + mine["involve"]
+    parts = [part("When to involve me", rules, extra)]
     if everything:
         parts += [part("How to do the work", HOW), part("Models", models_line(), mine["models"])]
         if mine["prefs"]:
@@ -1335,35 +1354,40 @@ def cmd_models(a):
 
 
 def cmd_guidance(a):
-    """The person's standing guidance: show it (drovr's part as the settings for new tasks set it, and theirs), or
-    replace it: the whole file (--set), or one section (--section NAME --set). Empty text goes back to the default."""
-    mine, text = guide_file()
+    """The person's standing guidance: show it, or replace it: the whole file (--set), or one section (--section NAME
+    --set). Empty text for the whole file goes back to the default; an emptied section leaves the file (and a link to
+    it) in place."""
+    if a.section and a.set is None:
+        sys.exit("drovr: --section goes with --set")
+    mine = CONFIG / "guidance.md"
     if a.set is not None:
         new = (sys.stdin.read() if a.set == "-" else Path(a.set).read_text() if a.set else "").strip()
-        if a.section:
-            secs = {**guide_sections(text), a.section: new}
-            new = "\n\n".join(f"## {GUIDE_SECTIONS[k]}\n\n{v}" for k, v in secs.items() if v.strip())
-        if new:
-            CONFIG.mkdir(parents=True, exist_ok=True)
-            # Whole-file replace, as write_json does, of the file itself: one kept elsewhere (dotfiles) and linked
-            # here stays linked.
-            target = mine.resolve() if mine.is_symlink() else mine
-            tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
-            try:
-                tmp.write_text(new + "\n")
-                tmp.replace(target)
-            except OSError as e:  # a link into a folder that isn't there, say
-                sys.exit(f"drovr: could not write the guidance to {target}: {e.strerror or e}")
-        else:
-            mine.unlink(missing_ok=True)
-        mine, text = guide_file()
+        CONFIG.mkdir(parents=True, exist_ok=True)
+        # One change at a time: a section is read, changed and written back, and two at once would undo one.
+        with open(CONFIG / ".guidance.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if a.section:
+                secs = {**guide_sections(guide_file()[1], comments=True), a.section: new}
+                new = "\n\n".join(f"## {GUIDE_SECTIONS[k]}\n\n{v}".rstrip() for k, v in secs.items()) or "\n"
+            if new:
+                # Whole-file replace, as write_json does, of the file itself: one kept elsewhere (dotfiles) and linked
+                # here stays linked.
+                target = mine.resolve() if mine.is_symlink() else mine
+                tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+                try:
+                    tmp.write_text(new.strip() + "\n")
+                    tmp.replace(target)
+                except OSError as e:  # a link into a folder that isn't there, say
+                    sys.exit(f"drovr: could not write the guidance to {target}: {e.strerror or e}")
+            else:
+                mine.unlink(missing_ok=True)
+    mine, text = guide_file()
     st = settings()
-    new_task = {"allow": [k for k in ("review", "merge") if st[k]]}
     if a.json:
         print(json.dumps({"sections": guide_sections(text), "text": text.strip(), "default": not mine.exists(),
-                          "drovr": {"involve": involve(new_task["allow"]), "how": HOW, "models": models_line()}}))
+                          "drovr": {"involve": involve([k for k in ("review", "merge") if st[k]]), "how": HOW, "models": models_line()}}))
     else:
-        print(guidance(new_task))
+        print(guidance(None))
 
 
 def cmd_guide(a):
