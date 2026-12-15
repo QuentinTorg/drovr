@@ -12,6 +12,7 @@ import os
 import secrets
 import re
 import select
+import socket
 import struct
 import subprocess
 import sys
@@ -784,13 +785,21 @@ class Handler(BaseHTTPRequestHandler):
         the whole screen, then what changes). Herdr's watch-only attach: this can never type into the terminal or
         resize it, and it is drawn at the terminal's own size, colors and all, so a full-screen program (a TUI) shows
         as it is. Ends after a while, or when the agent or the shell has gone; the page reconnects."""
-        # Unbuffered: select() then sees every byte that has come, none held in Python's buffer.
-        proc = subprocess.Popen(["hc", "connect"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
+        proc, started = None, False
         try:
+            # Unbuffered: select() then sees every byte that has come, none held in Python's buffer.
+            proc = subprocess.Popen(["hc", "connect"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
             core = CoreFrames(proc)
             info = core.call("terminal.get", {"terminal": to})
-            att = core.call("terminal.attach", {"terminal": to, "cols": info["cols"], "rows": info["rows"], "observe": True, "resize_notifications": True})
+            if not isinstance(info.get("cols"), int) or not isinstance(info.get("rows"), int):
+                raise CoreError("Herdr gave no size for it")
+            # With history: the last lines that scrolled by come first, as the text view had them.
+            att = core.call("terminal.attach", {"terminal": to, "cols": info["cols"], "rows": info["rows"], "observe": True,
+                                                "resize_notifications": True, "history": STREAM_LINES})
             channel = att["channel"]
+            # A phone that stops reading without going away: the write gives up rather than holding this thread.
+            self.connection.settimeout(60)
+            started = True
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-store")
@@ -821,6 +830,8 @@ class Handler(BaseHTTPRequestHandler):
                     self.wfile.write(b": still here\n\n")  # keeps proxies from closing a quiet stream
                     quiet = time.time()
                 self.wfile.flush()
+                if gone(self.connection):
+                    break  # the page went away: noticed now, not at the next write
                 if time.time() - checked > 5:
                     checked = time.time()
                     try:
@@ -829,17 +840,20 @@ class Handler(BaseHTTPRequestHandler):
                         pass  # couldn't say just now: asked again next time, the stream kept
             self.wfile.write(b"event: end\ndata: {}\n\n")
             self.wfile.flush()
-        except CoreError as e:
-            # Before anything was sent: the page falls back to the text view for this terminal.
-            try:
-                self.reply(502, {"error": str(e)})
-            except OSError:
-                pass
+        except (CoreError, OSError) as e:
+            # Before anything was sent (hc missing, Herdr refused): the page falls back to the text view for this
+            # terminal. After, the stream just ends, and the page reconnects.
+            if not started:
+                try:
+                    self.reply(502, {"error": str(e) or "Herdr's API could not be reached"})
+                except OSError:
+                    pass
         except (BrokenPipeError, ConnectionResetError, ValueError, RuntimeError, OSError):
             pass  # the page went away, or the terminal did, or drovr couldn't say: the page reconnects and is told then
         finally:
-            proc.kill()
-            proc.wait()
+            if proc:
+                proc.kill()
+                proc.wait()
 
     def stream_screen(self, tid, to):
         """The terminal as it changes, as server-sent events: only what changed, each as a patch (see screen_patch).
@@ -902,6 +916,15 @@ STREAM_LINES = 400
 FRAME_DATA, FRAME_CREDIT, FRAME_CLOSE, FRAME_RESIZE = 0, 1, 2, 3
 XTERM_VERSION = "6.0.0"
 VENDOR = {"xterm.js": "text/javascript; charset=utf-8", "xterm.css": "text/css; charset=utf-8", "addon-unicode11.js": "text/javascript; charset=utf-8"}
+
+
+def gone(conn):
+    """Whether the other end of a connection has closed it (a read would give nothing)."""
+    try:
+        ready, _, _ = select.select([conn], [], [], 0)
+        return bool(ready) and conn.recv(1, socket.MSG_PEEK) == b""
+    except (OSError, ValueError):
+        return True
 
 
 class CoreError(Exception):
