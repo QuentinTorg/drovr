@@ -498,6 +498,8 @@ export default class Tasks extends View {
       this.tried.add(tab);
       left.set(space, left.get(space) - 1);
     }
+    // A Shells space the phone page opened (drovr's id for it, on any machine), named as the panel's own are.
+    for (const sp of all) if (!sp.named && (sp.id === "drovr-shells" || sp.id.endsWith("/drovr-shells"))) try { run("space.rename", { id: sp.id, name: SHELLS }); } catch {}
     for (const t of tasks) {
       const pre = t.on ? `${t.on}/` : "";
       const space = all.find((s) => s.id === pre + t.space);

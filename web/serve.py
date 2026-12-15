@@ -8,6 +8,7 @@ same `drovr` and `hc` commands the Herdr panel uses.
 """
 import json
 import os
+import secrets
 import re
 import subprocess
 import sys
@@ -87,6 +88,68 @@ def terminals():
         if t.get("name"):
             states[t["name"]] = state
     return states
+
+
+# Plain shells, no task's: the terminals in each machine's "Shells" space, as the desktop panel's Shells buttons open
+# them. The space is found by name where Herdr has placed its terminals ("where": "Shells / 2"), and by id for one
+# made from here, which carries drovr's own id until the panel names it.
+SHELLS = "Shells"
+SHELLS_ID = "drovr-shells"
+
+
+def shells():
+    """Each machine hc reaches (None: this one) and the shells on it: [{on, shells: [{terminal, tab, state}]}]."""
+    def ls(*args):
+        code, out, _ = run("hc", "ls", "--json", *args, timeout=15)
+        try:
+            return json.loads(out).get("terminals", []) if code == 0 else []
+        except (ValueError, AttributeError):
+            return []
+    code, out, _ = run("hc", "machine", "ls", timeout=15)
+    try:
+        ms = [m["name"] for m in json.loads(out).get("machines", []) if m.get("state") == "connected"] if code == 0 else []
+    except (ValueError, AttributeError, KeyError, TypeError):
+        ms = []
+    found = {t["address"]: t for t in ls() if str(t.get("where") or "").startswith(SHELLS + " / ")}
+    found.update({t["address"]: t for t in ls("--label", f"herdr.space={SHELLS_ID}") if t["address"] not in found})
+    machines = {None: [], **{m: [] for m in ms}}
+    for addr, t in found.items():
+        if t.get("state") not in (None, "live"):
+            continue
+        on = addr.split("/")[0] if "/" in addr else None
+        where = str(t.get("where") or "")
+        machines.setdefault(on, []).append({"terminal": addr, "tab": where[len(SHELLS) + 3:] if where.startswith(SHELLS + " / ") else "new",
+                                            "state": t.get("status")})
+    for v in machines.values():
+        v.sort(key=lambda x: (int(re.sub(r"\D", "", x["terminal"].split("/")[-1]) or 0)))  # opened order
+    return [{"on": on, "shells": v} for on, v in machines.items()]
+
+
+def new_shell(on):
+    """A shell in that machine's Shells space, in a tab of its own, starting in that machine's home. Its address."""
+    ms = shells()
+    mine = next((m for m in ms if m["on"] == on), None)
+    if mine is None:
+        raise ValueError("not a machine this computer reaches")
+    space = SHELLS_ID
+    for sh in mine["shells"]:  # the space Herdr already has, by its id
+        code, out, _ = run("hc", "get", "--json", sh["terminal"], timeout=15)
+        try:
+            space = json.loads(out)["labels"]["herdr.space"] if code == 0 else space
+            break
+        except (ValueError, KeyError, TypeError):
+            continue
+    args = ["run", "--bg", "--json", "--no-parent", "--no-notify", "--keep",
+            "--label", f"herdr.space={space}", "--label", f"herdr.tab=drovr-shell-{secrets.token_hex(4)}"]
+    # Another machine's starts in its home already; this one's would start where drovr-web runs.
+    args += ["--on", on] if on else ["--cwd", str(Path.home())]
+    code, out, err = run("hc", *args, timeout=30)
+    try:
+        if code == 0:
+            return json.loads(out)["address"]
+    except (ValueError, KeyError, TypeError):
+        pass
+    raise RuntimeError(err.strip() or "hc could not start a shell")
 
 
 def tasks():
@@ -400,6 +463,8 @@ class Handler(BaseHTTPRequestHandler):
                 with held_lock:
                     hold = {k: list(v) for k, v in held.items() if v}  # the texts, shown in the chat until they go
                 return self.reply(200, {"tasks": tasks(), "orchestrator": {"state": states.get(ORCH), "live": ORCH in states}, "held": hold})
+            if url.path == "/api/shells":
+                return self.reply(200, {"machines": shells()})
             if url.path == "/api/chat":
                 args = ["--orchestrator"] if q.get("task") == "orchestrator" else [q.get("task", "")]
                 code, out, err = run(DROVR, "chat", *args, "--json", "--last", "40", timeout=30)
@@ -534,6 +599,9 @@ class Handler(BaseHTTPRequestHandler):
                         held[to] = texts + held.get(to, [])
                 # What was taken, so the phone puts back into the box only a message that had not gone yet.
                 return self.reply(200, {"ok": True, "taken": texts}) if not err else self.reply(400, {"error": err})
+            if path == "/api/shells/new":
+                on = body.get("on") or None
+                return self.reply(200, {"terminal": new_shell(str(on) if on else None)})
             if path == "/api/keys":
                 to = self.target(body.get("task"), body.get("to"))
                 # One key, or a run of keys typed while the last request was out, pressed in order.
@@ -673,9 +741,13 @@ class Handler(BaseHTTPRequestHandler):
             pass  # the page went away, or the agent did, or drovr couldn't say: the page reconnects and is told then
 
     def target(self, tid, to):
-        """Only the orchestrator, or a running agent of the named task."""
+        """Only the orchestrator, a running agent of the named task, or (task ":shells") a shell in a Shells space."""
         if to == ORCH:
             return ORCH
+        if tid == ":shells":
+            if not any(sh["terminal"] == to for m in shells() for sh in m["shells"]):
+                raise ValueError("not one of the shells")
+            return to
         t = task(str(tid)) if tid else None
         if not t or not any(a["terminal"] == to and not a.get("ended") for a in t["agents"]):
             raise ValueError("not one of this task's running agents")
