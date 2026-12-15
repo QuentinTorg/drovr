@@ -7,7 +7,7 @@
 
 import { View, div, image, svg, list } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, ScrollHandle, Popover } from "gpui-base";
-import { exec, spaces, machines, focused, run, theme, window, checking, props, panes, terminals, terminalRows, shared, setShared, settings, layout, openOverlay, closeOverlay, home } from "herdr";
+import { exec, spaces, machines, focused, run, theme, window, checking, props, panes, terminals, terminalRows, shared, setShared, settings, layout, openOverlay, closeOverlay, home, appHome } from "herdr";
 
 const EVERY = 4000; // ms between looks; reading the records costs no model call
 // The first sentence: what a glance shows. The whole ask is on hover and in `drovr show`.
@@ -2528,6 +2528,39 @@ export default class Tasks extends View {
       .child(div().h_full().when(this.prWide, (x) => x.flex_1()).when(!this.prWide, (x) => (prW ? x.w(prW).flex_none() : x.w_3_5())).min_w(0).child(this.safePR(c)));
   }
 
+  // A Mermaid diagram as a picture: drawn once by `drovr diagram` on this machine (in a headless browser: the panel
+  // can show an SVG but can't run Mermaid) into a file named by its text and the theme, in a folder of the app's own
+  // (not the mod's: nothing there to reload), shown once it's there. One drawn at a time, so a chat full of them
+  // doesn't start a browser for each at once. Until it's drawn, or if it can't be (no browser, a mistake in it), its text.
+  diagram(id, src, cx) {
+    const bg = /^#([0-9a-f]{6})/i.exec(theme().background ?? "")?.[1];
+    const dark = !bg || (0.299 * parseInt(bg.slice(0, 2), 16) + 0.587 * parseInt(bg.slice(2, 4), 16) + 0.114 * parseInt(bg.slice(4, 6), 16)) / 255 < 0.5;
+    const fnv = (s, h) => { for (let k = 0; k < s.length; k++) h = Math.imul(h ^ s.charCodeAt(k), 16777619) >>> 0; return h.toString(16).padStart(8, "0"); };
+    const key = `${dark ? "d" : "l"}|${src}`, name = `${fnv(key, 2166136261)}${fnv(key, 3735928559)}`;
+    const all = (this.diagrams ??= new Map()), d = all.get(name);
+    if (!d && !checking()) {
+      all.set(name, { busy: true }); // asked once; the answer comes back below
+      (this.diagramQ ??= []).push({ name, src, dark });
+      if (!this.diagramBusy) {
+        this.diagramBusy = true;
+        cx.spawn(async (cx) => {
+          for (let q; (q = this.diagramQ.shift());) {
+            const r = await exec("drovr", ["diagram", `${appHome()}/drovr-diagrams/${q.name}.svg`, q.src, "--theme", q.dark ? "dark" : "default"], { timeout: 70000 })
+              .catch((e) => ({ code: 1, stderr: String(e) }));
+            const [w, h] = r.code === 0 ? r.stdout.trim().split(/\s+/).map(Number) : [];
+            all.set(q.name, w > 0 && h > 0 ? { w, h } : { failed: true });
+            cx.notify();
+          }
+          this.diagramBusy = false;
+        });
+      }
+    }
+    if (!d?.w) return TextView.markdown(id, "```mermaid\n" + src + "\n```").selectable(true);
+    // As wide as it was drawn, or narrower to fit the chat (whose width is in window px, these in the script's).
+    const room = Math.max(120, (this.chatW ?? 800) / (Number(settings()?.zoom) || 1) - 60), k = Math.min(1, room / d.w);
+    return div().id(id).py(4).child(image(`drovr-diagrams/${name}.svg`).w(d.w * k).h(d.h * k));
+  }
+
   // The chat's width changed: your place in it is kept. At the end, the end, exactly. Further up, by the messages that
   // were at the window's edges (the scroll can only reveal a message, not take an offset): see below.
   keepBottom(width, cx) {
@@ -2624,8 +2657,22 @@ export default class Tasks extends View {
     const running = (a) => { const t = took(a); return !t || t.endsWith("s") && !t.includes("m") ? "" : ` for ${t.replace(/ \d+s$/, "")}`; };
     const gutter = (mark, color) => div().flex_none().w(sz(16)).text_color(color).child(mark);
     // A pull request's or issue's link opens beside the chat; with Ctrl held, any link goes to the browser.
-    const md = (i, text) => this.ctrlLinks(TextView.markdown(`msg-${i}`, mdLinked(text, this.task?.prs)).selectable(true),
+    const mdOne = (id, text) => this.ctrlLinks(TextView.markdown(id, mdLinked(text, this.task?.prs)).selectable(true),
       (url, cx) => (SHOWN_LINK(url) ? this.showPR(url.replace(/\/$/, ""), cx) : openLink(url, cx, this.view.on ?? null, this.task?.prs)));
+    // A Mermaid diagram (a ```mermaid block) drawn as a picture between the text around it (see diagram). Code blocks
+    // are found in order, as the page does, so one quoted inside another block stays text.
+    const md = (i, text) => {
+      const s = String(text ?? ""), parts = [];
+      let at = 0;
+      for (const f of s.matchAll(/^```([^\n`]*)\n([\s\S]*?)\n```[ \t]*$/gm)) {
+        if (f[1].trim().toLowerCase() !== "mermaid") continue;
+        parts.push(s.slice(at, f.index), f[2]);
+        at = f.index + f[0].length;
+      }
+      if (!parts.length) return mdOne(`msg-${i}`, s);
+      parts.push(s.slice(at));
+      return v_flex().gap(6).children(parts.map((p, j) => (j % 2 ? this.diagram(`msg-${i}-d${j}`, p, cx) : p.trim() ? mdOne(`msg-${i}-${j}`, p) : null)).filter(Boolean));
+    };
     const keys = {};
     const keyOf = (m) => { const k = `${m.ts}|${m.kind}|${m.from ?? m.role ?? ""}`; keys[k] = (keys[k] ?? 0) + 1; return `${k}|${keys[k]}`; };
     const itemKeys = items.map(keyOf); // once: keyOf counts repeats as it goes
