@@ -671,7 +671,7 @@ function diagram(src) {
 async function drawDiagrams() {
   diagramsDue = false;
   mermaidLoad ??= new Promise((ok, no) => document.head.append(Object.assign(document.createElement("script"), { src: "/vendor/mermaid.min.js?v={{MERMAID}}", onload: ok, onerror: no })))
-    .then(() => { mermaid.initialize({ startOnLoad: false, theme: "dark", securityLevel: "strict" }); return true; }, () => false);
+    .then(() => { mermaid.initialize({ startOnLoad: false, theme: "dark", securityLevel: "strict", suppressErrorRendering: true }); return true; }, () => false); // (suppressErrorRendering: no error picture left on the page)
   if (!(await mermaidLoad)) return;
   for (const el of document.querySelectorAll("pre.mmdsrc")) {
     const src = el.dataset.src;

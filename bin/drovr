@@ -2125,10 +2125,10 @@ def headless_browser():
     """A Chromium that can run without a window: drovr's own pick, else an installed Chrome or Chromium.
 
     Not a downloaded one (Playwright's, say): Ubuntu lets only installed browsers make Chromium's sandbox, and a
-    diagram is never drawn without it. A snap's can't read drovr's hidden folder, so it comes last.
+    diagram is never drawn without it. Nor a snap's, which can't read drovr's hidden folder.
     """
     for p in [os.environ.get("DROVR_BROWSER"), *(shutil.which(b) for b in ("google-chrome", "google-chrome-stable", "chromium-browser", "chromium"))]:
-        if p and os.access(p, os.X_OK):
+        if p and os.access(p, os.X_OK) and (p == os.environ.get("DROVR_BROWSER") or "/snap/" not in os.path.realpath(p)):
             return p
     return None
 
@@ -2152,7 +2152,9 @@ def cmd_diagram(a):
     if not browser:
         sys.exit("drovr: no Chromium to draw diagrams with (set DROVR_BROWSER to one)")
     cfg = {"startOnLoad": False, "theme": a.theme, "securityLevel": "strict", "htmlLabels": False, "flowchart": {"htmlLabels": False}}
-    with tempfile.TemporaryDirectory(dir=STATE) as tmp:  # in drovr's own folder: a snap's Chromium can't read /tmp
+    STATE.mkdir(parents=True, exist_ok=True)  # (on the panel's machine, where drovr may never have run)
+    # In drovr's own folder; left behind if the browser is still writing its profile as it ends.
+    with tempfile.TemporaryDirectory(dir=STATE, ignore_cleanup_errors=True) as tmp:
         page = Path(tmp) / "d.html"
         page.write_text(f"""<!doctype html><meta charset="utf-8"><body><pre id="out"></pre><script src="{MERMAID.as_uri()}"></script><script>
 mermaid.initialize({json.dumps(cfg)});
@@ -2180,9 +2182,10 @@ mermaid.render("d", {json.dumps(a.source)}).then((r) => {{ out.textContent = r.s
     svg = re.sub(r'^<svg([^>]*?) width="[^"]*"', rf'<svg\1 width="{w}" height="{h}"', svg, count=1)
     svg = re.sub(r'^(<svg[^>]*?) style="max-width:[^"]*"', r"\1", svg, count=1)
     out.parent.mkdir(parents=True, exist_ok=True)
-    part = out.with_name(out.name + ".part")
-    part.write_text(svg)
-    part.replace(out)  # whole or not at all: the panel shows the file as soon as it appears
+    # Whole or not at all, and a name of its own: two panels may draw the same diagram at once.
+    with tempfile.NamedTemporaryFile("w", dir=out.parent, prefix=f".{out.name}.", delete=False) as part:
+        part.write(svg)
+    os.replace(part.name, out)
     print(got)
 
 
