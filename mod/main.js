@@ -823,7 +823,7 @@ export default class Tasks extends View {
   prAct(what, cx) {
     const me = this.pr, { url, on } = me, d = this.prData, admin = this.prAdmin; // as asked: another PR may open meanwhile
     if (this.prActing || this.prBusy) return;
-    this.prActing = what; this.prActErr = null; cx.notify();
+    this.prActing = what; this.prActErr = null; this.prErrOf = what; cx.notify();
     cx.spawn(async (cx) => {
       try {
         let r;
@@ -900,8 +900,8 @@ export default class Tasks extends View {
     const failed = checks.filter((x) => x === "bad").length, running = checks.filter((x) => x === "wait").length;
     const known = (prs ?? []).find((p) => p.url === d.url || p.url === url);
     // Its merge controls, as on the phone page: Ready for review on a draft; a stacked one waits for the one below;
-    // conflicts, none; an unknown base, none; else the merge, asked twice, red with the rules bypassed. Update branch while
-    // behind, unless conflicts mean an agent has to rebase it.
+    // conflicts, none; an unknown base, none; else the merge, asked twice, red with the rules bypassed. (Update branch is in
+    // the conflicts row below.)
     const controls = () => {
       const acting = this.prActing, verb = { squash: "Squash and merge", merge: "Create a merge commit", rebase: "Rebase and merge" }[d.method] ?? "Merge";
       const stacked = d.defaultBranch && d.baseRefName !== d.defaultBranch;
@@ -949,7 +949,7 @@ export default class Tasks extends View {
         : [pill("pr-merge", verb, ask(true), this.prAdmin ? "danger" : held ? "plain" : "go"), adminBox()];
       return v_flex().gap(4)
         .child(row.children(main))
-        .when(!!this.prActErr, (x) => x.child(div().text_size(12).text_color(c.blocked).child(this.prActErr)));
+        .when(!!this.prActErr && this.prErrOf !== "update", (x) => x.child(div().text_size(12).text_color(c.blocked).child(this.prActErr)));
     };
     const runs = (d.statusCheckRollup ?? []).map((k) => ({ name: k.name ?? k.context ?? "check", flow: k.workflowName, res: checkResult(k) }))
       .sort((a, b) => ({ bad: 0, wait: 1, ok: 2 }[a.res] - { bad: 0, wait: 1, ok: 2 }[b.res]));
@@ -1075,7 +1075,9 @@ export default class Tasks extends View {
         // Behind its base: said here, with GitHub's Update branch at the row's end, as GitHub sets it; not with
         // conflicts, which an agent has to rebase away.
         .child(status([...(d.mergeable === "CONFLICTING" ? ["bad", "Conflicts"] : d.mergeable === "MERGEABLE" ? ["ok", "No conflicts"] : ["none", "Checking for conflicts"]),
-          d.behind ? `${d.behind} commit${d.behind > 1 ? "s" : ""} behind ${d.baseRefName}` : undefined], null,
+          d.behind ? `${d.behind} commit${d.behind > 1 ? "s" : ""} behind ${d.baseRefName}` : undefined],
+          // An update's failure under it, here, not by the merge buttons where it would read as the merge's.
+          this.prActErr && this.prErrOf === "update" ? div().text_size(12).text_color(c.blocked).child(this.prActErr) : null,
           d.mergeable === "MERGEABLE" || d.mergeable === "CONFLICTING" ? undefined : "?",
           d.behind && d.mergeable !== "CONFLICTING" ? ((busy) => div().id("pr-update").px(10).h(26).flex().items_center().rounded(5).text_size(12)
             .when(!!busy, (x) => x.bg(c.hover).text_color(c.dim))

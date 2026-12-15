@@ -1187,7 +1187,7 @@ function renderPR(r) {
       : pr.reviewDecision === "CHANGES_REQUESTED" ? ["i-bad", "✕", "Changes requested", ""]
       : pr.reviewDecision === "REVIEW_REQUIRED" ? ["i-wait", "●", "Review required", ""]
       : ["i-none", "–", "No review required", ""];
-    // Behind its base: said in the conflicts row, with GitHub's Update branch beside it (see behindRow).
+    // Behind its base: said in the conflicts row, with GitHub's Update branch under it (see updateBtn).
     const behindBy = pr.behind ? `${pr.behind} commit${pr.behind > 1 ? "s" : ""} behind ${pr.baseRefName}` : "";
     const conflictRow = pr.mergeable === "CONFLICTING" ? ["i-bad", "✕", "Conflicts", behindBy]
       : pr.mergeable === "MERGEABLE" ? ["i-ok", "✓", "No conflicts", behindBy]
@@ -1197,7 +1197,7 @@ function renderPR(r) {
     const row = ([ic, sym, title, sub], extra = "") => `<div class="mrow"><span class="mico ${ic}">${sym}</span><div style="flex:1;min-width:0"><div class="mtitle">${esc(title)}</div>${sub ? `<div class="msub">${esc(sub)}</div>` : ""}${extra}</div></div>`;
     // Behind the default branch: GitHub's update button in the conflicts row, unless conflicts mean an agent has to
     // rebase it.
-    const behindRow = pr.behind && pr.mergeable !== "CONFLICTING"
+    const updateBtn = pr.behind && pr.mergeable !== "CONFLICTING"
       ? `<div class="controls" style="padding-top:6px"><button class="btn" data-act="update-branch">Update branch</button></div>${S.updateMsg?.key === `${r.task}/${r.pr}` ? `<div class="err" style="padding:6px 0 0">${esc(S.updateMsg.text)}</div>` : ""}` : "";
     const checkList = checks.length ? `<details class="fold"><summary class="msub" style="color:var(--accent)">${checks.length} check${checks.length > 1 ? "s" : ""} ▾</summary><div class="mlist">${checks
       .sort((a, b) => ({ bad: 0, wait: 1, ok: 2 }[a.res] - { bad: 0, wait: 1, ok: 2 }[b.res]))
@@ -1212,7 +1212,7 @@ function renderPR(r) {
       ${pr.state === "OPEN" ? `<div class="card">
         ${row(checkRow, checkList)}
         ${row(reviewRow, reviewList + (agentPassed ? `<div class="mlist"><div><span class="ok">✓</span>reviewer agent</div></div>` : ""))}
-        ${row(conflictRow, behindRow)}
+        ${row(conflictRow, updateBtn)}
         <div id="mergebox" data-gate="${esc(JSON.stringify(pr.gate ?? null))}" data-base="${esc(pr.baseRefName)}" data-main="${esc(pr.defaultBranch ?? "")}" data-draft="${pr.isDraft ? 1 : ""}" data-blocked="${failed || running || pr.reviewDecision === "CHANGES_REQUESTED" || pr.reviewDecision === "REVIEW_REQUIRED" || ["BLOCKED", "BEHIND"].includes(pr.mergeStateStatus) ? 1 : ""}" data-conflicts="${pr.mergeable === "CONFLICTING" ? 1 : ""}"></div>
       </div>` : ""}
       <div class="seclabel">Files <span class="dim">${files.length}</span> <span class="da" style="font-size:13px">+${pr.additions}</span><span class="dd" style="font-size:13px">−${pr.deletions}</span></div>
