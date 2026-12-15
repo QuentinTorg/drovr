@@ -137,7 +137,7 @@
   .seg:has(input:checked) { border-color:var(--accent); color:var(--fg); } .seg input { display:none; }
   .working { display:flex; align-items:center; gap:8px; padding:3px 12px; font-size:13px; color:var(--muted); border-top:1px solid var(--line); }
   .working[hidden] { display:none; }
-  .working .who { min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .working .who { margin:0; font-size:inherit; color:inherit; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; } /* not the chat's .who: its margins pushed this down */
   .working .elapsed { flex:none; white-space:nowrap; }
   .working .elapsed { color:var(--dim); font-variant-numeric:tabular-nums; }
   .spin { flex:none; width:12px; height:12px; border:2px solid var(--line); border-top-color:var(--accent); border-radius:50%; animation:spin .8s linear infinite; }
