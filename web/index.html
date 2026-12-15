@@ -110,6 +110,11 @@
   .bub pre code { background:none; padding:0; }
   .asking { margin:0 10px 8px; padding:10px; border-radius:10px; background:var(--panel); font-size:13px; max-height:55vh; overflow-y:auto; }
   .term { overflow-anchor:none; /* patchScreen keeps the place itself; the browser's anchoring would count it twice */ background:#0b0d10; scrollbar-color:#2a2f37 transparent; } .term #screen { margin:0; padding:8px 10px; font:12px/1.35 ui-monospace, Menlo, monospace; color:#d6dae0; white-space:pre-wrap; overflow-wrap:anywhere; }
+  /* The terminal drawn by xterm.js (see live below): at the terminal's own width in cells, the font sized to fit the
+     phone's width down to a smallest size, and panned sideways past that. */
+  .term .xt { padding:6px 8px; width:max-content; min-width:100%; box-sizing:border-box; }
+  .term .xt[hidden], .term #screen[hidden] { display:none; }
+  .term.live { overflow-x:auto; }
   .keys { display:flex; gap:6px; overflow-x:auto; padding:6px 10px; background:var(--panel); border-top:1px solid var(--line); scrollbar-width:none; }
   .keys button { flex:none; padding:7px 11px; border-radius:8px; background:var(--hover); color:var(--fg); font:13px ui-monospace, Menlo, monospace; }
   .keys button.on { background:var(--accent); color:#0b1020; }
@@ -553,7 +558,7 @@ function termEl() {
   if (!S.termEl) {
     S.termEl = document.createElement("div");
     S.termEl.className = "scroll term";
-    S.termEl.innerHTML = '<div id="screen"></div>';
+    S.termEl.innerHTML = '<div id="screen"></div><div class="xt" hidden></div>';
     // Keys mode, the box out of sight: a tap anywhere on the terminal brings the keyboard up, as in a terminal app;
     // not when the tap ended a text selection (copying). On the element itself: iOS sends a tap on a plain element
     // as a click only to listeners on its own path, short of the document.
@@ -586,25 +591,114 @@ let refused = { key: null, until: 0 };
 function syncStream() {
   const a = S.term ? termAgent() : null, r = route();
   const key = a && r && window.EventSource && !document.hidden ? `${r.task}\n${a.terminal}` : null;
-  if (key === streamKey && (stream || !key)) return;
+  if (key === streamKey && (stream || live?.key === key || !key)) return;
   // Refused a moment ago (drovr-web restarting, say): the whole screen fetched meanwhile, and another try later.
   if (key && key === refused.key && Date.now() < refused.until) return;
   stream?.close(); stream = null; streamKey = key;
+  if (live && live.key !== key) closeLive();
   // Another terminal than the view shows: a fresh view, put where the old one is so it shows at once. The same one
   // again (the page shown again, or the terminal view turned back on) keeps it.
   const shows = a && r ? `${r.task}\n${a.terminal}` : null;
   if (shows && shows !== S.termOf) { const old = S.termEl; S.termEl = null; if (old?.isConnected) old.replaceWith(termEl()); S.termOf = shows; }
   if (!key) return;
+  // The terminal itself first (colors, and a full-screen program as it is drawn); the text stream below when that
+  // can't run for this terminal (no xterm.js, Herdr refused the attach), and again in a minute.
+  if (!(liveFailed.get(key) > Date.now() - 60000) && openLive(key, r, a)) return;
+  showLive(false);
   const s = new EventSource(`/api/screen/stream?task=${encodeURIComponent(r.task)}&to=${encodeURIComponent(a.terminal)}`);
   stream = s;
   s.onmessage = (ev) => { if (stream === s) try { patchScreen(JSON.parse(ev.data)); } catch {} };
   s.onerror = () => { if (s.readyState === EventSource.CLOSED && stream === s) { stream = null; refused = { key, until: Date.now() + 10000 }; } };
 }
 
+// ---------- the terminal itself, drawn by xterm.js from Herdr's watch-only attach (see stream_live in serve.py) ----------
+// Loaded on first use, from drovr's own server. Typing still goes the usual way (the line and keys boxes): this view
+// takes none, and never sets the terminal's size; it is drawn at the size the terminal has.
+const liveFailed = new Map();
+let xtermLoad = null;
+function loadXterm() {
+  const one = (tag, attrs) => new Promise((ok, no) => { const el = Object.assign(document.createElement(tag), attrs); el.onload = ok; el.onerror = no; document.head.append(el); });
+  xtermLoad ??= one("link", { rel: "stylesheet", href: "/vendor/xterm.css?v={{XTERM}}" })
+    .then(() => one("script", { src: "/vendor/xterm.js?v={{XTERM}}" }))
+    .then(() => one("script", { src: "/vendor/addon-unicode11.js?v={{XTERM}}" }))
+    .then(() => !!window.Terminal, () => false);
+  return xtermLoad;
+}
+let live = null; // { key, es, term, cols, rows }
+function showLive(on) {
+  const el = S.termEl;
+  if (!el) return;
+  el.classList.toggle("live", on);
+  el.querySelector("#screen").hidden = on;
+  el.querySelector(".xt").hidden = !on;
+}
+// The font size whose cells fill the view's width with the terminal's columns, between 6 and 13 px; narrower than that
+// fits, it pans sideways.
+const CELL = (() => { const c = document.createElement("canvas").getContext("2d"); c.font = "100px ui-monospace, Menlo, monospace"; return c.measureText("W").width / 100 || 0.6; })();
+function fitLive() {
+  if (!live?.term || !S.termEl) return;
+  const room = S.termEl.clientWidth - 16;
+  const size = Math.max(6, Math.min(13, Math.floor((room / (live.cols * CELL)) * 4) / 4));
+  if (live.term.options.fontSize !== size) live.term.options.fontSize = size;
+}
+window.addEventListener("resize", fitLive);
+function closeLive() { live?.es.close(); live?.term?.dispose(); live = null; }
+function openLive(key, r, a) {
+  if (live?.key === key) return true;
+  closeLive();
+  if (!window.EventSource) return false;
+  const me = live = { key, es: null, term: null, cols: 80, rows: 24, got: false, fresh: true };
+  const fail = () => { if (live !== me) return; closeLive(); liveFailed.set(key, Date.now()); stream = null; streamKey = null; syncStream(); };
+  loadXterm().then((ok) => {
+    if (live !== me) return;
+    if (!ok) return fail();
+    const es = me.es = new EventSource(`/api/term/live?task=${encodeURIComponent(r.task)}&to=${encodeURIComponent(a.terminal)}`);
+    const ensure = () => {
+      if (me.term) return me.term;
+      const t = me.term = new Terminal({ cols: me.cols, rows: me.rows, disableStdin: true, scrollback: 2000, allowProposedApi: true,
+        fontFamily: "ui-monospace, Menlo, monospace", fontSize: 12, lineHeight: 1.1, cursorInactiveStyle: "none",
+        theme: { background: "#0b0d10", foreground: "#d6dae0" } });
+      try { t.loadAddon(new Unicode11Addon.Unicode11Addon()); t.unicode.activeVersion = "11"; } catch {}
+      t.open(termEl().querySelector(".xt"));
+      // Its own input box never takes the phone's keyboard: typing goes through drovr's boxes.
+      if (t.textarea) { t.textarea.readOnly = true; t.textarea.tabIndex = -1; t.textarea.setAttribute("inputmode", "none"); }
+      showLive(true); fitLive();
+      return t;
+    };
+    es.onopen = () => { me.fresh = true; };
+    es.addEventListener("size", (ev) => {
+      const { cols, rows } = JSON.parse(ev.data);
+      me.cols = cols; me.rows = rows;
+      ensure().resize(cols, rows); fitLive();
+    });
+    es.onmessage = (ev) => {
+      const t = ensure();
+      // Each connection starts with a paint of the whole screen: what a dropped one left is cleared first.
+      if (me.fresh) { t.reset(); me.fresh = false; }
+      const bin = atob(ev.data), bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      me.got = true;
+      t.write(bytes, liveText);
+    };
+    es.addEventListener("end", () => { if (live === me) { es.close(); live = null; streamKey = null; } }); // asked for again on the next redraw
+    es.onerror = () => { if (es.readyState === EventSource.CLOSED) { if (me.got) { if (live === me) { live = null; streamKey = null; } } else fail(); } };
+  });
+  return true;
+}
+// The screen as text, for the question card (askCard): from what xterm.js shows, now and then.
+let liveTextAt = 0;
+function liveText() {
+  if (!live?.term || Date.now() - liveTextAt < 300) return;
+  liveTextAt = Date.now();
+  const b = live.term.buffer.active, lines = [];
+  for (let y = Math.max(0, b.length - 200); y < b.length; y++) lines.push(b.getLine(y)?.translateToString(true) ?? "");
+  S.screen = lines.join("\n").replace(/\s+$/, "");
+}
+
 // Only without a stream: the whole screen, fetched.
 async function loadScreen() {
   const a = termAgent(), r = route();
-  if (!S.term || !a || stream) return;
+  if (!S.term || !a || stream || live) return;
   let text = "";
   try { text = (await api(`/api/screen?task=${encodeURIComponent(r.task)}&to=${encodeURIComponent(a.terminal)}&lines=200`)).screen; } catch {}
   if (stream || !S.term || termAgent()?.terminal !== a.terminal) return; // shown elsewhere, or streaming, by now
