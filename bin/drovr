@@ -2116,6 +2116,76 @@ def cmd_chat(a):
     print(json.dumps([{k: t[k] for k in ("ts", "role", "msgs", "done")} for t in turns]) if a.json else render(turns))
 
 
+# ---------- diagrams ----------
+
+MERMAID = Path(__file__).resolve().parent.parent / "web" / "vendor" / "mermaid.min.js"
+
+
+def headless_browser():
+    """A Chromium that can run without a window: drovr's own pick, else an installed Chrome or Chromium.
+
+    Not a downloaded one (Playwright's, say): Ubuntu lets only installed browsers make Chromium's sandbox, and a
+    diagram is never drawn without it. A snap's can't read drovr's hidden folder, so it comes last.
+    """
+    for p in [os.environ.get("DROVR_BROWSER"), *(shutil.which(b) for b in ("google-chrome", "google-chrome-stable", "chromium-browser", "chromium"))]:
+        if p and os.access(p, os.X_OK):
+            return p
+    return None
+
+
+def cmd_diagram(a):
+    """Draw a Mermaid diagram as an SVG file, for the panel (which can show an SVG but can't run Mermaid).
+
+    Mermaid runs in a headless Chromium with a profile of its own (never the person's browser), its labels as SVG text
+    rather than HTML, which an SVG renderer without a browser can't draw. Prints the drawing's width and height; a file
+    already drawn is only measured.
+    """
+    out = Path(a.out)
+    size = lambda svg: (lambda m: f"{float(m[1]):g} {float(m[2]):g}" if m else None)(
+        re.search(r'viewBox="[-\d.]+ [-\d.]+ ([\d.]+) ([\d.]+)"', svg))
+    if out.exists():
+        got = size(out.read_text(errors="ignore"))
+        if got:
+            print(got)
+            return
+    browser = headless_browser()
+    if not browser:
+        sys.exit("drovr: no Chromium to draw diagrams with (set DROVR_BROWSER to one)")
+    cfg = {"startOnLoad": False, "theme": a.theme, "securityLevel": "strict", "htmlLabels": False, "flowchart": {"htmlLabels": False}}
+    with tempfile.TemporaryDirectory(dir=STATE) as tmp:  # in drovr's own folder: a snap's Chromium can't read /tmp
+        page = Path(tmp) / "d.html"
+        page.write_text(f"""<!doctype html><meta charset="utf-8"><body><pre id="out"></pre><script src="{MERMAID.as_uri()}"></script><script>
+mermaid.initialize({json.dumps(cfg)});
+mermaid.render("d", {json.dumps(a.source)}).then((r) => {{ out.textContent = r.svg; }}, (e) => {{ out.textContent = "ERR " + (e?.message ?? e); }});
+</script>""")
+        # Sandboxed, and no network at all (a proxy that isn't there, no names resolved): the diagram's text is an
+        # agent's, and nothing it draws needs anything but the page and Mermaid's file.
+        try:
+            r = subprocess.run([browser, "--headless", "--disable-gpu", "--no-first-run",
+                                "--proxy-server=127.0.0.1:9", "--host-resolver-rules=MAP * ~NOTFOUND",
+                                f"--user-data-dir={tmp}/profile", "--virtual-time-budget=10000", "--dump-dom", page.as_uri()],
+                               capture_output=True, text=True, timeout=60)
+        except subprocess.TimeoutExpired:
+            sys.exit("drovr: the diagram took too long to draw")
+    m = re.search(r'<pre id="out">(.*?)</pre>', r.stdout, re.S)
+    import html as _html
+    svg = _html.unescape(m.group(1)) if m else ""
+    if not svg.startswith("<svg"):
+        sys.exit(f"drovr: the diagram could not be drawn: {svg[4:200] if svg.startswith('ERR') else (r.stderr.strip().splitlines() or ['no output'])[-1][:200]}")
+    got = size(svg)
+    if not got:
+        sys.exit("drovr: the diagram has no size")
+    w, h = got.split()
+    # A size of its own instead of the page's "100%" and max-width, which mean nothing outside a page.
+    svg = re.sub(r'^<svg([^>]*?) width="[^"]*"', rf'<svg\1 width="{w}" height="{h}"', svg, count=1)
+    svg = re.sub(r'^(<svg[^>]*?) style="max-width:[^"]*"', r"\1", svg, count=1)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    part = out.with_name(out.name + ".part")
+    part.write_text(svg)
+    part.replace(out)  # whole or not at all: the panel shows the file as soon as it appears
+    print(got)
+
+
 # ---------- the phone page ----------
 
 WEB_SOCKET = STATE / "web.sock"
@@ -3034,6 +3104,10 @@ def main():
     s.add_argument("--forward", metavar="ROLE", help="append this agent's last reply, word for word")
     s.add_argument("--file", help="append this file's text")
     s.set_defaults(fn=cmd_send)
+
+    s = sub.add_parser("diagram", help="draw a Mermaid diagram as an SVG file (for the panel); prints its size")
+    s.add_argument("out"); s.add_argument("source"); s.add_argument("--theme", default="dark", choices=["dark", "default"])
+    s.set_defaults(fn=cmd_diagram)
 
     s = sub.add_parser("adopt", help="track an agent session the person started themselves; drovr watches it but never steps it on or ends it")
     s.add_argument("terminal"); s.add_argument("name"); s.add_argument("--role", default="author")

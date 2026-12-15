@@ -107,6 +107,7 @@
   .state { align-self:center; font-size:12px; color:var(--dim); margin:10px 0; }
   .bub p { margin:0 0 6px; } .bub p:last-child { margin:0; }
   .bub pre { background:var(--bg); padding:8px; border-radius:8px; overflow-x:auto; font-size:12.5px; }
+  .mmd { overflow-x:auto; margin:6px 0; } .mmd svg { max-width:100%; height:auto; }
   .bub code { font-size:12.5px; background:var(--bg); padding:1px 4px; border-radius:4px; }
   .bub pre code { background:none; padding:0; }
   .asking { margin:0 10px 8px; padding:10px; border-radius:10px; background:var(--panel); font-size:13px; max-height:55vh; overflow-y:auto; }
@@ -325,6 +326,7 @@ function md(text, prs = [], task = null, repo = null) {
   const link = (href, label) => (task && byUrl[href] ? `<a href="${prHref(task, byUrl[href])}">${label}</a>`
     : ISSUE.test(href) ? `<a href="${issueHref(task ?? "orchestrator", href)}">${label}</a>` : `<a href="${href}" target="_blank" rel="noopener">${label}</a>`);
   const parts = String(text ?? "").split(/```[^\n]*\n?([\s\S]*?)```/);
+  const langs = [...String(text ?? "").matchAll(/```([^\n]*)\n?[\s\S]*?```/g)].map((m) => m[1].trim().toLowerCase());
   // Images, as HTML (<img src>) or Markdown (![](…)), each made a paragraph of its own and drawn as a whole, never
   // through the passes below: one inside a link's address would otherwise be written into its attribute. A file in one
   // of the task's repos comes through the computer's GitHub login, which a private repo needs; the page may load no
@@ -346,7 +348,7 @@ function md(text, prs = [], task = null, repo = null) {
       (m, code, src, src2, at, all) => (code ? m : aside(src ?? src2, rowAt(all, at, m.length)))); // in `code`, shown as written
   const rowAt = (all, at, n) => (all.slice(all.lastIndexOf("\n", at) + 1, at) + all.slice(at + n).split("\n")[0]).includes("|");
   return parts.map((part, i) => {
-    if (i % 2) return `<pre><code>${esc(part)}</code></pre>`;
+    if (i % 2) return langs[(i - 1) / 2] === "mermaid" ? diagram(part) : `<pre><code>${esc(part)}</code></pre>`;
     return esc(setAside(part)).split(/\n{2,}/).map((p) => /^\s*\u0001\d+\u0001\s*$/.test(p) ? shown(imgs[p.match(/\d+/)[0]]) : !p.trim() ? ""
       : tabled(p).map((x) => x.table ? table(x.table)
         : `<p>${inline(x.text.replace(/^#{1,4} +(.+)$/gm, '<b class="mdh">$1</b>').replace(/^[-*] +/gm, "• "))}</p>`).join("")).join("");
@@ -655,6 +657,32 @@ function loadXterm() {
     .then(() => !!window.Terminal, () => false);
   return xtermLoad;
 }
+// A Mermaid diagram (a ```mermaid block), drawn in the page by Mermaid, loaded the first time one is shown. Until it's
+// drawn, or if it can't be (a mistake in it), its text. Each drawing is kept by its text, so redrawing the chat puts it
+// straight back.
+const DIAGRAMS = new Map(); // text -> its SVG, or false when it couldn't be drawn
+let mermaidLoad = null, diagramsDue = false;
+function diagram(src) {
+  const got = DIAGRAMS.get(src);
+  if (got) return `<div class="mmd">${got}</div>`;
+  if (got === undefined && !diagramsDue) { diagramsDue = true; setTimeout(drawDiagrams); }
+  return `<pre class="mmdsrc" data-src="${esc(src)}"><code>${esc(src)}</code></pre>`;
+}
+async function drawDiagrams() {
+  diagramsDue = false;
+  mermaidLoad ??= new Promise((ok, no) => document.head.append(Object.assign(document.createElement("script"), { src: "/vendor/mermaid.min.js?v={{MERMAID}}", onload: ok, onerror: no })))
+    .then(() => { mermaid.initialize({ startOnLoad: false, theme: "dark", securityLevel: "strict" }); return true; }, () => false);
+  if (!(await mermaidLoad)) return;
+  for (const el of document.querySelectorAll("pre.mmdsrc")) {
+    const src = el.dataset.src;
+    if (!DIAGRAMS.has(src)) {
+      try { DIAGRAMS.set(src, (await mermaid.render(`mmd${DIAGRAMS.size}`, src)).svg); } catch { DIAGRAMS.set(src, false); }
+    }
+    const svg = DIAGRAMS.get(src);
+    if (svg && el.isConnected) el.outerHTML = `<div class="mmd">${svg}</div>`;
+  }
+}
+
 let live = null; // { key, es, term, cols, rows }
 function showLive(on) {
   const el = S.termEl;

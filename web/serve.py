@@ -552,7 +552,7 @@ class Handler(BaseHTTPRequestHandler):
         q = {k: v[0] for k, v in parse_qs(url.query).items()}
         try:
             if url.path in ("/", "/index.html"):
-                return self.reply(200, (HERE / "index.html").read_bytes().replace(b"{{XTERM}}", XTERM_VERSION.encode()), "text/html; charset=utf-8")
+                return self.reply(200, (HERE / "index.html").read_bytes().replace(b"{{XTERM}}", XTERM_VERSION.encode()).replace(b"{{MERMAID}}", MERMAID_VERSION.encode()), "text/html; charset=utf-8")
             if url.path.startswith("/vendor/") and url.path[8:] in VENDOR:
                 # Kept a year: the page's links carry the version, so a new one is a new address.
                 data = (HERE / "vendor" / url.path[8:]).read_bytes()
@@ -991,7 +991,9 @@ STREAM_LINES = 400
 FRAME_DATA, FRAME_CREDIT, FRAME_CLOSE, FRAME_RESIZE = 0, 1, 2, 3
 XTERM_VERSION = "6.0.0"
 ALIVE = {}  # a sized live stream's id: when its page last said it is still there
-VENDOR = {"xterm.js": "text/javascript; charset=utf-8", "xterm.css": "text/css; charset=utf-8", "addon-unicode11.js": "text/javascript; charset=utf-8"}
+VENDOR = {"xterm.js": "text/javascript; charset=utf-8", "xterm.css": "text/css; charset=utf-8", "addon-unicode11.js": "text/javascript; charset=utf-8",
+          "mermaid.min.js": "text/javascript; charset=utf-8"}
+MERMAID_VERSION = "11.17.2"  # web/vendor/mermaid.min.js's: the page's link carries it, so a phone fetches a new one
 
 
 def gone(conn):
