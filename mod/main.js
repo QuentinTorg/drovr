@@ -7,7 +7,7 @@
 
 import { View, div, image, svg, list } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, ScrollHandle, Popover } from "gpui-base";
-import { exec, spaces, machines, focused, run, theme, window, checking, props, panes, terminals, terminalRows, shared, setShared, settings, layout, openOverlay, closeOverlay, home, appHome } from "herdr";
+import { exec, spaces, machines, focused, run, theme, window, checking, props, panes, terminals, terminalRows, shared, setShared, settings, layout, openOverlay, closeOverlay, home, appHome, notify } from "herdr";
 
 const EVERY = 4000; // ms between looks; reading the records costs no model call
 // The first sentence: what a glance shows. The whole ask is on hover and in `drovr show`.
@@ -557,6 +557,7 @@ export default class Tasks extends View {
       }
       const termsNow = JSON.stringify(terms);
       if (termsNow !== this.termsSeen) { this.termsSeen = termsNow; setShared("drovr-term-tasks", terms); }
+      this.noteStages();
       // A computer that is only a window onto others needs no drovr of its own: complain only if no machine answered,
       // even while an old list is still shown (drovr broken by an update, say, would otherwise go unnoticed).
       this.problem = answered === 0 && failed.length ? failed[0] : null;
@@ -610,6 +611,30 @@ export default class Tasks extends View {
       const seen = JSON.stringify([this.settings, this.web, this.startup, this.modelLists, this.guides]);
       if (seen !== this.seen) { this.seen = seen; cx.notify(); }
     });
+  }
+
+  // drovr's own notifications, in place of Herdr's for its agents (dropped by toast/: mostly one agent handing work to
+  // the next): when a task comes to need you (or a merge), or is done, unless you're looking at it. Only a change: what
+  // each task was is kept in shared state, so a second window says nothing more and a restart nothing again; the very
+  // first look only notes them.
+  noteStages() {
+    if (checking()) return;
+    const was = shared("drovr-stages"), now = {}, f = focused(), awake = window()?.active !== false;
+    const group = (st) => (st === "you" || st === "merge" ? "you" : st);
+    for (const t of this.tasks) {
+      const k = seenKey(t.on, t.id), g = group(stage(t));
+      now[k] = g;
+      if (!was || was[k] === undefined || was[k] === g || (g !== "you" && g !== "done")) continue;
+      const at = place(t);
+      if (awake && at && f?.tab === at.tab) continue; // its chat is in front of you
+      const a = (t.agents ?? []).find((x) => x.terminal), s = t.status ?? {};
+      try {
+        notify({ title: t.name ?? t.id, body: g === "done" ? "Done" : brief(blocked(t) ? "An agent is asking something." : s.ask) || "Needs you",
+          level: g === "done" ? "success" : "warning",
+          action: a ? { name: "agent.focus", args: { terminal: t.on ? `${t.on}/${a.terminal}` : a.terminal, via: "drovr" } } : undefined });
+      } catch {} // a notice not shown is no reason to stop the list
+    }
+    if (JSON.stringify(now) !== JSON.stringify(was)) setShared("drovr-stages", now);
   }
 
   // What waits for an orchestrator to finish goes out once it's idle, here rather than in its window, which may be shut.
