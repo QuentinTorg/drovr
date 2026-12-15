@@ -258,7 +258,10 @@ const openUrl = (url, cx) => /^https?:\/\//i.test(url) && (cx?.open_url ? cx.ope
 // A pull request's link opens drovr's own view of it (see popPR), fetched on `on`, the machine whose gh knows that
 // server; anything else, and a pull request that can't be shown, the browser.
 const PR_LINK = /^https?:\/\/[^/]+\/[^/]+\/[^/]+\/pull\/\d+\/?$/i;
-const openLink = (url, cx, on = null, prs = []) => (PR_LINK.test(url) && !popPR(url.replace(/\/$/, ""), on, prs) ? true : openUrl(url, cx));
+// An issue's link the same way: shown in the same view (renderIssue), as the phone page does.
+const ISSUE_LINK = /^https?:\/\/[^/]+\/[^/]+\/[^/]+\/issues\/\d+\/?$/i;
+const SHOWN_LINK = (url) => PR_LINK.test(url) || ISSUE_LINK.test(url);
+const openLink = (url, cx, on = null, prs = []) => (SHOWN_LINK(url) && !popPR(url.replace(/\/$/, ""), on, prs) ? true : openUrl(url, cx));
 
 // A pull request beside its task's chat: the chat pane (a view of its own) takes it from shared state, as it takes a
 // pick of agent. Then the task's chat is opened, which also makes that pane if it isn't there yet.
@@ -773,6 +776,7 @@ export default class Tasks extends View {
   // Fetched on the machine that named it, once; "↻" fetches again.
   async loadPR(cx) {
     if (!this.pr) return;
+    if (ISSUE_LINK.test(this.pr.url)) return this.loadIssue(cx);
     const { url, on } = this.pr, gen = this.prGen = (this.prGen ?? 0) + 1; // a later load wins; an older one is dropped
     this.prBusy = true; cx.notify();
     let pr = null, err = null;
@@ -856,7 +860,99 @@ export default class Tasks extends View {
     });
   }
 
+  // An issue, fetched on the machine whose gh knows its server, as the phone page's (web/serve.py issue()): only what
+  // is drawn, with its comments (the first hundred).
+  async loadIssue(cx) {
+    const { url, on } = this.pr, gen = this.prGen = (this.prGen ?? 0) + 1;
+    this.prBusy = true; cx.notify();
+    const n = url.match(/\/issues\/(\d+)/i)[1], { host, path } = prRepo(url);
+    const api = async (what) => {
+      const r = await exec("gh", ["api", "--hostname", host, `${path}/${what}`], { on, timeout: 30000 });
+      if (r.code !== 0) throw new Error(r.stderr.trim().split("\n")[0] || "gh api failed");
+      return JSON.parse(r.stdout);
+    };
+    let got = null, err = null;
+    try {
+      const i = await api(`issues/${n}`);
+      // A pull request reached by its /issues/ link (GitHub answers for both): shown as the pull request it is.
+      if (i.pull_request && gen === this.prGen) {
+        this.pr = { ...this.pr, url: url.replace(/\/issues\/(\d+)$/i, "/pull/$1") };
+        return this.loadPR(cx);
+      }
+      let lost = null;
+      const comments = i.comments ? await api(`issues/${n}/comments?per_page=100`).catch((e) => { lost = String(e?.message ?? e); return []; }) : [];
+      const who = (u) => u?.login ?? "someone";
+      got = { issue: true, number: i.number, title: i.title ?? "", state: i.state, reason: i.state_reason, author: who(i.user),
+        created: i.created_at, body: i.body ?? "", pull: !!i.pull_request, labels: (i.labels ?? []).map((l) => ({ name: l.name, color: l.color })),
+        assignees: (i.assignees ?? []).map(who), milestone: i.milestone?.title ?? null, count: i.comments ?? 0,
+        comments: comments.map((k) => ({ author: who(k.user), at: k.created_at, body: k.body ?? "" })), repo: path.replace(/^repos\//, ""), lost };
+    } catch (e) { err = String(e?.message ?? e); }
+    if (gen !== this.prGen) return; // another one asked for since
+    if (got) this.prData = got;
+    this.prErr = got ? null : err;
+    this.prBusy = false;
+    cx.notify();
+  }
+
+  // An issue beside the chat (or in its own window), drawn as the phone page draws it: its state as GitHub colours it,
+  // labels, who it's assigned to, the description and the comments.
+  renderIssue() {
+    const c = theme(), d = this.prData?.issue ? this.prData : null, { url, on, prs } = this.pr;
+    const close = (cx) => { if (this.view) { this.pr = null; this.prWide = false; cx.notify(); return; } const id = props()?.overlay; if (id) closeOverlay(id); };
+    const btn = (id, label, fn, tip) => div().id(id).flex_none().px(6).rounded(4).cursor_pointer().text_color(c.dim)
+      .hover((el) => el.bg(c.hover).text_color(c.foreground)).when(!!tip, (el) => el.tooltip(tip)).on_click((_e, cx) => fn(cx)).child(label);
+    const GH = { open: "#238636", done: "#8957e5", not: "#6e7681" };
+    // Closed as not planned or as a duplicate: grey with ⊘, as GitHub draws them; closed as done: purple.
+    const unplanned = d && (d.reason === "not_planned" || d.reason === "duplicate");
+    const [label, color] = !d ? ["", c.dim] : d.state === "open" ? ["Open", GH.open] : unplanned ? ["Closed", GH.not] : ["Closed", GH.done];
+    const bar = h_flex().flex_none().h(36).px(12).gap(8).items_center().bg(c.chrome).border_b_1().border_color(c.border).text_size(12)
+      .child(div().flex_none().font_semibold().text_color(c.foreground).child(d ? `#${d.number}` : "Issue"))
+      .when(!!d, (el) => el.child(div().flex_none().px(6).rounded(4).border_1().border_color(color).text_color(color).text_size(11).child(label)))
+      .child(div().flex_1().min_w(0).truncate().text_color(c.muted).child(d ? d.repo : url))
+      .child(btn("pr-reload", this.prBusy ? "…" : "↻", (cx) => { if (!this.prBusy) cx.spawn(async (cx) => this.loadPR(cx)); }, "fetch again"))
+      .when(!!this.view, (el) => el.child(btn("pr-wide", this.prWide ? "⤡" : "⤢", (cx) => { this.prWide = !this.prWide; cx.notify(); }, this.prWide ? "the chat beside it again" : "the whole pane")))
+      .child(btn("pr-browser", "↗", (cx) => openUrl(url, cx), "open in the browser"))
+      .child(div().id("pr-close").flex_none().ml(4).px(8).py(2).rounded(5).border_1().border_color(c.border).cursor_pointer()
+        .text_color(c.muted).hover((el) => el.bg(c.hover).text_color(c.foreground)).on_click((_e, cx) => close(cx)).child("Close"));
+    const note = (text, col = c.dim) => div().px(16).py(12).text_size(13).text_color(col).child(text);
+    if (!d) return v_flex().size_full().bg(c.background).child(bar).child(note(this.prErr ? `GitHub could not be reached: ${this.prErr}` : "Fetching it…", this.prErr ? c.blocked : c.dim));
+    const ago = (ts) => {
+      const s = Math.max(0, (Date.now() - new Date(ts ?? "")) / 1000);
+      return isNaN(s) ? "" : s < 3600 ? `${Math.max(1, Math.round(s / 60))}m ago` : s < 86400 ? `${Math.round(s / 3600)}h ago` : `${Math.round(s / 86400)}d ago`;
+    };
+    const comment = (id, who, at, body) => v_flex().id(id).mx(16).mt(12).rounded(10).border_1().border_color(c.border).overflow_hidden().text_size(13)
+      .child(h_flex().px(12).py(7).gap(8).items_center().bg(c.chrome).border_b_1().border_color(c.border).text_size(12.5).text_color(c.muted)
+        .child(div().font_semibold().text_color(c.foreground).child(who)).child(div().child(ago(at))))
+      .child(div().px(14).py(10).child(body.trim()
+        ? this.ctrlLinks(TextView.markdown(`${id}-md`, mdLinked(body, ownPrs)).selectable(true), (u, cx) => openLink(u, cx, on, prs))
+        : div().text_color(c.dim).child("No description")));
+    // A label filled with its own colour, its text dark or light by how bright that is (as the phone page's labelChip),
+    // so a white or a black label still reads on any theme.
+    const chip = (l, i) => {
+      const hex = /^[0-9a-f]{6}$/i.test(l.color ?? "") ? l.color : "6e7681";
+      const lum = (0.299 * parseInt(hex.slice(0, 2), 16) + 0.587 * parseInt(hex.slice(2, 4), 16) + 0.114 * parseInt(hex.slice(4, 6), 16)) / 255;
+      return div().id(`issue-label-${i}`).flex_none().px(8).py(1).rounded_full().text_size(11.5).font_semibold()
+        .bg(`#${hex}`).text_color(lum > 0.6 ? "#111111" : "#ffffff").child(l.name ?? "");
+    };
+    // A bare #N in it links to one of the task's pull requests only in the issue's own repo: elsewhere #N is another item.
+    const ownPrs = (prs ?? []).filter((p) => String(p.url ?? "").toLowerCase().includes(`/${d.repo.toLowerCase()}/pull/`));
+    const meta = [d.assignees.length ? `→ ${d.assignees.join(", ")}` : null, d.milestone ? `◷ ${d.milestone}` : null].filter(Boolean);
+    return v_flex().size_full().bg(c.background).child(bar)
+      .child(v_flex().id("pr-overview").flex_1().min_h(0).overflow_y_scrollbar().pb(16).when(!!this.prOverScroll, (x) => x.track_scroll(this.prOverScroll))
+        .child(div().px(16).pt(16).text_size(18).font_semibold().text_color(c.foreground).child(d.title))
+        .child(h_flex().px(16).pt(8).gap(6).items_center().flex_wrap().text_size(12)
+          .child(div().flex_none().px(8).py(2).rounded_full().text_color("#ffffff").bg(color).font_semibold().child(`${d.state === "open" ? "◉" : unplanned ? "⊘" : "✓"} ${label}`))
+          .when(d.pull, (x) => x.child(div().flex_none().text_color(c.dim).child("⇅ a pull request")))
+          .children(d.labels.map(chip)))
+        .when(meta.length > 0, (x) => x.child(div().px(16).pt(6).text_size(12.5).text_color(c.dim).child(meta.join(" · "))))
+        .child(comment("issue-body", d.author, d.created, d.body))
+        .children(d.comments.map((k, i) => comment(`issue-c-${i}`, k.author, k.at, k.body)))
+        .when(!!d.lost, (x) => x.child(note(`Its comments could not be fetched: ${d.lost}`, c.blocked)))
+        .when(!d.lost && d.count > d.comments.length, (x) => x.child(note(`${d.count - d.comments.length} more on GitHub`))));
+  }
+
   renderPR() {
+    if (ISSUE_LINK.test(this.pr.url)) return this.renderIssue();
     const c = theme(), d = this.prData, { url, on, prs } = this.pr;
     // Beside a chat: Close puts it away. In its own window: closes the window.
     const close = (cx) => { if (this.view) { this.pr = null; this.prWide = false; cx.notify(); return; } const id = props()?.overlay; if (id) closeOverlay(id); };
@@ -2527,9 +2623,9 @@ export default class Tasks extends View {
     // A turn still running counts in whole minutes, as it is only redrawn once a minute.
     const running = (a) => { const t = took(a); return !t || t.endsWith("s") && !t.includes("m") ? "" : ` for ${t.replace(/ \d+s$/, "")}`; };
     const gutter = (mark, color) => div().flex_none().w(sz(16)).text_color(color).child(mark);
-    // A pull request's link opens beside the chat; with Ctrl held, any link goes to the browser.
+    // A pull request's or issue's link opens beside the chat; with Ctrl held, any link goes to the browser.
     const md = (i, text) => this.ctrlLinks(TextView.markdown(`msg-${i}`, mdLinked(text, this.task?.prs)).selectable(true),
-      (url, cx) => (PR_LINK.test(url) ? this.showPR(url.replace(/\/$/, ""), cx) : openLink(url, cx, this.view.on ?? null, this.task?.prs)));
+      (url, cx) => (SHOWN_LINK(url) ? this.showPR(url.replace(/\/$/, ""), cx) : openLink(url, cx, this.view.on ?? null, this.task?.prs)));
     const keys = {};
     const keyOf = (m) => { const k = `${m.ts}|${m.kind}|${m.from ?? m.role ?? ""}`; keys[k] = (keys[k] ?? 0) + 1; return `${k}|${keys[k]}`; };
     const itemKeys = items.map(keyOf); // once: keyOf counts repeats as it goes
