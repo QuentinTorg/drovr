@@ -299,13 +299,17 @@ function diffRows(lines) {
   const rows = [];
   let file = null, o = 0, n = 0;
   for (const l of lines) {
-    const head = l.match(/^diff --git a\/(.+?) b\/(.+)$/);
-    if (head) { file = { kind: "file", path: head[2], add: 0, del: 0 }; rows.push(file); continue; }
+    if (l.startsWith("diff --git ")) {
+      // Git quotes a path with unusual characters ("b/docs/caf\303\251.md"); the files list (from GitHub) has it plain.
+      const b = l.match(/ "?b\/(.*?)"?$/)?.[1] ?? "file";
+      const path = /\\[0-7]{3}/.test(b) ? new TextDecoder().decode(Uint8Array.from(b.replace(/\\([0-7]{3})|./gs, (m, oct) => String.fromCharCode(oct ? parseInt(oct, 8) : m.charCodeAt(0))), (ch) => ch.charCodeAt(0) & 255)) : b.replace(/\\(["\\])/g, "$1");
+      file = { kind: "file", path, add: 0, del: 0, hunks: false }; rows.push(file); continue;
+    }
     if (!file) continue;
     const h = l.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)/);
-    if (h) { o = +h[1]; n = +h[2]; rows.push({ kind: "@", text: l }); continue; }
-    if (/^(\+\+\+|---|index |new file mode|deleted file mode|old mode|new mode|similarity|rename )/.test(l)) continue;
-    if (/^Binary files /.test(l)) { rows.push({ kind: "note", text: "Binary file" }); continue; }
+    if (h) { o = +h[1]; n = +h[2]; file.hunks = true; rows.push({ kind: "@", text: l }); continue; }
+    // The file's own header lines come before its first hunk; inside one, "---" is a removed "--" line.
+    if (!file.hunks) { if (/^Binary files /.test(l)) rows.push({ kind: "note", text: "Binary file" }); continue; }
     if (l.startsWith("\\")) { rows.push({ kind: "note", text: l }); continue; }
     if (l === "") continue; // a diff's own lines all start with a mark: this is the end
     const kind = l[0] === "+" ? "+" : l[0] === "-" ? "-" : " ";
@@ -721,6 +725,7 @@ export default class Tasks extends View {
 
   // Fetched on the machine that named it, once; "↻" fetches again.
   async loadPR(cx) {
+    if (!this.pr) return;
     const { url, on } = this.pr, gen = this.prGen = (this.prGen ?? 0) + 1; // a later load wins; an older one is dropped
     this.prBusy = true; cx.notify();
     let pr = null, err = null;
@@ -769,7 +774,7 @@ export default class Tasks extends View {
   // each commit's own), and the rules bypassed only when they tick it. Then the PR is fetched again, and drovr's list
   // told to catch up. "update": GitHub's Update branch, a merge of the default branch in, pinned to the head shown.
   prAct(what, cx) {
-    const { url, on } = this.pr, d = this.prData;
+    const me = this.pr, { url, on } = me, d = this.prData, admin = this.prAdmin; // as asked: another PR may open meanwhile
     if (this.prActing || this.prBusy) return;
     this.prActing = what; this.prActErr = null; cx.notify();
     cx.spawn(async (cx) => {
@@ -791,14 +796,16 @@ export default class Tasks extends View {
           if (base !== main) throw new Error(`it is based on ${base}, not ${main}`);
           // "auto": GitHub merges it once its rules are met, as its own Enable auto-merge does; never with the bypass.
           r = await exec("gh", ["pr", "merge", url, `--${how}`, ...(how === "rebase" ? [] : ["--subject", title, "--body", ""]),
-            ...(what === "auto" ? ["--auto"] : this.prAdmin ? ["--admin"] : [])], { on, timeout: 180000 });
+            ...(what === "auto" ? ["--auto"] : admin ? ["--admin"] : [])], { on, timeout: 180000 });
         }
         if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim().split("\n")[0] || "gh failed");
         exec("drovr", ["prs"], { on, timeout: 300000 }).catch(() => {}); // the task list catches up
-      } catch (e) { this.prActErr = String(e?.message ?? e); }
+      } catch (e) { if (this.pr === me) this.prActErr = String(e?.message ?? e); }
+      // Only on the PR it was for: put away or replaced meanwhile (beside a chat), what it did isn't this one's.
+      if (this.pr !== me) return;
       this.prConfirm = false;
-      await this.loadPR(cx); // still acting until it shows what happened: nothing to click on the old state meanwhile
-      this.prActing = null; cx.notify();
+      try { await this.loadPR(cx); } // still acting until it shows what happened: nothing to click on the old state meanwhile
+      finally { if (this.pr === me) { this.prActing = null; cx.notify(); } }
     });
   }
 
@@ -2236,7 +2243,8 @@ export default class Tasks extends View {
     if (this.pr?.url === url) return;
     this.pr = { url, on: this.view.on ?? null, prs: this.task?.prs ?? [] };
     Object.assign(this, { prData: null, prErr: null, prTab: "overview", prConfirm: false, prAdmin: false, prActErr: null,
-      prReady: undefined, prUnknownRetried: false, prChecksOpen: false, prJump: null });
+      prReady: undefined, prUnknownRetried: false, prChecksOpen: false, prJump: null, prActing: null, prBusy: false });
+    this.prScroll?.scroll_to_item(0, "top"); // the diff starts at its top, not where the last one was left
     cx.spawn(async (cx) => this.loadPR(cx));
     cx.notify();
   }
@@ -2256,7 +2264,7 @@ export default class Tasks extends View {
   safePR(c) {
     try { return this.renderPR(); } catch (e) {
       return v_flex().size_full().p(16).gap(8).text_size(13).child(div().text_color(c.blocked).child(`Couldn't draw this pull request: ${e?.message ?? e}`))
-        .child(div().id("pr-close-broken").text_color(c.accent).cursor_pointer().on_click((_e, cx) => { this.pr = null; cx.notify(); }).child("Close it"));
+        .child(div().id("pr-close-broken").text_color(c.accent).cursor_pointer().on_click((_e, cx) => { this.pr = null; this.prWide = false; cx.notify(); }).child("Close it"));
     }
   }
 
