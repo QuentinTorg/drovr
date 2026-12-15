@@ -135,11 +135,14 @@
   .sendrow { position:relative; display:flex; gap:8px; align-items:center; justify-content:flex-end; }
   .seg { display:inline-flex; align-items:center; gap:4px; padding:6px 12px; border:1px solid var(--line); border-radius:999px; color:var(--muted); font-size:14px; }
   .seg:has(input:checked) { border-color:var(--accent); color:var(--fg); } .seg input { display:none; }
-  .working { display:flex; align-items:center; gap:8px; padding:6px 12px; font-size:13px; color:var(--muted); border-top:1px solid var(--line); }
+  .working { display:flex; align-items:center; gap:8px; padding:3px 12px; font-size:13px; color:var(--muted); border-top:1px solid var(--line); }
+  .working[hidden] { display:none; }
+  .working .who { min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .working .elapsed { flex:none; white-space:nowrap; }
   .working .elapsed { color:var(--dim); font-variant-numeric:tabular-nums; }
   .spin { flex:none; width:12px; height:12px; border:2px solid var(--line); border-top-color:var(--accent); border-radius:50%; animation:spin .8s linear infinite; }
   @keyframes spin { to { transform:rotate(360deg); } }
-  .working .stop { padding:6px 10px; font-size:12px; }
+  .working .stop { padding:8px 12px; font-size:12px; }
   .stop { flex:none; padding:9px 10px; border-radius:8px; background:var(--hover); color:var(--fg); display:flex; align-items:center; gap:6px; font-size:13px; white-space:nowrap; }
   .stop:active { background:var(--sel); } .stop:disabled { opacity:.5; }
   /* Asking: red, and saying what a second tap does. */
@@ -770,13 +773,20 @@ function askCard(screen) {
 function workingStrip(role, agent) {
   const turn = [...S.chat].reverse().find((t) => t.role === role && !t.done);
   const since = turn ? Math.min(...turn.msgs.map((m) => Date.parse(m.ts)).filter((n) => n > 0), Date.parse(turn.ts) || Infinity) : NaN;
-  return `<div class="working"><span class="spin"></span><span>${esc(role)} is working</span>${Number.isFinite(since) ? `<span class="elapsed" data-since="${since}"></span>` : ""}
+  return `<div class="working" data-term="${esc(agent.terminal)}"><span class="spin"></span><span class="who">${esc(role)} working</span>${Number.isFinite(since) ? `<span class="elapsed" data-since="${since}"></span>` : ""}
     <span style="flex:1"></span><button type="button" class="stop${S.stopAsk === agent.terminal ? " ask" : ""}" data-act="stop" title="stop its turn"${S.stopping === agent.terminal ? " disabled" : ""}><svg width="11" height="11" viewBox="0 0 14 14"><rect x="1" y="1" width="12" height="12" rx="2" fill="currentColor"/></svg>${S.stopAsk === agent.terminal ? "Stop?" : "Stop"}</button></div>`;
 }
+// As the desktop panel says a turn's time ("1m 24s", "1h 2m"), not one a message's time of day could be taken for.
 function tickElapsed() {
+  // Done while you type (the chat isn't redrawn then): the strip goes, rather than a clock still counting.
+  const r = route();
+  for (const strip of document.querySelectorAll(".working[data-term]")) {
+    const a = r && chatAgents(r).find((x) => x.terminal === strip.dataset.term);
+    if (a && a.state !== "working") strip.hidden = true;
+  }
   for (const el of document.querySelectorAll(".elapsed[data-since]")) {
-    const s = Math.max(0, Math.floor((Date.now() - Number(el.dataset.since)) / 1000)), h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60;
-    const text = s < 60 ? `${s}s` : h ? `${h}:${String(m).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}` : `${m}:${String(s % 60).padStart(2, "0")}`;
+    const s = Math.max(0, Math.floor((Date.now() - Number(el.dataset.since)) / 1000));
+    const text = s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor(s / 60) % 60}m`;
     if (el.textContent !== text) el.textContent = text;
   }
 }
@@ -1382,7 +1392,7 @@ document.addEventListener("click", async (ev) => {
       // Kept in S, not on the button: the chat is redrawn only when its HTML changes, so a flag on the element stuck.
       if (!agent || S.stopping) break;
       // Two taps: the first asks (red, "Stop?"), and only a second within a few seconds stops it, so a tap
-      // meant for Queue or Send beside it never ends a turn.
+      // that brushes it on the way to the box never ends a turn.
       if (S.stopAsk !== agent.terminal) {
         S.stopAsk = agent.terminal; renderChat();
         clearTimeout(S.stopAskTimer);
