@@ -1881,8 +1881,8 @@ export default class Tasks extends View {
   }
 
 
-  // The model under the box, as the agent's own status line shows it; click it for the others its tool offers and
-  // the efforts this one takes. Mid-turn too: the agent carries on with the new model. Not while it asks something.
+  // The model under the box, as the agent's own status line shows it; click it for the others its tool offers, then
+  // the efforts the one picked takes. Mid-turn too: the agent carries on with the new model. Not while it asks something.
   modelPicker(c, sz, shownModel, state, look) {
     const m = this.models[this.to] ?? {}, d = m.data;
     const cur = d?.models?.find((x) => x.id === d.model);
@@ -1891,37 +1891,42 @@ export default class Tasks extends View {
     // A button while it can switch; plain text while it asks something or is switching, when a click would do nothing.
     const trigger = (can ? look(div().id("model-trigger")) : div().id("model-trigger").text_color(m.busy ? c.accent : c.muted))
       .child(label + (can ? " ▾" : ""));
-    if (!can) { this.pickOpen = false; this.pickDraft = null; return trigger; } // shut, so it does not open by itself once the turn ends
-    // Picks are marked, not made: choose a model and a thinking level, and the switch happens once, as the menu closes.
-    // Only what was clicked is kept, for the agent it was clicked for; the rest is what the agent runs as last read, so
-    // a list still loading (a switch made in the terminal) is not undone by a pick of the other half.
-    const wanted = (dr, dd) => ({ model: dr?.model ?? dd.model, effort: dr && "effort" in dr ? dr.effort : dd.effort });
-    const draft = this.pickDraft?.to === this.to ? this.pickDraft : null;
-    const want = wanted(draft, d);
-    const chosen = d.models.find((x) => x.id === want.model) ?? cur;
-    const mark = (next, cx) => { this.pickDraft = { ...draft, ...next, to: this.to }; cx.notify(); };
-    const row = (id, text, on, fn) => div().id(id).px(sz(8)).py(sz(3)).rounded(4).cursor_pointer()
+    if (!can) { this.pickOpen = false; this.pickStep = null; return trigger; } // shut, so it does not open by itself once the turn ends
+    // Two steps in one small menu, as Codex does it: the model, then (if it takes any) its thinking level, which makes
+    // the switch and shuts the menu. Shut before the second step, nothing changes. ← goes back to the models.
+    if (this.pickStep && this.pickStep.to !== this.to) this.pickStep = null; // another agent's, left with the menu open
+    const step = this.pickStep ? d.models.find((x) => x.id === this.pickStep.model) : null;
+    const row = (id, text, on, fn, extra) => h_flex().id(id).px(sz(8)).py(sz(3)).gap(sz(8)).rounded(4).cursor_pointer()
       .text_color(on ? c.accent : c.foreground).when(on, (el) => el.bg(c.selected)).hover((el) => el.bg(c.hover))
-      .on_click((_e, cx) => fn(cx)).child(text);
+      .on_click((_e, cx) => fn(cx)).child(div().flex_1().child(text)).when(!!extra, (el) => el.child(div().text_color(c.dim).child(extra)));
+    const done = (model, effort, cx) => {
+      this.pickOpen = false; this.pickStep = null;
+      if (model !== d.model || (effort && effort !== d.effort)) cx.spawn(async (cx) => this.switchModel(model, effort, cx)); // it awaits, so not this click's cx
+      cx.notify();
+    };
+    const choose = (x, cx) => {
+      if (x.efforts?.length) { this.pickStep = { to: this.to, model: x.id }; cx.notify(); } else done(x.id, undefined, cx);
+    };
     const main = d.models.filter((x) => !x.more), more = d.models.filter((x) => x.more);
-    // A level the newly marked model doesn't take is let go: it would get the tool's default.
-    const list = (xs) => xs.map((x) => row(`model-${x.id}`, x.name, x.id === want.model,
-      (cx) => mark({ model: x.id, effort: x.efforts?.includes(want.effort) ? want.effort : undefined }, cx)));
+    const list = (xs) => xs.map((x) => row(`model-${x.id}`, x.name, x.id === d.model, (cx) => choose(x, cx), x.efforts?.length ? "›" : null));
+    // The level it runs at is marked, on its own model; on another, the same level if it takes it.
+    const level = step && (step.efforts.includes(d.effort) ? d.effort : null);
     const content = v_flex().p(sz(4)).gap(sz(1)).min_w(sz(180)).bg(c.background).border_1().border_color(c.border).rounded(6).shadow_md()
       .text_size(sz(12))
-      .when(!!chosen?.efforts?.length, (el) => el.child(h_flex().gap(sz(2)).flex_wrap().pb(sz(4)).mb(sz(2)).border_b_1().border_color(c.border)
-        .children(chosen.efforts.map((e) => row(`effort-${e}`, e, e === want.effort, (cx) => mark({ effort: e }, cx))))))
-      .child(v_flex().id("model-list").max_h(sz(300)).overflow_y_scroll().gap(sz(1))
+      .when(!!step, (el) => el
+        .child(h_flex().id("model-back").px(sz(8)).py(sz(3)).gap(sz(6)).rounded(4).cursor_pointer().text_color(c.muted).hover((x) => x.bg(c.hover))
+          .on_click((_e, cx) => { this.pickStep = null; cx.notify(); })
+          .child("←").child(div().font_semibold().text_color(c.foreground).child(step.name)))
+        .child(div().px(sz(8)).pt(sz(2)).text_size(sz(10.5)).text_color(c.dim).child("thinking"))
+        .children(step.efforts.map((e) => row(`effort-${e}`, e, e === level, (cx) => done(step.id, e, cx)))))
+      .when(!step, (el) => el.child(v_flex().id("model-list").max_h(sz(300)).overflow_y_scroll().gap(sz(1))
         .children(list(main))
-        .when(more.length > 0, (el) => el.child(div().px(sz(8)).pt(sz(6)).pb(sz(2)).text_size(sz(10.5)).text_color(c.dim).child("more")).children(list(more))));
+        .when(more.length > 0, (x) => x.child(div().px(sz(8)).pt(sz(6)).pb(sz(2)).text_size(sz(10.5)).text_color(c.dim).child("more")).children(list(more)))));
     return Popover.new("model-pick").anchor("bottom_left").open(this.pickOpen)
       .on_open_change((open, cx) => {
         this.pickOpen = open;
-        const dr = this.pickDraft?.to === this.to ? this.pickDraft : null, dd = this.models[this.to]?.data ?? d;
-        this.pickDraft = null;
-        const pick = dr && wanted(dr, dd);
+        this.pickStep = null;
         if (open) this.loadModels(cx, true);
-        else if (pick && (pick.model !== dd.model || (pick.effort && pick.effort !== dd.effort))) this.switchModel(pick.model, pick.effort, cx);
         cx.notify();
       })
       .trigger(trigger).content(content);
