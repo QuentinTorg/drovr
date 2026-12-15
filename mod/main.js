@@ -6,7 +6,7 @@
 // The data is `drovr ls --json`, asked of this computer and every connected machine.
 
 import { View, div, image, svg, list } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, ScrollHandle, Popover, Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
+import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, ScrollHandle, Popover } from "gpui-base";
 import { exec, spaces, machines, focused, run, theme, window, checking, props, panes, terminals, terminalRows, shared, setShared, settings, layout, openOverlay, closeOverlay, home } from "herdr";
 
 const EVERY = 4000; // ms between looks; reading the records costs no model call
@@ -309,7 +309,13 @@ function diffRows(lines) {
     const h = l.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)/);
     if (h) { o = +h[1]; n = +h[2]; file.hunks = true; rows.push({ kind: "@", text: l }); continue; }
     // The file's own header lines come before its first hunk; inside one, "---" is a removed "--" line.
-    if (!file.hunks) { if (/^Binary files /.test(l)) rows.push({ kind: "note", text: "Binary file" }); continue; }
+    if (!file.hunks) {
+      if (/^Binary files /.test(l)) rows.push({ kind: "note", text: "Binary file" });
+      else if (l.startsWith("new file mode")) file.status = "added";
+      else if (l.startsWith("deleted file mode")) file.status = "deleted";
+      else if (l.startsWith("rename from ")) { file.status = "renamed"; file.from = l.slice(12); }
+      continue;
+    }
     if (l.startsWith("\\")) { rows.push({ kind: "note", text: l }); continue; }
     if (l === "") continue; // a diff's own lines all start with a mark: this is the end
     const kind = l[0] === "+" ? "+" : l[0] === "-" ? "-" : " ";
@@ -319,7 +325,25 @@ function diffRows(lines) {
     if (kind === "+") file.add++;
     if (kind === "-") file.del++;
   }
+  markWords(rows);
   return rows;
+}
+// GitHub's word highlight: where a run of removed lines is followed by as many added ones, each pair's differing
+// middle (after the common start and end) is marked, so a one-word change shows as that word.
+function markWords(rows) {
+  for (let i = 0; i < rows.length;) {
+    if (rows[i].kind !== "-") { i++; continue; }
+    let j = i; while (rows[j]?.kind === "-") j++;
+    let k = j; while (rows[k]?.kind === "+") k++;
+    if (k - j === j - i && j - i <= 20) for (let x = 0; x < j - i; x++) {
+      const a = rows[i + x], b = rows[j + x], at = a.text, bt = b.text;
+      let p = 0; while (p < at.length && p < bt.length && at[p] === bt[p]) p++;
+      let q = 0; while (q < at.length - p && q < bt.length - p && at[at.length - 1 - q] === bt[bt.length - 1 - q]) q++;
+      // Only a part of the line: a line changed through and through is left as it is.
+      if (p + q > 0 && (at.length - p - q) + (bt.length - p - q) > 0) { a.mark = [p, at.length - q]; b.mark = [p, bt.length - q]; }
+    }
+    i = k > j ? k : j;
+  }
 }
 const checkResult = (k) => k.__typename === "StatusContext" ? (k.state === "SUCCESS" ? "ok" : k.state === "FAILURE" || k.state === "ERROR" ? "bad" : "wait")
   : k.status !== "COMPLETED" ? "wait" : ["SUCCESS", "NEUTRAL", "SKIPPED"].includes(k.conclusion) ? "ok" : "bad";
@@ -395,7 +419,7 @@ const HEARD = { at: 0, byMachine: {} };
 export default class Tasks extends View {
   init(_props, cx) {
     this.view = props()?.view ?? null; // a chat pane in a task's (or the orchestrator's) tab
-    if (props()?.view || props()?.prView) this.prScroll = VirtualListScrollHandle.new(); // the PR diff's place (made only here)
+    if (props()?.view || props()?.prView) this.prOverScroll = ScrollHandle.new(); // the PR view's place, to bring a file's diff into view (made only here)
     if (this.view) return this.initView(cx);
     this.home = !!props()?.home; // the blank page shown while no task is open
     if (this.home) return;
@@ -827,15 +851,6 @@ export default class Tasks extends View {
       .child(btn("pr-close", "×", close));
     const note = (text, col = c.dim) => div().px(16).py(12).text_size(13).text_color(col).child(text);
     if (!d) return v_flex().size_full().bg(c.background).child(bar).child(note(this.prErr ? `GitHub could not be reached: ${this.prErr}` : "Fetching it…", this.prErr ? c.blocked : c.dim));
-    // Two views: what it is (a plain scroll, links live) and its diff (a list drawing only the rows on screen, which
-    // allows no handlers in them: so nothing to click there).
-    const diffOn = this.prTab === "diff";
-    const tab = (k, text) => div().id(`pr-tab-${k}`).flex_none().px(8).py(2).rounded(5).cursor_pointer().text_size(12)
-      .text_color((k === "diff") === diffOn ? c.foreground : c.dim).when((k === "diff") === diffOn, (el) => el.bg(c.selected))
-      .hover((el) => el.bg(c.hover)).on_click((_e, cx) => { this.prTab = k; cx.notify(); }).child(text);
-    const tabs = h_flex().flex_none().px(12).py(6).gap(4).border_b_1().border_color(c.border)
-      .child(tab("overview", "Overview")).child(tab("diff", `Diff · ${(d.files ?? []).length} files`))
-      .child(div().text_size(12).text_color(c.done).pl(6).child(`+${d.additions}`)).child(div().text_size(12).text_color(c.blocked).child(`−${d.deletions}`));
     // Drawn as the phone page draws it (web/index.html): GitHub's colours for its states, cards with a header strip,
     // round status icons.
     const GH = { ok: "#238636", bad: "#da3633", wait: "#9e6a03", merged: "#8957e5", draft: "#6e7681" };
@@ -924,7 +939,85 @@ export default class Tasks extends View {
       .children(reviews.map((v) => sub(v.state === "APPROVED" ? "ok" : v.state === "CHANGES_REQUESTED" ? "bad" : "none", v.author?.login ?? "someone", v.state === "APPROVED" || v.state === "CHANGES_REQUESTED" ? undefined : "💬")))
       .when(known?.review === "passed", (x) => x.child(sub("ok", "reviewer agent"))) : null;
     const files = d.files ?? [];
-    const overview = () => v_flex().id("pr-overview").flex_1().min_h(0).overflow_y_scrollbar().pb(16)
+    // Each file's changes under the Files list, as on the phone page: one card per file, a header that folds it (a big
+    // one, or any past the first thousand lines, starts folded so the view stays quick), then its lines with
+    // old and new numbers, added and removed lines tinted and the words that changed marked.
+    if (this.prRowsOf !== d) {
+      this.prRowsOf = d;
+      const rows = diffRows(d.diff ?? []);
+      this.prFiles = [];
+      for (const r of rows) if (r.kind === "file") this.prFiles.push({ ...r, rows: [] }); else this.prFiles.at(-1)?.rows.push(r);
+      // Fetched again (↻, or after a merge or update): what you folded or opened stays so; a new PR starts afresh.
+      if (this.prFoldsFor !== url) {
+        this.prFoldsFor = url;
+        this.prFolded = new Set();
+        this.prShown = {};
+        let open = 0;
+        for (const f of this.prFiles) { if (f.rows.length >= 300 || open + f.rows.length > 1000) this.prFolded.add(f.path); else open += f.rows.length; }
+      }
+    }
+    const folded = this.prFolded, dfiles = this.prFiles, shown = this.prShown;
+    const STEP = 400; // a file's lines drawn at a time: a huge one (a lockfile) opened whole would stall the view
+    const tint = (col, a) => (/^#[0-9a-f]{6}$/i.test(col) ? col + a : col);
+    const num = (n, bg) => div().w(44).flex_none().pr(8).text_right().text_color(c.dim).when(!!bg, (x) => x.bg(bg)).child(n === "" || n == null ? "" : String(n));
+    const STATUS = { added: ["Added", GH.ok], deleted: ["Deleted", GH.bad], renamed: ["Renamed", GH.draft] };
+    const lineText = (r) => {
+      const t = `${r.kind === " " ? " " : r.kind} ${r.text}`;
+      if (!r.mark) return div().pl(4).pr(12).child(t);
+      const [a, b] = r.mark.map((x) => x + 2);
+      return h_flex().pl(4).pr(12).child(div().child(t.slice(0, a)))
+        .child(div().rounded(2).bg(tint(r.kind === "+" ? c.ansi2 : c.ansi1, "70")).child(t.slice(a, b))).child(div().child(t.slice(b)));
+    };
+    const line = (r) => {
+      const side = r.kind === "+" ? tint(c.ansi2, "40") : r.kind === "-" ? tint(c.ansi1, "40") : null;
+      return h_flex().min_h(20).items_center().text_color(r.kind === "@" || r.kind === "note" ? c.dim : c.foreground)
+        .when(r.kind === "@", (x) => x.bg(tint(c.ansi4 ?? c.accent, "1f")))
+        .when(r.kind === "+", (x) => x.bg(tint(c.ansi2, "26"))).when(r.kind === "-", (x) => x.bg(tint(c.ansi1, "26")))
+        .child(num(r.o, side)).child(num(r.n, side))
+        .child(r.kind === "@" || r.kind === "note" ? div().pl(4).pr(12).child(r.text) : lineText(r));
+    };
+    const fileDiff = (f, i) => {
+      const shut = folded.has(f.path), upto = shown[f.path] ?? STEP, part = f.rows.slice(0, upto);
+      const longest = part.reduce((m, r) => Math.max(m, (r.text ?? "").length), 0);
+      return v_flex().id(`pr-fd-${i}`).mx(16).mt(12).rounded(10).border_1().border_color(c.border).overflow_hidden()
+        .child(h_flex().id(`pr-fh-${i}`).px(12).py(7).gap(8).items_center().bg(c.chrome).text_size(12.5).cursor_pointer()
+          .when(!shut, (x) => x.border_b_1().border_color(c.border))
+          .on_click((_e, cx) => { if (shut) folded.delete(f.path); else folded.add(f.path); cx.notify(); })
+          .child(div().flex_none().w(10).text_color(c.dim).child(shut ? "▸" : "▾"))
+          .when(!!STATUS[f.status], (x) => x.child(div().flex_none().px(6).rounded(4).text_size(11).text_color("#ffffff").bg(STATUS[f.status][1]).child(STATUS[f.status][0])))
+          .child(div().flex_1().min_w(0).truncate().font_family("monospace").text_size(12).text_color(c.foreground)
+            .child(f.status === "renamed" && f.from ? `${f.from} → ${f.path}` : f.path))
+          .child(div().flex_none().text_color(c.done).child(`+${f.add}`)).child(div().flex_none().text_color(c.blocked).child(`−${f.del}`))
+          .child(blocks(f.add, f.del)))
+        .when(!shut, (x) => x.child(div().id(`pr-fx-${i}`).w_full().overflow_x_scrollbar()
+          .child(v_flex().min_w(Math.max(300, longest * 7.3 + 110)).font_family("monospace").text_size(12).whitespace_nowrap()
+            .children(f.rows.length ? part.map(line) : [line({ kind: "note", text: "No text changes" })])))
+          .when(f.rows.length > upto, (x) => x.child(div().id(`pr-fm-${i}`).px(12).py(6).border_t_1().border_color(c.border).text_size(12).text_color(c.accent)
+            .cursor_pointer().hover((y) => y.underline()).on_click((_e, cx) => { shown[f.path] = upto + STEP; cx.notify(); })
+            .child(`Show ${Math.min(STEP, f.rows.length - upto)} more of ${f.rows.length - upto} lines`))));
+    };
+    const fileDiffs = () => {
+      const out = dfiles.map(fileDiff);
+      if (d.diffCut) out.push(div().px(16).pt(10).text_size(12).text_color(c.dim).child("… the rest is cut: ↗ opens all of it on GitHub"));
+      if (d.diffError) out.push(div().px(16).pt(10).text_size(12).text_color(c.blocked).child(`The diff could not be fetched: ${d.diffError}`));
+      return out;
+    };
+    // A file picked in the Files list opens and its card's top comes into view. The scroll can only reveal a child with
+    // the least movement, which for a card taller than the screen below it shows the card's end; from the bottom, though,
+    // revealing it scrolls up to its top. So: to the last card, then to this one. (Each card is a direct child of the
+    // overview's scroll, after the parts above it.) One past the diff's cut: on GitHub.
+    const goFile = (path, cx) => {
+      const at = dfiles.findIndex((f) => f.path === path);
+      if (at < 0) { openUrl(`${d.url ?? url}/files`, cx); return; }
+      folded.delete(path);
+      const above = 1 + (d.body ? 1 : 0) + (d.state === "OPEN" ? 1 : 0) + 2;
+      cx.notify();
+      cx.spawn(async (cx) => {
+        await cx.sleep(30); this.prOverScroll?.scroll_to_item(above + dfiles.length - 1); cx.notify();
+        await cx.sleep(60); this.prOverScroll?.scroll_to_item(above + at); cx.notify();
+      });
+    };
+    const overview = () => v_flex().id("pr-overview").flex_1().min_h(0).overflow_y_scrollbar().pb(16).when(!!this.prOverScroll, (x) => x.track_scroll(this.prOverScroll))
       .child(v_flex().px(16).pt(14).gap(8)
         .child(div().text_size(19).font_semibold().text_color(c.foreground).child(`${d.title}  `).child(div().text_color(c.dim).child(`#${d.number}`)))
         .child(h_flex().gap(6).flex_wrap().items_center().text_size(12.5).text_color(c.muted)
@@ -955,46 +1048,13 @@ export default class Tasks extends View {
         // A click goes to the file in the diff.
         return h_flex().id(`pr-file-${i}`).px(12).py(5).gap(8).items_center().text_size(12.5).cursor_pointer().hover((x) => x.bg(c.hover))
           .when(i < files.length - 1, (x) => x.border_b_1().border_color(c.border))
-          .on_click((_e, cx) => { this.prTab = "diff"; this.prJump = f.path; cx.notify(); })
+          .on_click((_e, cx) => goFile(f.path, cx))
           .child(h_flex().flex_1().min_w(0).child(div().min_w(0).truncate().text_color(c.dim).child(parts.length ? `${parts.join("/")}/` : "")).child(div().flex_none().text_color(c.foreground).child(name)))
           .child(div().flex_none().text_color(c.done).child(`+${f.additions}`)).child(div().flex_none().text_color(c.blocked).child(`−${f.deletions}`))
           .child(blocks(f.additions, f.deletions));
-      })).when(!files.length, (x) => x.child(div().px(12).py(6).text_color(c.dim).child("none")))));
-    // The diff as Herdr's own changes view draws one: a header per file, then each line with its old and new numbers,
-    // added and removed lines tinted. Fixed-height rows in a list that draws only what is on screen (so no handlers in
-    // them: a file is picked in the overview's Files).
-    if (this.prRowsOf !== d) {
-      this.prRowsOf = d;
-      this.prRows = diffRows(d.diff ?? []);
-      if (d.diffCut) this.prRows.push({ kind: "note", text: "… the rest is cut: ↗ opens all of it" });
-    }
-    const rows = this.prRows, H = 20, FH = 38;
-    if (diffOn && this.prJump) {
-      const at = rows.findIndex((r) => r.kind === "file" && r.path === this.prJump);
-      if (at >= 0) this.prScroll?.scroll_to_item(at, "top");
-      this.prJump = null;
-    }
-    const tint = (col, a) => (/^#[0-9a-f]{6}$/i.test(col) ? col + a : col);
-    const num = (n, bg) => div().w(46).flex_none().pr(8).text_right().text_color(c.dim).when(!!bg, (x) => x.bg(bg)).child(n === "" ? "" : String(n));
-    const drow = (r) => r.kind === "file"
-      ? div().h(FH).flex().items_end().child(h_flex().w_full().h(30).px(12).gap(8).items_center().bg(c.chrome).border_t_1().border_b_1().border_color(c.border)
-        .font_semibold().text_color(c.foreground).child(div().child(r.path)).child(div().text_color(c.done).child(`+${r.add}`)).child(div().text_color(c.blocked).child(`−${r.del}`)).child(blocks(r.add, r.del)))
-      : r.kind === "@" ? h_flex().h(H).bg(tint(c.ansi4 ?? c.accent, "1f")).text_color(c.dim).child(num("")).child(num("")).child(div().pl(4).child(r.text))
-      : r.kind === "note" ? h_flex().h(H).text_color(c.dim).child(num("")).child(num("")).child(div().pl(4).child(r.text))
-      : h_flex().h(H).text_color(c.foreground)
-        .when(r.kind === "+", (x) => x.bg(tint(c.ansi2, "26"))).when(r.kind === "-", (x) => x.bg(tint(c.ansi1, "26")))
-        .child(num(r.o, r.kind === "+" ? tint(c.ansi2, "40") : r.kind === "-" ? tint(c.ansi1, "40") : null))
-        .child(num(r.n, r.kind === "+" ? tint(c.ansi2, "40") : r.kind === "-" ? tint(c.ansi1, "40") : null))
-        .child(div().pl(4).pr(12).child(`${r.kind === " " ? " " : r.kind} ${r.text}`));
-    const longest = rows.reduce((m, r) => Math.max(m, (r.text ?? r.path ?? "").length), 0);
-    const diff = () => !rows.length ? note(d.diffError ? `The diff could not be fetched: ${d.diffError}` : "No changes", d.diffError ? c.blocked : c.dim)
-      : v_flex().flex_1().min_h(0).relative()
-        .child(div().id("pr-diff-x").size_full().overflow_x_scrollbar()
-          .child(div().w_full().min_w(Math.max(300, longest * 7.3 + 140)).h_full().font_family("monospace").text_size(12)
-            .child(v_virtual_list("pr-diff", rows.length, rows.map((r) => (r.kind === "file" ? FH : H)), (i) => `d${i}`,
-              (range) => rows.slice(range.start, range.end).map(drow)).track_scroll(this.prScroll).size_full())))
-        .child(Scrollbar.vertical("pr-diff").viewport_from_layout().absolute().inset_0());
-    return v_flex().size_full().bg(c.background).child(bar).child(tabs).child(diffOn ? diff() : overview());
+      })).when(!files.length, (x) => x.child(div().px(12).py(6).text_color(c.dim).child("none")))))
+      .children(fileDiffs());
+    return v_flex().size_full().bg(c.background).child(bar).child(overview());
   }
 
   // The orchestrator dialog's title bar: what it is and whose, the Chat | Terminal switch, and ×.
@@ -2242,9 +2302,9 @@ export default class Tasks extends View {
   showPR(url, cx) {
     if (this.pr?.url === url) return;
     this.pr = { url, on: this.view.on ?? null, prs: this.task?.prs ?? [] };
-    Object.assign(this, { prData: null, prErr: null, prTab: "overview", prConfirm: false, prAdmin: false, prActErr: null,
-      prReady: undefined, prUnknownRetried: false, prChecksOpen: false, prJump: null, prActing: null, prBusy: false });
-    this.prScroll?.scroll_to_item(0, "top"); // the diff starts at its top, not where the last one was left
+    Object.assign(this, { prData: null, prErr: null, prConfirm: false, prAdmin: false, prActErr: null,
+      prReady: undefined, prUnknownRetried: false, prChecksOpen: false, prActing: null, prBusy: false });
+    this.prOverScroll?.scroll_to_item(0); // a PR starts at its top, not where the last one was left
     cx.spawn(async (cx) => this.loadPR(cx));
     cx.notify();
   }
