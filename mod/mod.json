@@ -1,1 +1,1 @@
-{ "place": "none", "title": "Tasks" }
+{ "place": "none", "title": "Tasks", "link_handlers": [{ "kind": "url", "pattern": "^https?://[^/]+/[^/]+/[^/]+/pull/[0-9]+/?$" }] }
