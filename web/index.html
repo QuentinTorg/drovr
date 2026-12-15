@@ -1699,6 +1699,9 @@ function routed() {
   const kind = route() ? (route().task === ":shells" ? "shell" : "chat") : null, was = S.term ? "shell" : "chat"; // S.term: still the view left
   if (box && kind && kind !== was) { S.boxes[was] = box.value.replaceAll(ZW, ""); box.value = S.boxes[kind] ?? ""; delete S.boxes[kind]; }
   S.prDrawn = S.issueDrawn = S.fileDrawn = S.prShown = S.issueShown = null; if (route()?.task && route().task !== ":shells") markSeen(route().task); S.attach.forEach((a) => URL.revokeObjectURL(a.url)); S.attach = []; S.chat = []; S.screen = ""; S.err = null; S.chatHtml = null; S.term = route()?.task === ":shells"; render();
+  // Somewhere else now: drawn even while the box has the keyboard, which only holds off the polls' redraws (a tap on
+  // Shells, a task or a tab doesn't take the keyboard away on a phone). The box's text goes with it (see above).
+  if (typing()) renderChat();
   tick(); if (S.term) loadScreen(); }
 window.addEventListener("popstate", routed);
 // In-page links (pull requests, files) go through nav too, so they record what is behind them.
