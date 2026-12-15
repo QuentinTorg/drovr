@@ -112,6 +112,14 @@ def terminals():
 # then remembered, and its shells are listed by that label too, since a shell just opened has no "where" until
 # Herdr places it, and none at all while no Herdr window is open.
 SHELLS = "Shells"
+SHELLS_WHERE = re.compile(r"Shells(?: · ([^/]+))? / (.*)")  # "Shells / 2", or with its machine: "Shells · desk / 2"
+
+
+def shell_tab(where, addr):
+    """The tab's name when `where` is in that terminal's own machine's Shells space, else None. Only its own machine's
+    name: these are the terminals the phone may type into, and a space someone named "Shells · notes" isn't one."""
+    m = SHELLS_WHERE.fullmatch(str(where or ""))
+    return m[2] if m and m[1] in (None, machine_of(addr) or socket.gethostname().split(".")[0]) else None
 SHELLS_ID = "drovr-shells"
 shell_spaces = {}  # machine (None: this one) -> the Shells space's id there, as learned
 
@@ -130,7 +138,7 @@ def machine_of(addr):
 
 def placed(t):
     """A shell Herdr shows in a Shells space: by where it is, and not one of drovr's (those have names)."""
-    return str(t.get("where") or "").startswith(SHELLS + " / ") and not t.get("name")
+    return shell_tab(t.get("where"), t["address"]) is not None and not t.get("name")
 
 
 def labels(addr):
@@ -162,12 +170,11 @@ def shells():
     for addr, t in found.items():
         if t.get("state") not in (None, "live"):
             continue
-        where = str(t.get("where") or "")
-        machines.setdefault(machine_of(addr), []).append(
-            {"terminal": addr, "tab": where[len(SHELLS) + 3:] if where.startswith(SHELLS + " / ") else "new", "state": t.get("status")})
+        machines.setdefault(machine_of(addr), []).append({"terminal": addr, "tab": shell_tab(t.get("where"), addr) or "new", "state": t.get("status")})
     for v in machines.values():
         v.sort(key=lambda x: int(re.sub(r"\D", "", x["terminal"].split("/")[-1]) or 0))  # opened order
-    return [{"on": on, "shells": v} for on, v in machines.items()]
+    # This computer's name too, so the page can say whose shells these are ("this computer" is the server, not the phone).
+    return [{"on": on, "name": on or socket.gethostname().split(".")[0], "shells": v} for on, v in machines.items()]
 
 
 def is_shell(addr):
@@ -184,7 +191,7 @@ def is_shell(addr):
     if t.get("state") != "live" or t.get("name"):
         return False
     sid = lb.get("herdr.space")
-    return str(lb.get("where") or "").startswith(SHELLS + " / ") or sid == SHELLS_ID or (sid is not None and shell_spaces.get(machine_of(addr)) == sid)
+    return shell_tab(lb.get("where"), addr) is not None or sid == SHELLS_ID or (sid is not None and shell_spaces.get(machine_of(addr)) == sid)
 
 
 def new_shell(on):

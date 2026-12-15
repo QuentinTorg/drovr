@@ -141,6 +141,10 @@ function showHome() {
 // shell, say, never sits in a task's space and leaves someone wondering whose it is. Each starts in that machine's
 // home folder: a new tab would otherwise start in the focused terminal's folder, a task's worktree as often as not.
 const SHELLS = "Shells";
+// Named with its machine ("Shells · desk"), this computer's too: every machine's space is otherwise just "Shells", and
+// inside one nothing says whose terminal it is. Plain "Shells" only until this computer's name is known.
+const shellsName = (on) => (on || LOCAL.name ? `${SHELLS} · ${on || LOCAL.name}` : SHELLS);
+const isShellsName = (n) => n === SHELLS || n?.startsWith(`${SHELLS} · `);
 
 // The guidance sections the person writes (drovr guidance --section), each next to the settings it goes with: what it's
 // for, in a line, and an example. drovr writes the rest (when the person comes in, from the switches; how work is done).
@@ -150,7 +154,7 @@ const GUIDE = {
   prefs: { hint: "Anything else about how you like work done.", example: "e.g. Repos live under ~/dev. Builds run on the desktop." },
 };
 // Named so, not one called after where its first terminal is (a folder ~/Shells, say). `on`: null for this computer.
-const shellsOf = (on) => spaces().find((s) => (s.machine ?? null) === (on ?? null) && s.named && s.name === SHELLS);
+const shellsOf = (on) => spaces().find((s) => (s.machine ?? null) === (on ?? null) && s.named && isShellsName(s.name));
 // Other machines' home folders, asked of each once (exec starts there); a failed ask is tried again after a minute,
 // not at every redraw.
 const HOMES = {};
@@ -171,7 +175,7 @@ async function newShell(on) {
   if (!folder) throw new Error(`couldn't find the home folder on ${on}`);
   const space = shellsOf(on); // asked after the wait, so a space made meanwhile is used
   if (space) run("tab.new", { space: space.id, folder });
-  else run("space.new", { name: SHELLS, machine: on ?? "", folder });
+  else run("space.new", { name: shellsName(on), machine: on ?? "", folder });
 }
 // To the shells already open there; with none yet, the first one.
 function goShells(on) {
@@ -600,7 +604,12 @@ export default class Tasks extends View {
       left.set(space, left.get(space) - 1);
     }
     // A Shells space the phone page opened (drovr's id for it, on any machine), named as the panel's own are.
-    for (const sp of all) if (!sp.named && (sp.id === "drovr-shells" || sp.id.endsWith("/drovr-shells"))) try { run("space.rename", { id: sp.id, name: SHELLS }); } catch {}
+    // Those named before they carried their machine's name get it too.
+    for (const sp of all) {
+      const want = shellsName(sp.machine ?? null);
+      if (sp.named ? sp.name === SHELLS && want !== SHELLS : sp.id === "drovr-shells" || sp.id.endsWith("/drovr-shells"))
+        try { run("space.rename", { id: sp.id, name: want }); } catch {}
+    }
     for (const t of tasks) {
       const pre = t.on ? `${t.on}/` : "";
       const space = all.find((s) => s.id === pre + t.space);
