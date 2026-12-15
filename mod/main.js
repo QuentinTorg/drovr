@@ -520,6 +520,11 @@ export default class Tasks extends View {
       // Less often while the window is in the background, but still fresh when you come back.
       if (window()?.active !== false || ++this.ticks % 5 === 0) this.refresh(cx);
     });
+    // Herdr's notice about one of drovr's agents was dropped (toast/): a look now, so drovr's own isn't late.
+    cx.timer.every(500, (cx) => {
+      const at = shared("drovr-look-now");
+      if (at && at !== this.lookedNow) { this.lookedNow = at; this.refresh(cx); }
+    });
     this.refresh(cx);
   }
 
@@ -619,15 +624,27 @@ export default class Tasks extends View {
   // first look only notes them.
   noteStages() {
     if (checking()) return;
-    const was = shared("drovr-stages"), now = {}, f = focused(), awake = window()?.active !== false;
-    const group = (st) => (st === "you" || st === "merge" ? "you" : st);
+    // One list says them, whichever window's: two would race (one's older look undoing the other's) and say each twice.
+    // It keeps the role while it looks; another takes it over once it hasn't for a minute (its window closed).
+    const me = (this.noterId ??= Math.random().toString(36).slice(2)), who = shared("drovr-noter");
+    if (who && who.id !== me && Date.now() - who.at < 60000) return;
+    if (!who || who.id !== me || Date.now() - who.at > 20000) setShared("drovr-noter", { id: me, at: Date.now() });
+    // A status error isn't a task needing you (the panel shows it); merge and you are both "you"; a task this list
+    // doesn't see now (its machine not answering) keeps what it was.
+    const was = shared("drovr-stages"), now = { ...(was ?? {}) }, f = focused(), awake = window()?.active !== false;
+    const group = (t, st = stage(t)) => (t.mark === "error" ? "error" : st);
+    const you = (g) => g === "you" || g === "merge";
     for (const t of this.tasks) {
-      const k = seenKey(t.on, t.id), g = group(stage(t));
+      const k = seenKey(t.on, t.id), g = group(t), before = was?.[k];
       now[k] = g;
-      if (!was || was[k] === undefined || was[k] === g || (g !== "you" && g !== "done")) continue;
+      if (!was || before === undefined || before === g || (you(before) && you(g))) continue;
+      if (!you(g) && g !== "done") continue;
+      if (g === "done" && before === "merge") continue; // just merged: by you, or as you allowed
       const at = place(t);
       if (awake && at && f?.tab === at.tab) continue; // its chat is in front of you
-      const a = (t.agents ?? []).find((x) => x.terminal), s = t.status ?? {};
+      // The click goes to the agent asking, if one is; else the task's newest agent still running.
+      const asking = blocked(t) ? (t.doing ?? "").split(" ")[0] : null, live = (t.agents ?? []).filter((x) => x.terminal && !x.ended);
+      const a = live.find((x) => x.role === asking) ?? live.at(-1) ?? (t.agents ?? []).find((x) => x.terminal), s = t.status ?? {};
       try {
         notify({ title: t.name ?? t.id, body: g === "done" ? "Done" : brief(blocked(t) ? "An agent is asking something." : s.ask) || "Needs you",
           level: g === "done" ? "success" : "warning",

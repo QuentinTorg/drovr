@@ -55,7 +55,10 @@ export default class Toasts extends View {
     const p = props() ?? {}, seen = JSON.stringify(p);
     if (seen === this.relayed) return;
     this.relayed = seen;
-    if (!checking() && !handOff(p)) setShared(KEY, [...(shared(KEY) ?? []), {
+    // A notice dropped: the task list looks now rather than at its next look, so drovr's own comes soon after.
+    const dropped = !checking() && handOff(p);
+    if (dropped) setShared("drovr-look-now", Date.now());
+    if (!checking() && !dropped) setShared(KEY, [...(shared(KEY) ?? []), {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, at: Date.now(),
       title: p.title ?? "", body: p.body ?? "", level: p.level ?? "info", icon: p.icon ?? null, action: p.action ?? null,
       timeout: typeof p.timeout === "number" ? p.timeout : null,
