@@ -6,10 +6,14 @@ tailnet over HTTPS and tells it who is asking (the Tailscale-User-Login header, 
 Tailscale account this computer is logged in as, or DROVR_WEB_OWNER. Everything it does goes through the
 same `drovr` and `hc` commands the Herdr panel uses.
 """
+import base64
 import json
 import os
 import secrets
 import re
+import select
+import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -512,7 +516,20 @@ class Handler(BaseHTTPRequestHandler):
         q = {k: v[0] for k, v in parse_qs(url.query).items()}
         try:
             if url.path in ("/", "/index.html"):
-                return self.reply(200, (HERE / "index.html").read_bytes(), "text/html; charset=utf-8")
+                return self.reply(200, (HERE / "index.html").read_bytes().replace(b"{{XTERM}}", XTERM_VERSION.encode()), "text/html; charset=utf-8")
+            if url.path.startswith("/vendor/") and url.path[8:] in VENDOR:
+                # Kept a year: the page's links carry the version, so a new one is a new address.
+                data = (HERE / "vendor" / url.path[8:]).read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", VENDOR[url.path[8:]])
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "public, max-age=31536000, immutable")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            if url.path == "/api/term/live":
+                return self.stream_live(q.get("task"), self.target(q.get("task"), q.get("to")))
             if url.path == "/api/tasks":
                 states = terminals()
                 with held_lock:
@@ -762,6 +779,82 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, RuntimeError, TypeError) as e:
             self.reply(400, {"error": str(e)})
 
+    def stream_live(self, tid, to):
+        """The terminal itself, as server-sent events, for the page's xterm.js: its size ("size" events, before the
+        paint at that size and whenever it changes) and its output as it is drawn (base64, in order: a first paint of
+        the whole screen, then what changes). Herdr's watch-only attach: this can never type into the terminal or
+        resize it, and it is drawn at the terminal's own size, colors and all, so a full-screen program (a TUI) shows
+        as it is. Ends after a while, or when the agent or the shell has gone; the page reconnects."""
+        proc, started = None, False
+        try:
+            # Unbuffered: select() then sees every byte that has come, none held in Python's buffer.
+            proc = subprocess.Popen(["hc", "connect"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
+            core = CoreFrames(proc)
+            info = core.call("terminal.get", {"terminal": to})
+            if not isinstance(info.get("cols"), int) or not isinstance(info.get("rows"), int):
+                raise CoreError("Herdr gave no size for it")
+            # With history: the last lines that scrolled by come first, as the text view had them.
+            att = core.call("terminal.attach", {"terminal": to, "cols": info["cols"], "rows": info["rows"], "observe": True,
+                                                "resize_notifications": True, "history": STREAM_LINES})
+            channel = att["channel"]
+            # A phone that stops reading without going away: the write gives up rather than holding this thread.
+            self.connection.settimeout(60)
+            started = True
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            # The size first: a resize frame comes before the first paint too, but a core that sends none still has one.
+            self.wfile.write(f"event: size\ndata: {json.dumps({'cols': info['cols'], 'rows': info['rows']})}\n\n".encode())
+            self.wfile.flush()
+            quiet, checked, end = time.time(), time.time(), time.time() + 1800
+            while time.time() < end:
+                got = core.frames(1.0)
+                if got is None:
+                    break  # the connection to Herdr ended
+                for ch, kind, payload in got:
+                    if ch != channel:
+                        continue
+                    if kind == FRAME_DATA:
+                        self.wfile.write(f"data: {base64.b64encode(payload).decode()}\n\n".encode())
+                        core.credit(channel, len(payload))  # Herdr sends more only as it is credited
+                    elif kind == FRAME_RESIZE and len(payload) >= 4:
+                        cols, rows = struct.unpack("<HH", payload[:4])
+                        self.wfile.write(f"event: size\ndata: {json.dumps({'cols': cols, 'rows': rows})}\n\n".encode())
+                    elif kind == FRAME_CLOSE:
+                        end = 0
+                if got:
+                    quiet = time.time()
+                elif time.time() - quiet > 15:
+                    self.wfile.write(b": still here\n\n")  # keeps proxies from closing a quiet stream
+                    quiet = time.time()
+                self.wfile.flush()
+                if gone(self.connection):
+                    break  # the page went away: noticed now, not at the next write
+                if time.time() - checked > 5:
+                    checked = time.time()
+                    try:
+                        self.target(tid, to)  # raises ValueError once it is no longer one the page may see
+                    except RuntimeError:
+                        pass  # couldn't say just now: asked again next time, the stream kept
+            self.wfile.write(b"event: end\ndata: {}\n\n")
+            self.wfile.flush()
+        except (CoreError, OSError) as e:
+            # Before anything was sent (hc missing, Herdr refused): the page falls back to the text view for this
+            # terminal. After, the stream just ends, and the page reconnects.
+            if not started:
+                try:
+                    self.reply(502, {"error": str(e) or "Herdr's API could not be reached"})
+                except OSError:
+                    pass
+        except (BrokenPipeError, ConnectionResetError, ValueError, RuntimeError, OSError):
+            pass  # the page went away, or the terminal did, or drovr couldn't say: the page reconnects and is told then
+        finally:
+            if proc:
+                proc.kill()
+                proc.wait()
+
     def stream_screen(self, tid, to):
         """The terminal as it changes, as server-sent events: only what changed, each as a patch (see screen_patch).
         Read here a few times a second rather than fetched whole by the page, which rewrote all its lines each time
@@ -816,6 +909,99 @@ class Handler(BaseHTTPRequestHandler):
 
 
 STREAM_LINES = 400
+
+
+# Herdr's API (hc connect), framed: each frame a 9-byte header (channel and length as little-endian 32-bit numbers, a
+# kind byte between them) and its payload. Channel 0 carries JSON-RPC; an attach gets its own channel.
+FRAME_DATA, FRAME_CREDIT, FRAME_CLOSE, FRAME_RESIZE = 0, 1, 2, 3
+XTERM_VERSION = "6.0.0"
+VENDOR = {"xterm.js": "text/javascript; charset=utf-8", "xterm.css": "text/css; charset=utf-8", "addon-unicode11.js": "text/javascript; charset=utf-8"}
+
+
+def gone(conn):
+    """Whether the other end of a connection has closed it (a read would give nothing)."""
+    try:
+        ready, _, _ = select.select([conn], [], [], 0)
+        return bool(ready) and conn.recv(1, socket.MSG_PEEK) == b""
+    except (OSError, ValueError):
+        return True
+
+
+class CoreError(Exception):
+    pass
+
+
+class CoreFrames:
+    """One `hc connect`, switched to frames, for one terminal's attach. Only what stream_live needs."""
+
+    def __init__(self, proc):
+        self.proc, self.buf, self.next = proc, b"", 1
+        self.early = []  # the attach's frames that came while a call was waiting for its answer
+        hello = self.send_plain({"jsonrpc": "2.0", "id": 0, "method": "hello", "params": {"generation": 1, "framed": True}})
+        if not (hello.get("result") or {}).get("framed"):
+            raise CoreError((hello.get("error") or {}).get("message") or "Herdr's API did not switch to frames")
+
+    def send_plain(self, msg):
+        self.proc.stdin.write(json.dumps(msg).encode() + b"\n")
+        self.proc.stdin.flush()
+        ready, _, _ = select.select([self.proc.stdout], [], [], 10)
+        line = self.proc.stdout.readline() if ready else b""
+        if not line:
+            raise CoreError("Herdr's API did not answer")
+        return json.loads(line)
+
+    def write(self, ch, kind, payload):
+        self.proc.stdin.write(struct.pack("<IBI", ch, kind, len(payload)) + payload)
+        self.proc.stdin.flush()
+
+    def credit(self, ch, n):
+        self.write(ch, FRAME_CREDIT, struct.pack("<I", n))
+
+    def call(self, method, params):
+        i = self.next = self.next + 1
+        self.write(0, FRAME_DATA, json.dumps({"jsonrpc": "2.0", "id": i, "method": method, "params": params}).encode())
+        end = time.time() + 15
+        while time.time() < end:
+            got = self.read(max(0.1, end - time.time()))
+            if got is None:
+                break
+            for k, (ch, kind, payload) in enumerate(got):
+                if ch == 0:
+                    msg = json.loads(payload)
+                    if msg.get("id") == i:
+                        self.early += [f for f in got[k + 1:] if f[0] != 0]  # its first paint can come in the same read
+                        if msg.get("error"):
+                            raise CoreError(msg["error"].get("message") or "Herdr refused")
+                        return msg["result"]
+                else:
+                    self.early.append((ch, kind, payload))
+        raise CoreError(f"Herdr's {method} did not answer")
+
+    def frames(self, timeout):
+        """The frames that came within `timeout` seconds (none, if none did), or None once the connection has ended."""
+        if self.early:
+            early, self.early = self.early, []
+            return early
+        return self.read(timeout)
+
+    def read(self, timeout):
+        ready, _, _ = select.select([self.proc.stdout], [], [], timeout)
+        if not ready:
+            return []
+        chunk = os.read(self.proc.stdout.fileno(), 1 << 16)
+        if not chunk:
+            return None
+        self.buf += chunk
+        out = []
+        while len(self.buf) >= 9:
+            ch, kind, n = struct.unpack("<IBI", self.buf[:9])
+            if n > 16 << 20:
+                raise CoreError("an oversized frame from Herdr")
+            if len(self.buf) < 9 + n:
+                break
+            out.append((ch, kind, self.buf[9:9 + n]))
+            self.buf = self.buf[9 + n:]
+        return out
 
 
 def screen_patch(old, new):
