@@ -267,9 +267,17 @@ function popPR(url, on, prs = []) {
   } catch (e) { return `can't open it: ${e?.message ?? e}`; }
   return null;
 }
-const PR_FIELDS = "title,body,state,isDraft,author,baseRefName,headRefName,headRefOid,reviewDecision,latestReviews,statusCheckRollup,mergeable,additions,deletions,files,url,number";
+const PR_FIELDS = "title,body,state,isDraft,author,baseRefName,headRefName,headRefOid,mergeStateStatus,reviewDecision,latestReviews,statusCheckRollup,mergeable,additions,deletions,files,url,number";
 // A pull request's repo on its own host (github.com, or a company's GitHub), for gh api.
 const prRepo = (url) => { const u = new URL(url), [, owner, repo] = u.pathname.split("/"); return { host: u.host, path: `repos/${owner}/${repo}` }; };
+// gh api on the PR's own host: its trimmed answer, or null.
+const ghApi = async (url, on, args) => {
+  try { const x = await exec("gh", ["api", "--hostname", prRepo(url).host, ...args], { on, timeout: 30000 }); return x.code === 0 ? x.stdout.trim() : null; } catch { return null; }
+};
+// How this person merges (drovr's settings), squash when that can't be read.
+const mergeMethod = async (on) => {
+  try { const x = await exec("drovr", ["set", "--json"], { on, timeout: 15000 }); return (x.code === 0 && JSON.parse(x.stdout).method) || "squash"; } catch { return "squash"; }
+};
 // A check's result as the phone page reads it: ok, bad, or still waiting.
 const checkResult = (k) => k.__typename === "StatusContext" ? (k.state === "SUCCESS" ? "ok" : k.state === "FAILURE" || k.state === "ERROR" ? "bad" : "wait")
   : k.status !== "COMPLETED" ? "wait" : ["SUCCESS", "NEUTRAL", "SKIPPED"].includes(k.conclusion) ? "ok" : "bad";
@@ -351,7 +359,7 @@ export default class Tasks extends View {
     this.bar = props()?.orchBar ?? null; // the title bar of the orchestrator's window
     if (this.bar) return;
     this.pr = props()?.prView ?? null; // a pull request's window (see popPR)
-    if (this.pr) { if (!checking()) this.loadPR(cx); return; }
+    if (this.pr) { if (!checking()) cx.spawn(async (cx) => this.loadPR(cx)); return; }
     // drovr's row at the foot of the sidebar, beside Herdr's own Settings (see ./install), and the window it opens:
     // the settings were a fold at the end of the task list, easy to lose under a long list.
     this.footer = !!props()?.footer;
@@ -674,35 +682,38 @@ export default class Tasks extends View {
 
   // Fetched on the machine that named it, once; "↻" fetches again.
   async loadPR(cx) {
-    const { url, on } = this.pr;
+    const { url, on } = this.pr, gen = this.prGen = (this.prGen ?? 0) + 1; // a later load wins; an older one is dropped
     this.prBusy = true; cx.notify();
+    let pr = null, err = null;
     try {
       const r = await exec("gh", ["pr", "view", url, "--json", PR_FIELDS], { on, timeout: 60000 });
       if (r.code !== 0) throw new Error(r.stderr.trim().split("\n")[0] || "gh pr view failed");
-      const pr = JSON.parse(r.stdout);
-      // For the merge controls: the repo's default branch, how far behind it the branch is (only for one into it: a
-      // stacked one is brought up to date by rebasing), and how this person merges. Each its own: one that fails
-      // leaves the controls that need it out, not the PR.
-      if (pr.state === "OPEN") {
-        const { host, path } = prRepo(url);
-        const api = async (args) => { try { const x = await exec("gh", ["api", "--hostname", host, ...args], { on, timeout: 30000 }); return x.code === 0 ? x.stdout.trim() : null; } catch { return null; } };
-        const [main, set] = await Promise.all([api([path, "-q", ".default_branch"]),
-          exec("drovr", ["set", "--json"], { on, timeout: 15000 }).then((x) => x.code === 0 ? JSON.parse(x.stdout) : null, () => null)]);
-        pr.defaultBranch = main;
-        pr.method = set?.method ?? "squash";
-        const behind = main && pr.baseRefName === main && pr.headRefOid ? await api([`${path}/compare/${main}...${pr.headRefOid}`, "-q", ".behind_by"]) : null;
+      pr = JSON.parse(r.stdout);
+      // Beside the diff, each on its own (one that fails leaves out what needs it, never the PR): for the merge
+      // controls, the repo's default branch, how far behind it the branch is (only for one into it: a stacked one is
+      // brought up to date by rebasing), and how this person merges.
+      const extras = async () => {
+        if (pr.state !== "OPEN") return;
+        const [main, set] = await Promise.all([ghApi(url, on, [prRepo(url).path, "-q", ".default_branch"]), mergeMethod(on)]);
+        pr.defaultBranch = main; pr.method = set;
+        const behind = main && pr.baseRefName === main && pr.headRefOid ? await ghApi(url, on, [`${prRepo(url).path}/compare/${main}...${pr.headRefOid}`, "-q", ".behind_by"]) : null;
         pr.behind = behind && /^\d+$/.test(behind) ? Number(behind) : null;
-      }
+      };
       // The diff on its own: one that can't be fetched (too big, too slow) still leaves the rest to read.
-      try {
-        const d = await exec("gh", ["pr", "diff", url, "--color", "never"], { on, timeout: 90000 });
-        const limit = 600000; // enough for a reviewable change; the rest is cut, and said so
-        pr.diff = d.code === 0 ? d.stdout.slice(0, limit).replace(/\n$/, "").split("\n") : [];
-        pr.diffCut = d.code === 0 && d.stdout.length > limit;
-        pr.diffError = d.code === 0 ? null : d.stderr.trim().split("\n")[0] || "gh pr diff failed";
-      } catch (e) { pr.diff = []; pr.diffCut = false; pr.diffError = String(e?.message ?? e); }
-      this.prData = pr; this.prErr = null;
-    } catch (e) { this.prErr = String(e?.message ?? e); }
+      const diff = async () => {
+        try {
+          const d = await exec("gh", ["pr", "diff", url, "--color", "never"], { on, timeout: 90000 });
+          const limit = 600000; // enough for a reviewable change; the rest is cut, and said so
+          pr.diff = d.code === 0 ? d.stdout.slice(0, limit).replace(/\n$/, "").split("\n") : [];
+          pr.diffCut = d.code === 0 && d.stdout.length > limit;
+          pr.diffError = d.code === 0 ? null : d.stderr.trim().split("\n")[0] || "gh pr diff failed";
+        } catch (e) { pr.diff = []; pr.diffCut = false; pr.diffError = String(e?.message ?? e); }
+      };
+      await Promise.all([extras(), diff()]);
+    } catch (e) { err = String(e?.message ?? e); }
+    if (gen !== this.prGen) return;
+    if (pr) this.prData = pr;
+    this.prErr = pr ? null : err;
     this.prBusy = false; cx.notify();
   }
 
@@ -711,26 +722,32 @@ export default class Tasks extends View {
   // told to catch up. "update": GitHub's Update branch, a merge of the default branch in, pinned to the head shown.
   prAct(what, cx) {
     const { url, on } = this.pr, d = this.prData;
-    if (this.prActing) return;
+    if (this.prActing || this.prBusy) return;
     this.prActing = what; this.prActErr = null; cx.notify();
     cx.spawn(async (cx) => {
       try {
         let r;
         if (what === "ready") r = await exec("gh", ["pr", "ready", url], { on, timeout: 60000 });
         else if (what === "update") {
-          const { host, path } = prRepo(url);
-          r = await exec("gh", ["api", "--hostname", host, "-X", "PUT", `${path}/pulls/${d.number}/update-branch`, "-f", `expected_head_sha=${d.headRefOid}`], { on, timeout: 60000 });
+          r = await exec("gh", ["api", "--hostname", prRepo(url).host, "-X", "PUT", `${prRepo(url).path}/pulls/${d.number}/update-branch`, "-f", `expected_head_sha=${d.headRefOid}`], { on, timeout: 60000 });
           if (r.code === 0) await cx.sleep(3000); // GitHub does it a moment later: fetched straight away, it would still look behind
         } else {
-          const how = d.method ?? "squash";
-          r = await exec("gh", ["pr", "merge", url, `--${how}`, ...(how === "rebase" ? [] : ["--subject", d.title, "--body", ""]), ...(this.prAdmin ? ["--admin"] : [])], { on, timeout: 180000 });
+          // Read again now, as the phone page's server does: its base (a stacked one would be squashed into the branch
+          // below, buried in that PR), the default branch, its title, and the merge method.
+          const [v, main, how] = await Promise.all([exec("gh", ["pr", "view", url, "--json", "baseRefName,title", "-q", "[.baseRefName,.title]"], { on, timeout: 60000 }),
+            ghApi(url, on, [prRepo(url).path, "-q", ".default_branch"]), mergeMethod(on)]);
+          if (v.code !== 0) throw new Error(v.stderr.trim().split("\n")[0] || "could not read it again");
+          const [base, title] = JSON.parse(v.stdout);
+          if (!main) throw new Error("could not read the repo's default branch");
+          if (base !== main) throw new Error(`it is based on ${base}, not ${main}`);
+          r = await exec("gh", ["pr", "merge", url, `--${how}`, ...(how === "rebase" ? [] : ["--subject", title, "--body", ""]), ...(this.prAdmin ? ["--admin"] : [])], { on, timeout: 180000 });
         }
         if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim().split("\n")[0] || "gh failed");
-        this.prConfirm = false;
         exec("drovr", ["prs"], { on, timeout: 300000 }).catch(() => {}); // the task list catches up
-      } catch (e) { this.prActErr = String(e?.message ?? e); this.prConfirm = false; }
-      this.prActing = null;
-      await this.loadPR(cx);
+      } catch (e) { this.prActErr = String(e?.message ?? e); }
+      this.prConfirm = false;
+      await this.loadPR(cx); // still acting until it shows what happened: nothing to click on the old state meanwhile
+      this.prActing = null; cx.notify();
     });
   }
 
@@ -745,7 +762,7 @@ export default class Tasks extends View {
       .child(div().flex_none().font_semibold().text_color(c.foreground).child(d ? `#${d.number}` : "Pull request"))
       .when(!!d, (el) => el.child(div().flex_none().px(6).rounded(4).border_1().border_color(color).text_color(color).text_size(11).child(label)))
       .child(div().flex_1().min_w(0).truncate().text_color(c.muted).child(d ? `${d.baseRefName} ← ${d.headRefName}` : url))
-      .child(btn("pr-reload", this.prBusy ? "…" : "↻", (cx) => { if (!this.prBusy) cx.spawn(async (cx) => this.loadPR(cx)); }, "fetch again"))
+      .child(btn("pr-reload", this.prBusy ? "…" : "↻", (cx) => { if (!this.prBusy && !this.prActing) { this.prActErr = null; cx.spawn(async (cx) => this.loadPR(cx)); } }, "fetch again"))
       .child(btn("pr-browser", "↗", (cx) => openUrl(url, cx), "open in the browser"))
       .child(btn("pr-close", "×", close));
     const note = (text, col = c.dim) => div().px(16).py(12).text_size(13).text_color(col).child(text);
@@ -768,10 +785,13 @@ export default class Tasks extends View {
     const failed = checks.filter((x) => x === "bad").length, running = checks.filter((x) => x === "wait").length;
     const known = (prs ?? []).find((p) => p.url === d.url || p.url === url);
     // Its merge controls, as on the phone page: Ready for review on a draft; a stacked one waits for the one below;
-    // conflicts, none; else the merge, asked twice, red with the rules bypassed. Update branch while behind.
+    // conflicts, none; an unknown base, none; else the merge, asked twice, red with the rules bypassed. Update branch while
+    // behind, unless conflicts mean an agent has to rebase it.
     const controls = () => {
       const acting = this.prActing, verb = { squash: "Squash and merge", merge: "Create a merge commit", rebase: "Rebase and merge" }[d.method] ?? "Merge";
       const stacked = d.defaultBranch && d.baseRefName !== d.defaultBranch;
+      // As the phone page: grey while something holds it back (checks, a review, branch protection); still clickable.
+      const held = failed || running || d.reviewDecision === "CHANGES_REQUESTED" || d.reviewDecision === "REVIEW_REQUIRED" || ["BLOCKED", "BEHIND"].includes(d.mergeStateStatus);
       const below = stacked && (prs ?? []).find((p) => p.head === d.baseRefName);
       const pill = (id, text, fn, look = "go") => div().id(id).flex_none().px(10).h(26).flex().items_center().rounded(5).text_size(12)
         .when(look === "off", (x) => x.bg(c.hover).text_color(c.dim))
@@ -780,18 +800,21 @@ export default class Tasks extends View {
         .child(text);
       const row = h_flex().gap(8).items_center().flex_wrap().pt(4);
       const main = d.isDraft ? [pill("pr-ready", acting === "ready" ? "…" : "Ready for review", (cx) => this.prAct("ready", cx), acting ? "off" : "plain")]
+        : !d.defaultBranch ? [pill("pr-merge", this.prBusy ? verb : `${verb} · base unknown, ↻`, null, "off")]
         : stacked ? [pill("pr-merge", below ? `Merge #${below.number} first` : `${verb} → ${d.baseRefName}`, null, "off")]
         : d.mergeable === "CONFLICTING" ? [pill("pr-merge", verb, null, "off")]
-        : this.prConfirm ? [pill("pr-merge-go", acting === "merge" ? "Merging…" : `Confirm ${this.prAdmin ? "bypass" : verb.toLowerCase()}`, (cx) => this.prAct("merge", cx), acting ? "off" : this.prAdmin ? "danger" : "go"),
+        // Confirm takes Merge's place: a click there in the first moment is the same double-click, not a decision.
+        : this.prConfirm ? [pill("pr-merge-go", acting === "merge" ? "Merging…" : `Confirm ${this.prAdmin ? "bypass" : verb.toLowerCase()}`,
+          (cx) => { if (Date.now() - this.prConfirmAt > 600) this.prAct("merge", cx); }, acting ? "off" : this.prAdmin ? "danger" : "go"),
           pill("pr-merge-cancel", "Cancel", (cx) => { this.prConfirm = false; cx.notify(); }, "plain")]
-        : [pill("pr-merge", verb, (cx) => { this.prConfirm = true; this.prActErr = null; cx.notify(); }, this.prAdmin ? "danger" : failed || running || d.reviewDecision === "CHANGES_REQUESTED" ? "plain" : "go"),
+        : [pill("pr-merge", verb, (cx) => { this.prConfirm = true; this.prConfirmAt = Date.now(); this.prActErr = null; cx.notify(); }, this.prAdmin ? "danger" : held ? "plain" : "go"),
           h_flex().id("pr-admin").gap(5).items_center().cursor_pointer().text_size(12).text_color(this.prAdmin ? c.blocked : c.dim)
             .on_click((_e, cx) => { this.prAdmin = !this.prAdmin; this.prConfirm = false; cx.notify(); })
             .child(div().size(12).rounded(3).border_1().border_color(this.prAdmin ? c.blocked : c.border).when(this.prAdmin, (x) => x.bg(c.blocked)))
             .child("bypass rules")];
       return v_flex().gap(4)
         .child(row.children(main)
-          .when(!!d.behind && !d.isDraft, (x) => x.child(div().flex_1()).child(pill("pr-update", acting === "update" ? "Updating…" : `Update branch · ${d.behind} behind`, (cx) => this.prAct("update", cx), acting ? "off" : "plain"))))
+          .when(!!d.behind && d.mergeable !== "CONFLICTING", (x) => x.child(div().flex_1()).child(pill("pr-update", acting === "update" ? "Updating…" : `Update branch · ${d.behind} behind`, (cx) => this.prAct("update", cx), acting ? "off" : "plain"))))
         .when(!!this.prActErr, (x) => x.child(div().text_size(12).text_color(c.blocked).child(this.prActErr)));
     };
     const overview = () => v_flex().id("pr-overview").flex_1().min_h(0).overflow_y_scrollbar().pb(16)
