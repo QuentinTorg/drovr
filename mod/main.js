@@ -958,42 +958,51 @@ export default class Tasks extends View {
     }
     const folded = this.prFolded, dfiles = this.prFiles, shown = this.prShown;
     const STEP = 400; // a file's lines drawn at a time: a huge one (a lockfile) opened whole would stall the view
-    const tint = (col, a) => (/^#[0-9a-f]{6}$/i.test(col) ? col + a : col);
-    const num = (n, bg) => div().w(44).flex_none().pr(8).text_right().text_color(c.dim).when(!!bg, (x) => x.bg(bg)).child(n === "" || n == null ? "" : String(n));
+    // GitHub's diff colours (its dark theme's, as see-through tints so a light theme works too), in the terminal's font.
+    const GD = { add: "#2ea04326", addNum: "#3fb9504d", addWord: "#2ea04380", addMark: "#3fb950",
+      del: "#f8514926", delNum: "#f851494d", delWord: "#f8514980", delMark: "#f85149", hunk: "#388bfd1a", hunkNum: "#388bfd33" };
+    const mono = String(settings()?.font_family || "JetBrains Mono"), fs = Math.round((Number(settings()?.font_size) || 14) * 0.86 * 10) / 10;
+    const LH = Math.round(fs * 1.7);
+    const num = (n, bg) => div().w(48).flex_none().h_full().flex().items_center().justify_end().pr(10).text_color(c.dim).when(!!bg, (x) => x.bg(bg))
+      .child(n === "" || n == null ? "" : String(n));
     const STATUS = { added: ["Added", GH.ok], deleted: ["Deleted", GH.bad], renamed: ["Renamed", GH.draft] };
     const lineText = (r) => {
-      const t = `${r.kind === " " ? " " : r.kind} ${r.text}`;
-      if (!r.mark) return div().pl(4).pr(12).child(t);
-      const [a, b] = r.mark.map((x) => x + 2);
-      return h_flex().pl(4).pr(12).child(div().child(t.slice(0, a)))
-        .child(div().rounded(2).bg(tint(r.kind === "+" ? c.ansi2 : c.ansi1, "70")).child(t.slice(a, b))).child(div().child(t.slice(b)));
+      if (!r.mark) return div().pr(16).child(r.text || " ");
+      const [a, b] = r.mark;
+      return h_flex().pr(16).child(div().child(r.text.slice(0, a)))
+        .child(div().rounded(3).bg(r.kind === "+" ? GD.addWord : GD.delWord).child(r.text.slice(a, b))).child(div().child(r.text.slice(b)));
     };
     const line = (r) => {
-      const side = r.kind === "+" ? tint(c.ansi2, "40") : r.kind === "-" ? tint(c.ansi1, "40") : null;
-      return h_flex().min_h(20).items_center().text_color(r.kind === "@" || r.kind === "note" ? c.dim : c.foreground)
-        .when(r.kind === "@", (x) => x.bg(tint(c.ansi4 ?? c.accent, "1f")))
-        .when(r.kind === "+", (x) => x.bg(tint(c.ansi2, "26"))).when(r.kind === "-", (x) => x.bg(tint(c.ansi1, "26")))
-        .child(num(r.o, side)).child(num(r.n, side))
-        .child(r.kind === "@" || r.kind === "note" ? div().pl(4).pr(12).child(r.text) : lineText(r));
+      const add = r.kind === "+", del = r.kind === "-", hunk = r.kind === "@", quiet = hunk || r.kind === "note";
+      const side = add ? GD.addNum : del ? GD.delNum : hunk ? GD.hunkNum : null;
+      return h_flex().h(LH).items_center().text_color(quiet ? c.dim : c.foreground)
+        .when(add, (x) => x.bg(GD.add)).when(del, (x) => x.bg(GD.del)).when(hunk, (x) => x.bg(GD.hunk))
+        .child(num(quiet ? "" : r.o, side)).child(num(quiet ? "" : r.n, side))
+        // The + or − in a column of its own, in its colour, as GitHub sets it.
+        .child(div().w(22).flex_none().text_center().text_color(add ? GD.addMark : del ? GD.delMark : c.dim).child(add ? "+" : del ? "−" : ""))
+        .child(quiet ? div().pr(16).child(r.text) : lineText(r));
     };
     const fileDiff = (f, i) => {
       const shut = folded.has(f.path), upto = shown[f.path] ?? STEP, part = f.rows.slice(0, upto);
       const longest = part.reduce((m, r) => Math.max(m, (r.text ?? "").length), 0);
-      return v_flex().id(`pr-fd-${i}`).mx(16).mt(12).rounded(10).border_1().border_color(c.border).overflow_hidden()
-        .child(h_flex().id(`pr-fh-${i}`).px(12).py(7).gap(8).items_center().bg(c.chrome).text_size(12.5).cursor_pointer()
+      const parts = (f.status === "renamed" && f.from ? `${f.from} → ${f.path}` : f.path).split("/"), name = parts.pop();
+      return v_flex().id(`pr-fd-${i}`).mx(16).mt(16).rounded(8).border_1().border_color(c.border).overflow_hidden().bg(c.background)
+        .child(h_flex().id(`pr-fh-${i}`).h(40).px(12).gap(10).items_center().bg(c.chrome).cursor_pointer().hover((x) => x.bg(c.hover))
           .when(!shut, (x) => x.border_b_1().border_color(c.border))
           .on_click((_e, cx) => { if (shut) folded.delete(f.path); else folded.add(f.path); cx.notify(); })
-          .child(div().flex_none().w(10).text_color(c.dim).child(shut ? "▸" : "▾"))
-          .when(!!STATUS[f.status], (x) => x.child(div().flex_none().px(6).rounded(4).text_size(11).text_color("#ffffff").bg(STATUS[f.status][1]).child(STATUS[f.status][0])))
-          .child(div().flex_1().min_w(0).truncate().font_family("monospace").text_size(12).text_color(c.foreground)
-            .child(f.status === "renamed" && f.from ? `${f.from} → ${f.path}` : f.path))
-          .child(div().flex_none().text_color(c.done).child(`+${f.add}`)).child(div().flex_none().text_color(c.blocked).child(`−${f.del}`))
-          .child(blocks(f.add, f.del)))
+          .child(div().flex_none().w(12).text_size(11).text_color(c.dim).child(shut ? "▶" : "▼"))
+          .child(h_flex().flex_1().min_w(0).font_family(mono).text_size(fs)
+            .child(div().min_w(0).truncate().text_color(c.dim).child(parts.length ? `${parts.join("/")}/` : ""))
+            .child(div().flex_none().font_semibold().text_color(c.foreground).child(name)))
+          .when(!!STATUS[f.status], (x) => x.child(div().flex_none().px(7).py(1).rounded_full().text_size(11).font_semibold().text_color("#ffffff").bg(STATUS[f.status][1]).child(STATUS[f.status][0])))
+          .child(h_flex().flex_none().gap(6).items_center().text_size(12).font_semibold()
+            .child(div().text_color(GD.addMark).child(`+${f.add}`)).child(div().text_color(GD.delMark).child(`−${f.del}`)).child(blocks(f.add, f.del))))
         .when(!shut, (x) => x.child(div().id(`pr-fx-${i}`).w_full().overflow_x_scrollbar()
-          .child(v_flex().min_w(Math.max(300, longest * 7.3 + 110)).font_family("monospace").text_size(12).whitespace_nowrap()
-            .children(f.rows.length ? part.map(line) : [line({ kind: "note", text: "No text changes" })])))
-          .when(f.rows.length > upto, (x) => x.child(div().id(`pr-fm-${i}`).px(12).py(6).border_t_1().border_color(c.border).text_size(12).text_color(c.accent)
-            .cursor_pointer().hover((y) => y.underline()).on_click((_e, cx) => { shown[f.path] = upto + STEP; cx.notify(); })
+            .child(v_flex().min_w(Math.max(300, longest * fs * 0.62 + 140)).py(4).font_family(mono).text_size(fs).whitespace_nowrap()
+              .children(f.rows.length ? part.map(line) : [line({ kind: "note", text: "No text changes" })])))
+          .when(f.rows.length > upto, (x) => x.child(div().id(`pr-fm-${i}`).h(36).flex().items_center().justify_center().border_t_1().border_color(c.border)
+            .bg(GD.hunk).text_size(12).text_color(c.accent).cursor_pointer().hover((y) => y.bg(GD.hunkNum))
+            .on_click((_e, cx) => { shown[f.path] = upto + STEP; cx.notify(); })
             .child(`Show ${Math.min(STEP, f.rows.length - upto)} more of ${f.rows.length - upto} lines`))));
     };
     const fileDiffs = () => {
