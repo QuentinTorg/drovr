@@ -660,31 +660,40 @@ const CELL = (() => { const c = document.createElement("canvas").getContext("2d"
 // Or, with the fit button on (kept on this phone), the whole width at once however small: a terminal sized on the
 // desktop (a TUI laid out for 200 columns) seen whole, as it is there.
 let fitAll = localStorage.termFit === "1";
-// Or, with the phone-size button on (kept on this phone), the terminal itself sized to the phone while it is shown here,
-// at a readable font: a TUI lays itself out for it. Every viewer sees that size meanwhile (the desktop too); Herdr puts
-// the size back when the phone lets go (see stream_live). Only for the live view, and asked when it opens.
+// Or, with the phone-size button on (kept on this phone), a shell sized to the phone while it is shown here, at a
+// readable font: a TUI lays itself out for it. Every viewer sees that size meanwhile (the desktop too); Herdr puts the
+// size back when the phone lets go (see stream_live). Shells only: an agent's terminal keeps the desktop's size (its
+// history would stay wrapped at the phone's width). Asked when the live view opens.
 let phoneSize = localStorage.termPhone === "1";
 const PHONE_FONT = 9;
 function phoneCells() {
   const el = S.termEl;
-  if (!el || el.clientWidth < 100 || el.clientHeight < 100) return null;
-  return { cols: Math.floor((el.clientWidth - 16) / (PHONE_FONT * CELL)), rows: Math.floor((el.clientHeight - 12) / Math.ceil(PHONE_FONT * 1.1)) };
+  // Its height with the keyboard down: the keyboard comes and goes, and the size is asked once.
+  const kb = Math.max(0, window.innerHeight - (window.visualViewport?.height ?? window.innerHeight));
+  if (!el || el.clientWidth < 100 || el.clientHeight + kb < 100) return null;
+  // Rows a little taller than xterm.js draws them at this font (about 11 px): a row short, never one off the screen.
+  return { cols: Math.floor((el.clientWidth - 16) / (PHONE_FONT * CELL)), rows: Math.floor((el.clientHeight + kb - 12) / Math.ceil(PHONE_FONT * 1.3)) };
 }
+// While a stream holds a shell at the phone's size, the page says it is still here, so a phone gone without closing
+// (out of range) gives the size back within a minute rather than when its connection finally times out.
+setInterval(() => { if (live?.sized && !document.hidden) api("/api/term/alive", { sid: live.sid }).catch(() => {}); }, 15000);
 function fitLive() {
   if (!live?.term || !S.termEl) return;
   const room = S.termEl.clientWidth - 16;
-  const size = Math.max(fitAll ? 1 : 6, Math.min(13, Math.floor((room / (live.cols * CELL)) * 4) / 4));
+  const size = live.sized && live.cols === live.sized.cols ? PHONE_FONT // the size asked for: drawn at the font it was for
+    : Math.max(fitAll ? 1 : 6, Math.min(13, Math.floor((room / (live.cols * CELL)) * 4) / 4));
   if (live.term.options.fontSize !== size) live.term.options.fontSize = size;
   const b = S.termEl.querySelector(".fitbtn:not(.sizebtn)"), p = S.termEl.querySelector(".sizebtn");
-  if (b) { b.classList.toggle("on", fitAll); b.hidden = phoneSize || (!fitAll && size > 6); } // nothing to fit while it fits anyway
-  if (p) { p.classList.toggle("on", phoneSize); p.hidden = !phoneSize && size > 6; }
+  const sized = !!live.sized && live.cols === live.sized.cols;
+  if (b) { b.classList.toggle("on", fitAll); b.hidden = sized || (!fitAll && size > 6); } // nothing to fit while it fits anyway
+  if (p) { p.classList.toggle("on", sized); p.hidden = !live.sizable || (!phoneSize && size > 6); }
 }
 window.addEventListener("resize", fitLive);
 // Turned sideways with phone size on: asked again for the new width (the keyboard coming and going changes only the
 // height, and is left alone).
 let sizedWidth = 0, resizeLater = null;
 window.addEventListener("resize", () => {
-  if (!phoneSize || !live || Math.abs(window.innerWidth - sizedWidth) < 40) return;
+  if (!live?.sized || Math.abs(window.innerWidth - sizedWidth) < 40) return;
   clearTimeout(resizeLater);
   resizeLater = setTimeout(() => { closeLive(); streamKey = null; syncStream(); }, 400);
 });
@@ -698,9 +707,10 @@ function openLive(key, r, a) {
   loadXterm().then((ok) => {
     if (live !== me) return;
     if (!ok) return fail();
-    const cells = phoneSize ? phoneCells() : null;
-    if (cells) sizedWidth = window.innerWidth;
-    const es = me.es = new EventSource(`/api/term/live?task=${encodeURIComponent(r.task)}&to=${encodeURIComponent(a.terminal)}${cells ? `&cols=${cells.cols}&rows=${cells.rows}` : ""}`);
+    me.sizable = r.task === ":shells";
+    const cells = phoneSize && me.sizable ? phoneCells() : null;
+    if (cells) { sizedWidth = window.innerWidth; me.sized = cells; me.sid = Math.random().toString(36).slice(2); }
+    const es = me.es = new EventSource(`/api/term/live?task=${encodeURIComponent(r.task)}&to=${encodeURIComponent(a.terminal)}${cells ? `&cols=${cells.cols}&rows=${cells.rows}&sid=${me.sid}` : ""}`);
     const ensure = () => {
       if (me.term) return me.term;
       const t = me.term = new Terminal({ cols: me.cols, rows: me.rows, disableStdin: true, scrollback: 2000, allowProposedApi: true,
