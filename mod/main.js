@@ -472,11 +472,17 @@ export default class Tasks extends View {
     if (!LOCAL.name) exec("hostname", []).then((r) => { if (r.code === 0) LOCAL.name = r.stdout.trim().split(".")[0] || null; }).catch(() => {});
     this.ticks = 0;
     if (!this.settingsWindow) cx.timer.every(250, () => {
-      // A notification about an orchestrator, clicked (see toast/): its chat's window.
-      const orq = shared("drovr-openorch");
-      if (orq?.at && Date.now() - orq.at < 10000 && shared("drovr-openorch-done") !== orq.at) {
-        setShared("drovr-openorch-done", orq.at);
-        this.said = popOrchestrator(orq.on ?? null);
+      // A notification about an agent or an orchestrator, clicked (see toast/): its chat, if this window can show it;
+      // said done only then, so another window's list, or Herdr's own action, can take it otherwise.
+      const note = shared("drovr-opennote");
+      if (note?.at && Date.now() - note.at < 3000 && shared("drovr-opennote-done") !== note.at) {
+        const term = note.terminal, on = term.includes("/") ? term.split("/")[0] : null, id = term.split("/").pop();
+        const t = this.tasks.find((x) => (x.on ?? null) === on && (x.agents ?? []).some((a) => a.terminal === id));
+        const orch = !t && terminals().some((x) => x.name === "drovr-orchestrator" && String(x.address) === term);
+        if (t ? place(t) : orch) {
+          setShared("drovr-opennote-done", note.at);
+          if (t) { this.open = t.key; this.openTask(t); } else this.said = popOrchestrator(on);
+        }
       }
       const req = shared("drovr-opentask");
       if (!req?.at || Date.now() - req.at > 10000 || shared("drovr-opentask-done") === req.at) return;

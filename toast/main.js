@@ -1,6 +1,6 @@
 import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { props, closeOverlay, run, theme, shared, setShared, placement, checking, panes } from "herdr";
+import { props, closeOverlay, run, theme, shared, setShared, placement, checking, panes, exec } from "herdr";
 
 // Notifications at the top right instead of Herdr's bottom right, where they covered the chat's message box. Two
 // copies of this mod: drovr's layout names it as the one Herdr hands each notification to (its "toast"), and that
@@ -15,20 +15,24 @@ const live = (list, now = Date.now()) => list.filter((n) => now - n.at < life(n)
 const loginOf = (body) => /^([a-z0-9][a-z0-9_.-]{0,31}) needs login; run hc machine login \1$/.exec(body ?? "")?.[1] ?? null;
 
 // A click on one: Herdr's action (an agent's goes to its terminal), unless that terminal is one of drovr's agents or an
-// orchestrator, which opens its chat instead, as a click in the task list does. The task list publishes which terminal
-// is whose ("drovr-term-tasks") and takes the request ("drovr-opentask", "drovr-openorch").
-function open(n) {
+// orchestrator, whose chat opens instead, as a click in the task list does. The task list publishes which terminals
+// are drovr's ("drovr-term-tasks", a hint only: it may be old) and opens the chat on request ("drovr-opennote"),
+// checking for itself, and says so; if no window's task list does in a moment, Herdr's action after all.
+async function open(n) {
   const a = n.action;
   if (!a?.name) return;
-  const args = a.args ?? {}, term = args.terminal ?? (args.pane != null ? panes().find((p) => p.id === args.pane)?.terminal : null);
-  const to = term != null ? (shared("drovr-term-tasks") ?? {})[String(term)] : null;
-  if (to?.orch) setShared("drovr-openorch", { on: to.on, at: Date.now() });
-  else if (to) setShared("drovr-opentask", { id: to.id, on: to.on, at: Date.now() });
-  else run(a.name, args);
+  const args = a.args ?? {}, term = args.terminal ?? (args.pane != null ? panes().find((p) => p.pane === args.pane)?.terminal : null);
+  if (term == null || !(shared("drovr-term-tasks") ?? {})[String(term)]) return run(a.name, args);
+  const at = Math.max(Date.now(), (shared("drovr-opennote")?.at ?? 0) + 1); // each its own, even two in one millisecond
+  setShared("drovr-opennote", { terminal: String(term), at });
+  for (let i = 0; i < 6 && shared("drovr-opennote-done") !== at; i++) await exec("sleep", ["0.25"], { timeout: 3000 }).catch(() => {});
+  if (shared("drovr-opennote-done") === at) return;
+  setShared("drovr-opennote-done", at); // not taken: nobody takes it later
+  run(a.name, args);
 }
 
 export default class Toasts extends View {
-  open(n) { open(n); }
+  open(n) { return open(n); }
 
   // Handed one by Herdr: passed on to the floating copy. Looked at in render too, in case Herdr hands new props to a
   // copy still open rather than opening another; each set of props is passed on once. Not pruned here: one expired
