@@ -1187,7 +1187,18 @@ export default class Tasks extends View {
       const seen = open ? "" : line.slice(0, Math.max(0, Math.floor(((this.width ?? 280) - 16 - 20) / 6.7) - 1));
       const said = [...seen.matchAll(/([\w.-]+)?#(\d+)/g)].map((m) => ({ repo: m[1], n: Number(m[2]) }));
       const named = (p) => said.some((x) => x.n === p.number && (!x.repo || x.repo === repoOf(p)));
-      const prs = (t.prs ?? []).filter((p) => open || (OPEN(p) && (!named(p) || prColor(p) === c.blocked)));
+      // Open: its open PRs, and the merged and closed ones folded into one count (a long task had a hundred, struck
+      // through) that opens them. Shut: only the open ones the line doesn't already name, or that are in trouble.
+      const done = open ? (t.prs ?? []).filter((p) => !OPEN(p)) : [];
+      const showDone = open && !!this.doneShown?.has(t.key);
+      const prs = (t.prs ?? []).filter((p) => (open ? OPEN(p) || showDone : OPEN(p) && (!named(p) || prColor(p) === c.blocked)));
+      const merged = done.filter((p) => p.state === "merged").length, closed = done.length - merged;
+      const doneWord = done.length ? word(`done-${t.key}`, showDone ? "hide finished ▴"
+        : `${[merged && `${merged} merged`, closed && `${closed} closed`].filter(Boolean).join(" · ")} ▸`, (cx) => {
+          this.doneShown ??= new Set();
+          if (this.doneShown.has(t.key)) this.doneShown.delete(t.key); else this.doneShown.add(t.key);
+          cx.notify();
+        }) : null;
       return v_flex()
         .id(`task-${t.key}`)
         .px(10).py(6).mb(3).gap(2).rounded(6).cursor_pointer()
@@ -1218,8 +1229,8 @@ export default class Tasks extends View {
           .when(!t.error && !!s.ask && brief(s.ask) !== s.ask, (el) => el.tooltip(String(s.ask)))
           .child(line))
         .when(!open && prs.length > 0 && !oneLine(t, prs), (el) => el.child(h_flex().pl(16).pt(2).child(dots(prs))))
-        .when(prs.length > 0 && (open || oneLine(t, prs)), (el) => el.child(h_flex().pl(16).gap_x(10).gap_y(2).flex_wrap().items_center()
-          .children(prs.map((p) => pr(t, p)))))
+        .when((prs.length > 0 && (open || oneLine(t, prs))) || !!doneWord, (el) => el.child(h_flex().pl(16).gap_x(10).gap_y(2).flex_wrap().items_center()
+          .children(prs.map((p) => pr(t, p))).when(!!doneWord, (x) => x.child(doneWord))))
         .when(open && !!s.summary, (el) => el.child(div().pl(16).pt(3).text_size(12).text_color(c.muted)
           .child(TextView.markdown(`summary-${t.key}`, linked(s.summary, t.prs))
             .on_link_click((url, cx) => { this.linked = Date.now(); cx.stop_propagation(); openLink(url, cx, t.on ?? null, t.prs); }))))

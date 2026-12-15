@@ -62,6 +62,7 @@
   .open .ask { white-space:normal; }
   .prs { padding-left:20px; display:flex; gap:8px; flex-wrap:wrap; font-size:13px; }
   .prs a { text-decoration:none; }
+  .prs .donebtn { background:none; border:0; padding:0; font:inherit; font-size:12.5px; color:var(--accent); cursor:pointer; }
   /* A folded task shows its numbers when they fit on one line, else a dot per pull request. */
   .prs .dots { display:none; align-items:center; gap:4px; } .prs .dots i { width:7px; height:7px; border-radius:50%; background:var(--muted); }
   .prs .dots i.ready { background:var(--done); } .prs .dots i.bad { background:var(--bad); } .prs .dots i.wait { background:var(--dim); }
@@ -448,7 +449,13 @@ function taskRow(t, showRepo) {
     : spinning(t) ? `<i class="spin"></i>` : working(t) ? "…" : st === "done" ? "✓" : mine ? (news ? "●" : "○") : "·"}</span>`;
   const ask = t.error ? `status failed: ${t.error}` : blocked(t) ? `${t.doing.split(" ")[0]} is asking`
     : working(t) && (t.mark === "" || t.mark === "waiting") ? `${t.doing}…` : (open ? s.ask : brief(s.ask)) || "no status yet";
-  const prs = (t.prs ?? []).filter((p) => open || OPEN(p));
+  // Open: its open PRs, and the merged and closed ones folded into one count that opens them (a long task had a
+  // hundred). Shut: the open ones only.
+  const done = open ? (t.prs ?? []).filter((p) => !OPEN(p)) : [], showDone = open && S.doneShown?.has(t.id);
+  const prs = (t.prs ?? []).filter((p) => OPEN(p) || showDone);
+  const merged = done.filter((p) => p.state === "merged").length, closed = done.length - merged;
+  const doneBtn = done.length ? `<button class="donebtn" data-act="showdone" data-task="${esc(t.id)}">${showDone ? "hide finished ▴"
+    : `${[merged && `${merged} merged`, closed && `${closed} closed`].filter(Boolean).join(" · ")} ▸`}</button>` : "";
   const live = (t.agents ?? []).some((a) => !a.ended);
   const allow = (k) => (t.allow ?? []).includes(k);
   let more = "";
@@ -477,7 +484,7 @@ function taskRow(t, showRepo) {
         ${showRepo ? `<span class="repo">${esc(t.repo_name)}</span>` : ""}</div>
       <div class="ask">${esc(ask)}</div>
     </button>
-    ${prs.length ? `<div class="prs ${open ? "" : "fold"}" style="padding:0 14px 6px 34px">${prs.map((p) => prLink(p, t.id)).join("")}${
+    ${prs.length || doneBtn ? `<div class="prs ${open ? "" : "fold"}" style="padding:0 14px 6px 34px">${prs.map((p) => prLink(p, t.id)).join("")}${doneBtn}${
       open ? "" : `<span class="dots">${prs.slice(0, 12).map((p) => `<i class="${prClass(p)}"></i>`).join("")}${prs.length > 12 ? `<b>+${prs.length - 12}</b>` : ""}</span>`}</div>` : ""}
     ${more}</div>`;
 }
@@ -1594,6 +1601,7 @@ document.addEventListener("click", async (ev) => {
     case "tab": if (r.task === ":shells") nav(shellsHash(r.on, d.role), true); else go(r.task, d.role); break;
     case "close?": S.confirm = { task: d.task, force: false, text: "Close? Ends its agents and removes its worktree." }; render(); break;
     case "cancel": S.confirm = null; render(); break;
+    case "showdone": (S.doneShown ??= new Set()).has(d.task) ? S.doneShown.delete(d.task) : S.doneShown.add(d.task); render(); break;
     case "close": act({ verb: "close", task: d.task, force: !!d.force }, () => { S.confirm = null; S.open = null; }); break;
     case "allow": act({ verb: "allow", task: d.task, what: d.what, off: !!d.off }); break;
     case "park": case "resume": case "continue": act({ verb: d.act, task: d.task }); break;
