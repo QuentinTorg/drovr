@@ -38,6 +38,14 @@
   .bar { display:flex; gap:4px; align-items:center; padding:4px 12px 8px; background:var(--panel); font-size:13px; color:var(--dim); flex-wrap:wrap; }
   .orch { display:flex; gap:8px; align-items:center; margin:8px 10px 0; padding:10px 12px; border-radius:10px; background:var(--hover); width:calc(100% - 20px); text-align:left; }
   .orch.sel { background:var(--sel); }
+  .launch { display:flex; gap:8px; align-items:center; padding:8px 10px 0; }
+  .launch .orch { margin:0; width:auto; flex:1; min-width:0; }
+  .shellbtn { display:inline-flex; flex:none; border-radius:10px; background:var(--hover); overflow:hidden; }
+  .shellbtn.sel { background:var(--sel); }
+  .shellbtn button { padding:10px 12px; }
+  .shellbtn button + button { border-left:1px solid var(--bg); }
+  .mono { font-family:ui-monospace,monospace; }
+  .mname { font-size:12px; color:var(--dim); padding-left:4px; }
   .group { padding:14px 14px 4px; font-size:12px; font-weight:600; display:flex; justify-content:space-between; text-transform:uppercase; letter-spacing:.04em; }
   .task { display:block; width:100%; text-align:left; padding:10px 14px; border-radius:10px; }
   .task:hover { background:var(--hover); }
@@ -225,7 +233,7 @@
 "use strict";
 // One page, two screens: the task list, and one task's chats (a tab per agent, the orchestrator, and + for another).
 // Where you are lives in the address (#t/<task>/<role>, #orchestrator) so back and reload keep it.
-const S = { models: {}, attach: [], boxes: {}, tasks: [], orch: {}, held: {}, open: null, sort: localStorage.sort || "status", confirm: null, err: null,
+const S = { models: {}, attach: [], boxes: {}, tasks: [], orch: {}, shells: [], held: {}, open: null, sort: localStorage.sort || "status", confirm: null, err: null,
             chat: [], chatKey: null, screen: "", notes: false, busy: false };
 const $ = (sel) => document.querySelector(sel);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -365,6 +373,8 @@ function tabled(p) {
 function route() {
   const h = location.hash.slice(1).split("/").map(decodeURIComponent);
   if (h[0] === "orchestrator") return { task: "orchestrator", role: "orchestrator" };
+  // A machine's shells, as the desktop panel's Shells button shows them: "" is this computer.
+  if (h[0] === "shells") return { task: ":shells", on: h[1] || null, role: h[2] || null };
   if (h[0] === "t" && h[1]) return { task: h[1], role: h[2] || null };
   if (h[0] === "pr" && h[1] && h[2]) return { task: h[1], pr: h[2] };
   if (h[0] === "file" && h[1] && h[2]) return { task: h[1], file: h[2] };
@@ -379,6 +389,7 @@ function nav(hash, replace) {
   routed();
 }
 const inChat = (r) => r && !r.pr && !r.file && !r.issue;
+const shellsHash = (on, term) => `#shells/${encodeURIComponent(on ?? "")}${term ? "/" + encodeURIComponent(term) : ""}`;
 const chatHash = (task, role) => (task === "orchestrator" ? "#orchestrator" : `#t/${encodeURIComponent(task)}${role ? "/" + encodeURIComponent(role) : ""}`);
 const go = (task, role) => nav(chatHash(task, role), inChat(route()));
 // Back to whatever is behind, if it is what we want; otherwise go there in place.
@@ -458,12 +469,16 @@ function renderList() {
       .map(([label, color, key]) => [label, color, sorted(tasks.filter((t) => stage(t) === key && !stale(t))), true, key === "done" && older.length]);
   }
   const o = S.orch;
+  // A machine's shells: Shells goes to them, + opens another, as the desktop panel's buttons do.
+  const shellBtn = (m) => `<span class="shellbtn ${route()?.task === ":shells" && route().on === (m.on ?? null) ? "sel" : ""}"><button data-act="shells" data-on="${esc(m.on ?? "")}"><span class="mono">&gt;_</span> Shells</button><button data-act="newshell" data-on="${esc(m.on ?? "")}" aria-label="a new shell"${S.opening ? " disabled" : ""}>+</button></span>`;
   const html = `
     <header><h1>Tasks</h1></header>
-    <div class="bar" style="padding-top:0">
+    <div class="bar launch" style="padding-top:0">
       <button class="orch ${route()?.task === "orchestrator" ? "sel" : ""}" data-act="orch">✦ <span style="flex:1">Orchestrator</span>
         <span style="font-size:12px;color:var(--dim)">${o.live ? esc(o.state ?? "") : "not running"}</span></button>
+      ${shellBtn(S.shells.find((m) => !m.on) ?? { on: null })}
     </div>
+    ${S.shells.filter((m) => m.on).map((m) => `<div class="bar launch" style="padding-top:0"><span class="mname">${esc(m.on)}</span><span style="flex:1"></span>${shellBtn(m)}</div>`).join("")}
     <div class="bar">sort <button class="pill ${S.sort === "status" ? "on" : ""}" data-act="sort" data-sort="status">status</button>
       <button class="pill ${S.sort === "repo" ? "on" : ""}" data-act="sort" data-sort="repo">repo</button></div>
     ${S.err ? `<div class="err">${esc(S.err)}</div>` : ""}
@@ -487,6 +502,9 @@ document.addEventListener("scroll", (ev) => {
 // ---------- one task's chats ----------
 
 function chatAgents(r) {
+  // Each shell as a tab, named as in Herdr; its terminal is its role, being unique.
+  if (r.task === ":shells") return (S.shells.find((m) => (m.on ?? null) === r.on)?.shells ?? [])
+    .map((x) => ({ role: x.terminal, label: x.tab, terminal: x.terminal, state: x.state }));
   if (r.task === "orchestrator") return [{ role: "orchestrator", terminal: "drovr-orchestrator", state: S.orch.state }];
   const t = S.tasks.find((x) => x.id === r.task);
   return [...(t?.agents ?? []).filter((a) => !a.ended), { role: "orchestrator", terminal: "drovr-orchestrator", state: S.orch.state }];
@@ -494,7 +512,7 @@ function chatAgents(r) {
 
 // The tab a chat shows: the one in the address, else the author, else the first live agent. Everything that acts on
 // "this agent" (screen, keys, held messages) must use the same choice as the drawing.
-const shownRole = (r) => r.role ?? (chatAgents(r).find((a) => a.role === "author") ?? chatAgents(r)[0])?.role;
+const shownRole = (r) => (r.task === ":shells" && !chatAgents(r).some((a) => a.role === r.role) ? null : r.role) ?? (chatAgents(r).find((a) => a.role === "author") ?? chatAgents(r)[0])?.role;
 // Whose chat to fetch: the orchestrator's on its tab, else the task's. Before the task list has come, the task's
 // agents aren't known and the default tab would look like the orchestrator's.
 const chatKey = (r) => (r.task === "orchestrator" || (shownRole(r) === "orchestrator" && S.tasks.some((t) => t.id === r.task)) ? "orchestrator" : r.task);
@@ -756,7 +774,8 @@ function renderChat() {
   const t = S.tasks.find((x) => x.id === r.task);
   const agents = chatAgents(r);
   const role = shownRole(r);
-  const adding = role === "+";
+  const shells = r.task === ":shells";
+  const adding = !shells && role === "+";
   const agent = agents.find((a) => a.role === role);
   // Each agent's tab shows its own turns; the orchestrator's tab shows the orchestrator's chat.
   const items = [];
@@ -791,12 +810,12 @@ function renderChat() {
     S.defaultAgent = null; api("/api/settings").then((j) => { S.defaultAgent = j.agent ?? "codex"; renderChat(); }).catch(() => {});
   }
   const html = `
-    <header><button class="pill back" data-act="back">‹ Tasks</button><h1>${esc(r.task === "orchestrator" ? "Orchestrator" : t?.name ?? r.task)}</h1></header>
+    <header><button class="pill back" data-act="back">‹ Tasks</button><h1>${esc(shells ? `Shells${r.on ? ` · ${r.on}` : ""}` : r.task === "orchestrator" ? "Orchestrator" : t?.name ?? r.task)}</h1></header>
     <div class="tabs">
-      ${agents.map((a) => `<button class="tab ${a.role === role ? "on" : ""}" data-act="tab" data-role="${esc(a.role)}">${esc(a.role)}<span class="st">${esc(a.state ?? "")}</span></button>`).join("")}
-      ${r.task !== "orchestrator" ? `<button class="tab ${adding ? "on" : ""}" data-act="tab" data-role="+" title="add an agent">+</button>` : ""}
+      ${agents.map((a) => `<button class="tab ${a.role === role ? "on" : ""}" data-act="tab" data-role="${esc(a.role)}">${esc(a.label ?? a.role)}<span class="st">${esc(a.state ?? "")}</span></button>`).join("")}
+      ${shells ? `<button class="tab" data-act="newshell" data-on="${esc(r.on ?? "")}" title="a new shell"${S.opening ? " disabled" : ""}>+</button>`
+        : r.task !== "orchestrator" ? `<button class="tab ${adding ? "on" : ""}" data-act="tab" data-role="+" title="add an agent">+</button>` : ""}
       <span style="flex:1"></span>${S.term ? "" : `<button class="tab ${S.notes ? "on" : ""}" data-act="notes" title="working notes">notes</button>`}
-      ${adding ? "" : `<button class="tab ${S.term ? "on" : ""}" data-act="term" title="its terminal">&gt;_</button>`}
     </div>
     ${adding ? `<div class="scroll"><form class="add" id="addform">
         <input name="role" placeholder="role, e.g. reviewer or tester" autocomplete="off" required pattern="[a-z][a-z0-9-]{0,19}">
@@ -805,6 +824,7 @@ function renderChat() {
           <span style="flex:1"></span><button class="send" type="submit">Start</button></div>
         ${S.err ? `<div class="err" style="padding:0">${esc(S.err)}</div>` : ""}
       </form></div>`
+    : shells && !agent ? `<div class="scroll"><div class="state" style="padding:24px 16px">No shells open here: + opens one.</div></div>${S.err ? `<div class="err">${esc(S.err)}</div>` : ""}`
     : S.term ? `<div id="termslot"></div>
     ${S.err ? `<div class="err">${esc(S.err)}</div>` : ""}
     <div class="keys">${TKEYS.map(([k, label]) => `<button class="${S.mod === k ? "on" : ""}" data-act="${k === "ctrl" || k === "alt" ? "mod" : "tkey"}" data-key="${esc(k)}">${esc(label)}</button>`).join("")}</div>
@@ -1177,6 +1197,14 @@ function grow(el) {
 
 // ---------- loading ----------
 
+// The machines' shells, asked on their own and not waited for: a slow machine holds up only its Shells buttons.
+let shellsAsked = false;
+async function loadShells() {
+  if (shellsAsked) return;
+  shellsAsked = true;
+  try { S.shells = (await api("/api/shells")).machines; render(); } catch {}
+  shellsAsked = false;
+}
 async function loadTasks() {
   try {
     const j = await api("/api/tasks");
@@ -1195,6 +1223,7 @@ async function loadChat() {
   if (r.pr) return loadPR(r);
   if (r.file) return loadFile(r);
   if (r.issue) return loadIssue(r);
+  if (r.task === ":shells") return; // a shell has no chat, only its screen
   const key = chatKey(r); // the orchestrator's tab reads its own chat
   try {
     const turns = await api(`/api/chat?task=${encodeURIComponent(key)}`);
@@ -1221,6 +1250,7 @@ function fitPRs() {
 window.addEventListener("resize", fitPRs);
 
 async function tick() {
+  loadShells();
   await Promise.all([loadTasks(), loadChat()]);
   render();
 }
@@ -1272,17 +1302,16 @@ document.addEventListener("click", async (ev) => {
       if (f && now) switchModel(f.r, f.agent, d.act === "pick-model" ? d.v : now.model, d.act === "pick-effort" ? d.v : undefined);
       break;
     }
-    case "term": {
-      // The terminal view has a box of its own: the message you were writing, and its images, wait for you in the chat
-      // rather than going into the terminal, and what you typed at the terminal waits there.
-      // Kept by chat, so one task's waiting message never turns up in another's box.
-      const box = $("#box"), at = `${r.task}/${shownRole(r)}:`;
-      S.boxes[at + (S.term ? "term" : "chat")] = box?.value ?? "";
-      S.term = !S.term; S.mod = null; S.screen = ""; S.jump = true; renderChat();
-      const now = $("#box");
-      // Taken out once it is back in the box: left saved, a message sent from here came back later (see routed).
-      if (now && !(S.term && S.direct)) { const k = at + (S.term ? "term" : "chat"); now.value = (S.boxes[k] ?? "").replaceAll(ZW, ""); delete S.boxes[k]; grow(now); }
-      loadScreen(); break;
+    case "shells": nav(shellsHash(d.on || null), inChat(route())); break;
+    case "newshell": {
+      if (S.opening) break;
+      S.opening = true; S.err = null; render();
+      try {
+        const j = await api("/api/shells/new", { on: d.on || null });
+        S.shells = (await api("/api/shells")).machines;
+        nav(shellsHash(d.on || null, j.terminal), inChat(route()));
+      } catch (e) { S.err = e.message; }
+      S.opening = false; render(); break;
     }
     case "mod": S.mod = S.mod === d.key ? null : d.key; renderChat(); break;
     case "att-pick": $("#pick").click(); break; // the phone's own menu: photo library, camera, files
@@ -1321,7 +1350,7 @@ document.addEventListener("click", async (ev) => {
     }
     case "sort": S.sort = localStorage.sort = d.sort; render(); break;
     case "older": S.older = !S.older; render(); break;
-    case "tab": go(r.task, d.role); break;
+    case "tab": if (r.task === ":shells") nav(shellsHash(r.on, d.role), true); else go(r.task, d.role); break;
     case "close?": S.confirm = { task: d.task, force: false, text: "Close? Ends its agents and removes its worktree." }; render(); break;
     case "cancel": S.confirm = null; render(); break;
     case "close": act({ verb: "close", task: d.task, force: !!d.force }, () => { S.confirm = null; S.open = null; }); break;
@@ -1575,7 +1604,7 @@ function attach(file) {
     if (!S.attach.includes(a)) return; // already dropped by leaving the chat: its marker went then, and this is another chat
     S.attach = S.attach.filter((x) => x !== a); S.err = e.message;
     const box = $("#box"); if (box) { box.value = unmark(box.value, a.mark); grow(box); } // not left to go out as text
-    unmarkSaved(a.mark); // nor in the chat's message kept while the terminal is shown
+    if (S.boxes.chat) S.boxes.chat = unmark(S.boxes.chat, a.mark); // nor in the chat's message kept while a shell is shown
     renderChat();
   });
   S.attach.push(a); renderChat();
@@ -1605,22 +1634,15 @@ document.addEventListener("paste", (ev) => {
 
 // Arriving anywhere draws it afresh, from the top: the pull request, issue and file views share a container, and each
 // one's "already drawn" and "keep your place" checks would otherwise take what another view left there for its own.
-// A marker taken out of every message kept aside while a terminal was shown (see "term"), whichever chat it was for.
-function unmarkSaved(mark) { for (const k of Object.keys(S.boxes)) if (k.endsWith(":chat")) S.boxes[k] = unmark(S.boxes[k], mark); }
 function routed() {
-  // The box's text carries over to where you go, but its images don't: their markers stay behind with them.
+  // The box's text carries over to where you go, but its images don't: their markers stay behind with them. Not
+  // between a chat and a shell: a message half-written to an agent would run as a command, and a command (a password,
+  // say) would go to an agent. Each waits for you on its own side.
   const box = $("#box");
-  for (const a of S.attach) { if (box) box.value = unmark(box.value, a.mark); unmarkSaved(a.mark); }
-  S.prDrawn = S.issueDrawn = S.fileDrawn = S.prShown = S.issueShown = null; if (route()?.task) markSeen(route().task); S.attach.forEach((a) => URL.revokeObjectURL(a.url)); S.attach = []; S.chat = []; S.screen = ""; S.err = null; S.chatHtml = null; if (!route()) S.term = false; render();
-  // Back at a chat whose message was set aside while its terminal showed (see "term"): it is put back, if the box is
-  // empty, so it isn't left behind where only that chat's terminal switch would find it.
-  const now = route(), box2 = $("#box"), k = now?.task && `${now.task}/${shownRole(now)}:chat`;
-  // If the box already holds text carried over from where you were, both stay: the set-aside message first, then that.
-  // Kept saved instead, the next terminal switch here would have written over it.
-  if (k && !S.term && box2 && S.boxes[k]) {
-    const kept = S.boxes[k].replaceAll(ZW, ""), carried = box2.value;
-    box2.value = carried.trim() ? `${kept}\n${carried}` : kept; grow(box2); delete S.boxes[k];
-  }
+  for (const a of S.attach) { if (box) box.value = unmark(box.value, a.mark); if (S.boxes.chat) S.boxes.chat = unmark(S.boxes.chat, a.mark); }
+  const kind = route() ? (route().task === ":shells" ? "shell" : "chat") : null, was = S.term ? "shell" : "chat"; // S.term: still the view left
+  if (box && kind && kind !== was) { S.boxes[was] = box.value.replaceAll(ZW, ""); box.value = S.boxes[kind] ?? ""; delete S.boxes[kind]; }
+  S.prDrawn = S.issueDrawn = S.fileDrawn = S.prShown = S.issueShown = null; if (route()?.task && route().task !== ":shells") markSeen(route().task); S.attach.forEach((a) => URL.revokeObjectURL(a.url)); S.attach = []; S.chat = []; S.screen = ""; S.err = null; S.chatHtml = null; S.term = route()?.task === ":shells"; render();
   tick(); if (S.term) loadScreen(); }
 window.addEventListener("popstate", routed);
 // In-page links (pull requests, files) go through nav too, so they record what is behind them.
