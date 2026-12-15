@@ -858,7 +858,7 @@ export default class Tasks extends View {
 
   renderPR() {
     const c = theme(), d = this.prData, { url, on, prs } = this.pr;
-    // Beside a chat: × puts it away. In its own window: closes the window.
+    // Beside a chat: Close puts it away. In its own window: closes the window.
     const close = (cx) => { if (this.view) { this.pr = null; this.prWide = false; cx.notify(); return; } const id = props()?.overlay; if (id) closeOverlay(id); };
     const btn = (id, label, fn, tip) => div().id(id).flex_none().px(6).rounded(4).cursor_pointer().text_color(c.dim)
       .hover((el) => el.bg(c.hover).text_color(c.foreground)).when(!!tip, (el) => el.tooltip(tip)).on_click((_e, cx) => fn(cx)).child(label);
@@ -2378,25 +2378,27 @@ export default class Tasks extends View {
     const chat = this.renderChatView(cx);
     if (!this.pr) return chat;
     const c = theme();
-    // The line between them drags to share the width (the chat keeps at least 280, the pull request 240). The share is
-    // kept for every chat and the next start, written once the drag ends: shared state redraws every pane.
-    const W = this.rowW ?? 0;
+    // The line between them drags to share the width (the chat keeps at least 280, the pull request 360: its bar with
+    // Close fits). The share is kept for every chat and the next start, written once the drag ends: shared state
+    // redraws every pane. In a row too narrow for both minimums the line doesn't drag, and the old split is kept.
+    const W = this.rowW ?? 0, GRIP = 5;
+    const sizable = W >= 280 + GRIP + 360;
     const share = this.dragShare ?? shared("drovr-pr-share") ?? 0.6;
-    const clamp = (f) => (W > 0 ? Math.min(Math.max(f, 240 / W), 1 - 280 / W) : f);
-    const prW = W > 520 ? Math.round(W * clamp(share)) : null;
+    const clamp = (f) => Math.min(Math.max(f, 360 / W), 1 - (280 + GRIP) / W);
+    const prW = sizable ? Math.floor(W * clamp(share)) : null;
     return h_flex().id("chat-pr").size_full().bg(c.background)
       .on_size_change(({ width }, cx) => { if (width !== this.rowW) { this.rowW = width; cx.notify(); } })
       .on_window_mouse_move((e, cx) => {
-        if (!this.drag) return;
+        if (!this.drag || !sizable) return;
         if (e.pressed_button !== "left") { this.endDrag(); cx.notify(); return; } // let go outside the window
         this.dragShare = clamp(this.drag.share - (e.position.x - this.drag.x) / (W || 1));
         cx.notify();
       })
       .on_window_mouse_up("left", (_e, cx) => { if (this.drag) { this.endDrag(); cx.notify(); } })
       .when(!this.prWide, (x) => x.child(div().flex_1().min_w(280).h_full().child(chat))
-        .child(div().id("pr-split").w(5).h_full().flex_none().flex().justify_center().cursor_col_resize()
-          .hover((el) => el.bg(c.hover)).when(!!this.drag, (el) => el.bg(c.hover))
-          .on_mouse_down("left", (e, cx) => { this.drag = { x: e.position.x, share: clamp(share) }; cx.stop_propagation(); })
+        .child(div().id("pr-split").w(GRIP).h_full().flex_none().flex().justify_center().when(sizable, (el) => el.cursor_col_resize())
+          .when(sizable, (el) => el.hover((h) => h.bg(c.hover)).when(!!this.drag, (d) => d.bg(c.hover))
+            .on_mouse_down("left", (e, cx) => { this.drag = { x: e.position.x, share: clamp(share) }; cx.stop_propagation(); }))
           .child(div().w(1).h_full().bg(c.border))))
       .child(div().h_full().when(this.prWide, (x) => x.flex_1()).when(!this.prWide, (x) => (prW ? x.w(prW).flex_none() : x.w_3_5())).min_w(0).child(this.safePR(c)));
   }
