@@ -137,15 +137,34 @@ function showHome() {
   if (space) try { run("tab.new", { name: HOME, space: space.id, mod: "drovr", props: { home: true } }); } catch {}
 }
 
-// A plain shell, no task's or project's: a new tab in this computer's "Shells" space, made the first time, so a VPN
-// shell, say, never sits in a task's space and leaves someone wondering whose it is. Each starts in the home folder:
-// a new tab would otherwise start in the focused terminal's folder, a task's worktree as often as not.
+// A plain shell, no task's or project's: a tab in its machine's "Shells" space, made the first time, so a VPN
+// shell, say, never sits in a task's space and leaves someone wondering whose it is. Each starts in that machine's
+// home folder: a new tab would otherwise start in the focused terminal's folder, a task's worktree as often as not.
 const SHELLS = "Shells";
-function newShell() {
-  // Named so, not one called after where its first terminal is (a folder ~/Shells, say).
-  const space = spaces().find((s) => !s.machine && s.named && s.name === SHELLS);
-  if (space) run("tab.new", { space: space.id, folder: home() });
-  else run("space.new", { name: SHELLS, machine: "", folder: home() });
+// Named so, not one called after where its first terminal is (a folder ~/Shells, say). `on`: null for this computer.
+const shellsOf = (on) => spaces().find((s) => (s.machine ?? null) === (on ?? null) && s.named && s.name === SHELLS);
+// Other machines' home folders, asked once each (exec starts there).
+const HOMES = {};
+function homeOf(on) {
+  if (!on) return home();
+  if (!(on in HOMES) && !checking()) {
+    HOMES[on] = null;
+    exec("pwd", [], { on }).then((r) => { if (r.code === 0 && r.stdout.trim()) HOMES[on] = r.stdout.trim(); else delete HOMES[on]; }, () => { delete HOMES[on]; });
+  }
+  return HOMES[on] ?? null;
+}
+function newShell(on) {
+  const space = shellsOf(on);
+  // Not known yet: the space's own folder, else (a new space) its machine's home, which is where one starts anyway.
+  const folder = homeOf(on) || space?.folder || null;
+  if (space) run("tab.new", { space: space.id, ...(folder ? { folder } : {}) });
+  else run("space.new", { name: SHELLS, machine: on ?? "", ...(folder ? { folder } : {}) });
+}
+// To the shells already open there; with none yet, the first one.
+function goShells(on) {
+  const space = shellsOf(on);
+  if (space?.tabs?.length) run("space.select", { id: space.id });
+  else newShell(on);
 }
 
 // This computer's name, for the orchestrator's window: asked once, by the task list.
@@ -753,6 +772,12 @@ export default class Tasks extends View {
     const byMachine = !!shared("drovr-by-machine") && machineList.length > 1;
     const shownAll = all.filter((t) => !hidden.has(mkey(t.on)));
     const machineName = (m) => m || LOCAL.name || "this computer";
+    // Machines to open shells on: those shown with tasks or an orchestrator, and any other Herdr reaches.
+    const launchMachines = [...new Set([...machineList, ...machines().filter((m) => m.layout !== "unavailable").map((m) => mkey(m.name))])]
+      .filter((m) => !hidden.has(m)).sort((a, b) => (a !== "") - (b !== "") || a.localeCompare(b));
+    launchMachines.forEach((m) => m && homeOf(m)); // asked ahead, so the first + already knows where home is
+    const btn = (el) => el.flex_none().px(8).py(4).rounded(6).border_1().border_color(c.border).bg(c.background)
+      .text_size(12).text_color(c.foreground).cursor_pointer().hover((x) => x.bg(c.hover));
     const tasks = shownAll.filter((t) => t.mark !== "parked");
     // Done for over a day (nothing new from it since): folded away, still there to unfold.
     const stale = (t) => stage(t) === "done" && Date.now() - Math.max(latest(t), Date.parse(t.status?.updated ?? "") || 0) > 864e5;
@@ -1135,20 +1160,27 @@ export default class Tasks extends View {
           .text_size(12).text_color(c.accent).hover((x) => x.bg(c.hover))
           .on_click((_e, cx) => { this.show({ ...next }); cx.notify(); })
           .child(`${need.length} need you →`))))
-      // One row per machine that runs an orchestrator, named with its machine when there are several.
-      .children(orchs.filter((o) => !hidden.has(mkey(o.on))).map((o) => h_flex().id(`drovr-orchestrator-${o.on ?? "here"}`).mx(4).px(6).py(4).gap(6).rounded(6).cursor_pointer().text_size(12)
-        .text_color(c.muted).hover((el) => el.bg(c.hover))
-        .on_click((_e, cx) => { this.said = popOrchestrator(o.on ?? null); cx.notify(); })
-        .child(div().flex_none().w(10).child("✦"))
-        .child(div().child(orchs.length > 1 ? `Orchestrator · ${o.on ?? "this computer"}` : "Orchestrator"))
-        // As a task's row: the spinner while it works, ? while it asks something.
-        .when(o.state === "working" || o.state === "blocked", (el) => el.child(div().flex_none().w(10)
-          .text_color(o.state === "blocked" ? c.blocked : c.muted).when(o.state === "blocked", (x) => x.child("?")).when(o.state !== "blocked", (x) => x.frames(SPINNER, 120))))))
-      .child(h_flex().id("drovr-new-shell").mx(4).px(6).py(4).gap(6).rounded(6).cursor_pointer().text_size(12)
-        .text_color(c.muted).hover((el) => el.bg(c.hover))
-        .on_click((_e, cx) => { try { newShell(); this.said = null; } catch (e) { this.said = `new shell: ${e?.message ?? e}`; } cx.notify(); })
-        .child(div().flex_none().w(10).font_family("monospace").child(">_"))
-        .child(div().child("New shell")))
+      // Buttons, one line per machine shown: its orchestrator (where one runs) and its shells, named with the machine
+      // when there are several. Shells goes to that machine's open shells; + opens another there.
+      .children(launchMachines.map((m) => {
+        const on = m || null, o = orchs.find((x) => mkey(x.on) === m);
+        return v_flex().px(10).pt(4).gap(3)
+          .when(launchMachines.length > 1, (el) => el.child(div().text_size(11).text_color(c.dim).child(machineName(m))))
+          .child(h_flex().gap(6).flex_wrap()
+            .when(!!o, (el) => el.child(btn(h_flex().id(`drovr-orchestrator-${on ?? "here"}`).gap(6))
+              .on_click((_e, cx) => { this.said = popOrchestrator(on); cx.notify(); })
+              .child(div().text_color(c.accent).child("✦")).child(div().child("Orchestrator"))
+              // As a task's row: the spinner while it works, ? while it asks something.
+              .when(o?.state === "working" || o?.state === "blocked", (el) => el.child(div().flex_none().w(10)
+                .text_color(o.state === "blocked" ? c.blocked : c.muted).when(o.state === "blocked", (x) => x.child("?")).when(o.state !== "blocked", (x) => x.frames(SPINNER, 120))))))
+            .child(h_flex().flex_none().rounded(6).border_1().border_color(c.border).bg(c.background).text_size(12).text_color(c.foreground)
+              .child(h_flex().id(`drovr-shells-${on ?? "here"}`).px(8).py(4).gap(6).rounded_l(6).cursor_pointer().hover((x) => x.bg(c.hover))
+                .on_click((_e, cx) => { try { goShells(on); this.said = null; } catch (e) { this.said = `shells: ${e?.message ?? e}`; } cx.notify(); })
+                .child(div().font_family("monospace").text_color(c.accent).child(">_")).child(div().child("Shells")))
+              .child(div().id(`drovr-new-shell-${on ?? "here"}`).px(8).py(4).rounded_r(6).border_l_1().border_color(c.border).cursor_pointer().hover((x) => x.bg(c.hover))
+                .on_click((_e, cx) => { try { newShell(on); this.said = null; } catch (e) { this.said = `new shell: ${e?.message ?? e}`; } cx.notify(); })
+                .child("+"))));
+      }))
       .when(!!this.said, (el) => el.child(div().px(10).py(4).text_size(12).text_color(c.blocked).child(this.said)))
       .when(all.some((t) => t.watched === false), (el) => el.child(div().px(10).py(4).text_size(12).text_color(c.blocked)
         .child(`Nothing is watching${all.some((t) => t.on) ? ` on ${[...new Set(all.filter((t) => t.watched === false).map((t) => t.on ?? "this computer"))].join(", ")}` : ""}, so this list is not kept up to date.`))
