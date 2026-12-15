@@ -124,6 +124,8 @@
   /* Its text can be selected and copied with a long press, as in the text view (xterm.js turns that off). */
   .term .xt .xterm, .term .xt .xterm-rows { -webkit-user-select:text; user-select:text; }
   .keys { display:flex; gap:6px; overflow-x:auto; padding:6px 10px; background:var(--panel); border-top:1px solid var(--line); scrollbar-width:none; }
+  /* manipulation: quick repeated taps (down, down, down) are taps, not a double-tap zoom. */
+  .keys button, .mode button, .kbd, .term .fitbtn { touch-action:manipulation; }
   .keys button { flex:none; padding:7px 11px; border-radius:8px; background:var(--hover); color:var(--fg); font:13px ui-monospace, Menlo, monospace; }
   .keys button.on { background:var(--accent); color:#0b1020; }
   .mode { display:inline-flex; margin-right:auto; border:1px solid var(--line); border-radius:999px; overflow:hidden; }
@@ -661,7 +663,7 @@ function fitLive() {
   if (b) { b.classList.toggle("on", fitAll); b.hidden = !fitAll && size > 6; } // nothing to fit while it fits anyway
 }
 window.addEventListener("resize", fitLive);
-function closeLive() { live?.es.close(); live?.term?.dispose(); live = null; }
+function closeLive() { live?.es?.close(); live?.term?.dispose(); live = null; } // es: none yet while xterm.js loads
 function openLive(key, r, a) {
   if (live?.key === key) return true;
   closeLive();
@@ -1619,6 +1621,21 @@ document.addEventListener("keydown", (ev) => {
   ev.preventDefault(); ev.stopImmediatePropagation(); press(k); resetBox(ev.target);
 }, true);
 document.addEventListener("focusin", (ev) => { if (ev.target.id === "box" && S.term && S.direct) resetBox(ev.target); });
+// The key buttons above the box (esc, ctrl, the arrows) leave the keyboard up: a tap on one is taken on the finger's
+// lift and the browser's own handling of it stopped, so focus never leaves the box (on iOS it would, and the keyboard
+// went down with each key). A finger that slid is scrolling the row, and is left alone.
+let keyTouch = null;
+document.addEventListener("touchstart", (ev) => {
+  const b = ev.touches.length === 1 && ev.target.closest?.(".keys button");
+  keyTouch = b ? { b, x: ev.touches[0].clientX, y: ev.touches[0].clientY } : null;
+}, { passive: true });
+document.addEventListener("touchend", (ev) => {
+  const k = keyTouch, t = ev.changedTouches[0];
+  keyTouch = null;
+  if (!k || !t || !k.b.isConnected || Math.hypot(t.clientX - k.x, t.clientY - k.y) > 10) return;
+  ev.preventDefault(); // no focus change, no click of its own, no zoom
+  k.b.click();
+}, { passive: false });
 // The keyboard button puts the keyboard away when it is up: read as the finger goes down, since the tap itself takes
 // the focus from the box before its click comes.
 let kbdWasUp = false;
