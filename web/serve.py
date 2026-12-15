@@ -309,6 +309,8 @@ def merge_gate(url):
         p = repo["pullRequest"]
     except (ValueError, KeyError, TypeError):
         return None
+    if not isinstance(p, dict):  # GitHub answered in part: no pull request
+        return None
     return {"state": p.get("mergeStateStatus"), "admin": bool(p.get("viewerCanMergeAsAdmin")),
             "auto_on": bool(repo.get("autoMergeAllowed") and p.get("viewerCanEnableAutoMerge")),
             "auto_off": bool(p.get("viewerCanDisableAutoMerge")),
@@ -334,7 +336,8 @@ def pull_request(url):
     pr["defaultBranch"] = default_branch(repo_of(url))
     pr["behind"] = behind(url, pr)
     pr["gate"] = merge_gate(url) if pr.get("state") == "OPEN" else None
-    if not pr["diff_error"] or pr["diff_final"]:
+    # Not kept while GitHub is still working out whether it can merge (it starts when asked): the next look has it.
+    if (not pr["diff_error"] or pr["diff_final"]) and (pr["gate"] or {}).get("state") != "UNKNOWN":
         with pr_lock:
             pr_cache[url] = (time.time(), pr)
     return pr

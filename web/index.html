@@ -1231,26 +1231,28 @@ function renderMerge(r) {
   // say, and then the old way: the button greyed while the rules aren't met, bypass beside it.
   let gate = null;
   try { gate = JSON.parse(box.dataset.gate || "null"); } catch {}
+  // Still being worked out by GitHub (it starts when asked): the old way until the next look, which comes sooner.
+  if (gate?.state === "UNKNOWN") { gate = gate.auto ? { ...gate, state: "BLOCKED" } : null; S.prAt = Math.min(S.prAt, Date.now() - 55000); }
   const ready = gate && ["CLEAN", "UNSTABLE", "HAS_HOOKS"].includes(gate.state); // GitHub would merge it now
   const autoVerb = "Enable auto-merge";
-  if (gate && (ready || !gate.admin)) m.admin = false; // nothing to bypass, or not allowed: a box ticked before doesn't carry over
+  if (gate && (ready || !gate.admin)) m.admin = false;
+  if (m.ready !== undefined && m.ready !== ready) m.confirm = false; // a confirm asked for under other rules goes
+  m.ready = ready; // nothing to bypass, or not allowed: a box ticked before doesn't carry over
   // A stacked PR can't merge from here: GitHub would squash it into the branch below, burying it inside that PR.
   const stacked = base && main && base !== main;
   const below = stacked && (S.tasks.find((x) => x.id === r.task)?.prs ?? []).find((p) => p.head === base);
   // Show, don't tell: the button's colour says whether the rules are met, red when they are bypassed.
   let inner;
-  if (draft) {
+  if (gate?.auto) {
+    // Auto-merge is on (stacked or not): GitHub merges it once the rules are met, so it is shown, and can be stopped.
+    inner = `<div class="controls" style="align-items:center"><span class="msub" style="color:var(--done)">● Auto-merge on · ${esc(gate.auto.toLowerCase())}</span>
+      ${gate.auto_off ? `<button class="btn" data-act="auto-off" ${m.busy ? "disabled" : ""}>${m.busy ? "Turning off…" : "Disable auto-merge"}</button>` : ""}</div>`;
+  } else if (draft) {
     inner = `<div class="controls"><button class="btn mergego muted" data-act="ready" ${m.busy ? "disabled" : ""}>Ready for review</button></div>`;
   } else if (stacked) {
     inner = `<div class="controls"><button class="btn mergego muted" disabled>${below ? `Merge #${below.number} first` : `${verb} → ${esc(base)}`}</button></div>`;
-  } else if (gate?.auto) {
-    // Auto-merge is on: GitHub merges it once the rules are met.
-    inner = `<div class="controls" style="align-items:center"><span class="msub" style="color:var(--done)">● Auto-merge on · ${esc(gate.auto.toLowerCase())}</span>
-      ${gate.auto_off ? `<button class="btn" data-act="auto-off" ${m.busy ? "disabled" : ""}>${m.busy ? "Turning off…" : "Disable auto-merge"}</button>` : ""}</div>`;
   } else if (conflicts) {
     inner = `<div class="controls"><button class="btn mergego muted" disabled>${verb}</button></div>`;
-  } else if (gate && gate.state === "UNKNOWN") {
-    inner = `<div class="controls"><button class="btn mergego muted" disabled>Checking…</button></div>`; // GitHub is still working it out
   } else if (m.confirm === "auto") {
     inner = `<div class="controls"><button class="btn mergego" data-act="auto-go" ${m.busy ? "disabled" : ""}>${m.busy ? "Turning on…" : "Confirm auto-merge"}</button>
         <button class="btn" data-act="merge-cancel">Cancel</button></div>`;

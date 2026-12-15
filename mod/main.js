@@ -729,6 +729,15 @@ export default class Tasks extends View {
     if (pr) this.prData = pr;
     this.prErr = pr ? null : err;
     this.prBusy = false; cx.notify();
+    // GitHub starts working out whether it can merge when asked: look once more shortly (only the gate), unless a
+    // newer load has started meanwhile.
+    if (pr?.gate?.state === "UNKNOWN" && !this.prUnknownRetried) {
+      this.prUnknownRetried = true;
+      await cx.sleep(4000);
+      if (gen !== this.prGen) return;
+      const gate = await mergeGate(this.pr.url, this.pr.on);
+      if (gen === this.prGen && gate && this.prData === pr) { pr.gate = gate; cx.notify(); }
+    } else if (pr?.gate?.state !== "UNKNOWN") this.prUnknownRetried = false;
   }
 
   // The person's own merge, as from the phone page: their merge method, the PR's title as the message (a rebase keeps
@@ -810,7 +819,11 @@ export default class Tasks extends View {
       // As the phone page: grey while something holds it back (checks, a review, branch protection); still clickable.
       const held = failed || running || d.reviewDecision === "CHANGES_REQUESTED" || d.reviewDecision === "REVIEW_REQUIRED" || ["BLOCKED", "BEHIND"].includes(d.mergeStateStatus);
       const below = stacked && (prs ?? []).find((p) => p.head === d.baseRefName);
-      const g = d.gate, ready = g && ["CLEAN", "UNSTABLE", "HAS_HOOKS"].includes(g.state); // ready: GitHub would merge it now
+      // Still being worked out by GitHub (it starts when asked): the old way meanwhile; loadPR looks again shortly.
+      const g = d.gate?.state === "UNKNOWN" ? (d.gate.auto ? { ...d.gate, state: "BLOCKED" } : null) : d.gate;
+      const ready = g && ["CLEAN", "UNSTABLE", "HAS_HOOKS"].includes(g.state); // ready: GitHub would merge it now
+      if (this.prReady !== undefined && this.prReady !== ready) this.prConfirm = false; // a confirm asked under other rules goes
+      this.prReady = ready;
       if (g && (ready || !g.admin)) this.prAdmin = false; // nothing to bypass, or not allowed: a box ticked before doesn't carry over
       const ask = (kind) => (cx) => { this.prConfirm = kind; this.prConfirmAt = Date.now(); this.prActErr = null; cx.notify(); };
       const adminBox = () => h_flex().id("pr-admin").gap(5).items_center().cursor_pointer().text_size(12).text_color(this.prAdmin ? c.blocked : c.dim)
@@ -823,13 +836,12 @@ export default class Tasks extends View {
           .bg(look === "danger" ? c.blocked : look === "plain" ? c.hover : c.accent).text_color(look === "plain" ? c.foreground : "#ffffff"))
         .child(text);
       const row = h_flex().gap(8).items_center().flex_wrap().pt(4);
-      const main = d.isDraft ? [pill("pr-ready", acting === "ready" ? "…" : "Ready for review", (cx) => this.prAct("ready", cx), acting ? "off" : "plain")]
+      const main = g?.auto ? [div().text_size(12).text_color(c.done).child(`● Auto-merge on · ${g.auto.toLowerCase()}`),
+          ...(g.auto_off ? [pill("pr-auto-off", acting === "auto-off" ? "Turning off…" : "Disable auto-merge", (cx) => this.prAct("auto-off", cx), acting ? "off" : "plain")] : [])]
+        : d.isDraft ? [pill("pr-ready", acting === "ready" ? "…" : "Ready for review", (cx) => this.prAct("ready", cx), acting ? "off" : "plain")]
         : !d.defaultBranch ? [pill("pr-merge", this.prBusy ? verb : `${verb} · base unknown, ↻`, null, "off")]
         : stacked ? [pill("pr-merge", below ? `Merge #${below.number} first` : `${verb} → ${d.baseRefName}`, null, "off")]
-        : g?.auto ? [div().text_size(12).text_color(c.done).child(`● Auto-merge on · ${g.auto.toLowerCase()}`),
-          ...(g.auto_off ? [pill("pr-auto-off", acting === "auto-off" ? "Turning off…" : "Disable auto-merge", (cx) => this.prAct("auto-off", cx), acting ? "off" : "plain")] : [])]
         : d.mergeable === "CONFLICTING" ? [pill("pr-merge", verb, null, "off")]
-        : g?.state === "UNKNOWN" ? [pill("pr-merge", "Checking…", null, "off")] // GitHub is still working it out
         : this.prConfirm === "auto" ? [pill("pr-auto-go", acting === "auto" ? "Turning on…" : "Confirm auto-merge",
           (cx) => { if (Date.now() - this.prConfirmAt > 600) this.prAct("auto", cx); }, acting ? "off" : "go"),
           pill("pr-merge-cancel", "Cancel", (cx) => { this.prConfirm = false; cx.notify(); }, "plain")]
