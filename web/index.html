@@ -1538,14 +1538,18 @@ document.addEventListener("click", (ev) => {
 
 // iOS keeps text it is still working on (dictation, a predicted word, a correction about to be made) out of the box's
 // value until it commits it. A Send then read an empty box and did nothing, tap after tap, until something else (a drag
-// on the box) committed it. So before the box is read, that text is committed: taking the keyboard away does it.
+// on the box) committed it. So before the box is read, that text is committed: taking the keyboard away does it. In a
+// chat, on a touch screen, always: iOS doesn't always say it is composing (a predicted word, dictation), and a box that
+// already holds text or an image would otherwise go without the rest. The keyboard goes after a send anyway. In a
+// shell, only while it says it is composing: the keyboard stays up there for the next command. Never with a mouse and
+// keyboard, where nothing is held back and Enter in the box should leave you typing.
 let composing = false;
 document.addEventListener("compositionstart", (ev) => { if (ev.target.id === "box") composing = true; });
 document.addEventListener("compositionend", (ev) => { if (ev.target.id === "box") composing = false; });
-async function boxText(emptyToo) {
+async function boxText(always) {
   const box = $("#box");
   if (!box) return "";
-  if (document.activeElement === box && (composing || (emptyToo && !box.value.trim()))) {
+  if (document.activeElement === box && (composing || (always && !window.matchMedia("(pointer: fine)").matches))) {
     box.blur();
     await new Promise((ok) => setTimeout(ok, 80));
   }
@@ -1572,9 +1576,10 @@ document.addEventListener("submit", async (ev) => {
     if (S.sending) return;
     // Taken before the wait for the keyboard's text, so a second tap meanwhile doesn't send it twice.
     S.sending = true;
-    const typed = (await boxText(!S.attach.length)).trim(), atts = [...S.attach];
+    const typed = (await boxText(true)).trim(), atts = [...S.attach];
     const agent = chatAgents(r).find((a) => a.role === shownRole(r));
-    if ((!typed && !atts.length) || !agent) { S.sending = false; return; }
+    // Nothing to send: the buttons drawn again, since a poll during the wait drew them as sending.
+    if ((!typed && !atts.length) || !agent) { S.sending = false; renderChat(); return; }
     S.sendingAs = ev.submitter?.value ?? "";
     // Seen to be going: a send can take a while (hc waits out a draft typed in that terminal), and a button that
     // looked the same until then read as a tap that did not land. The chat is redrawn once it is done.
