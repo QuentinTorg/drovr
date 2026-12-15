@@ -275,6 +275,19 @@ const prRepo = (url) => { const u = new URL(url), [, owner, repo] = u.pathname.s
 const ghApi = async (url, on, args) => {
   try { const x = await exec("gh", ["api", "--hostname", prRepo(url).host, ...args], { on, timeout: 30000 }); return x.code === 0 ? x.stdout.trim() : null; } catch { return null; }
 };
+// What GitHub's own merge box goes by (as merge_gate in web/serve.py): whether it would merge now, whether this person
+// may bypass the rules, and whether auto-merge can be turned on or off, or is on. Null if GitHub couldn't say.
+const MERGE_GATE = "query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){autoMergeAllowed pullRequest(number:$n){"
+  + "mergeStateStatus viewerCanMergeAsAdmin viewerCanEnableAutoMerge viewerCanDisableAutoMerge autoMergeRequest{mergeMethod}}}}";
+const mergeGate = async (url, on) => {
+  const [, owner, repo, , n] = new URL(url).pathname.split("/");
+  const out = await ghApi(url, on, ["graphql", "-f", `query=${MERGE_GATE}`, "-F", `o=${owner}`, "-F", `r=${repo}`, "-F", `n=${n}`]);
+  try {
+    const r = JSON.parse(out).data.repository, p = r.pullRequest;
+    return { state: p.mergeStateStatus, admin: !!p.viewerCanMergeAsAdmin, auto_on: !!(r.autoMergeAllowed && p.viewerCanEnableAutoMerge),
+      auto_off: !!p.viewerCanDisableAutoMerge, auto: p.autoMergeRequest?.mergeMethod ?? null };
+  } catch { return null; }
+};
 // How this person merges (drovr's settings), squash when that can't be read.
 const mergeMethod = async (on) => {
   try { const x = await exec("drovr", ["set", "--json"], { on, timeout: 15000 }); return (x.code === 0 && JSON.parse(x.stdout).method) || "squash"; } catch { return "squash"; }
@@ -695,8 +708,8 @@ export default class Tasks extends View {
       // brought up to date by rebasing), and how this person merges.
       const extras = async () => {
         if (pr.state !== "OPEN") return;
-        const [main, set] = await Promise.all([ghApi(url, on, [prRepo(url).path, "-q", ".default_branch"]), mergeMethod(on)]);
-        pr.defaultBranch = main; pr.method = set;
+        const [main, set, gate] = await Promise.all([ghApi(url, on, [prRepo(url).path, "-q", ".default_branch"]), mergeMethod(on), mergeGate(url, on)]);
+        pr.defaultBranch = main; pr.method = set; pr.gate = gate;
         const behind = main && pr.baseRefName === main && pr.headRefOid ? await ghApi(url, on, [`${prRepo(url).path}/compare/${main}...${pr.headRefOid}`, "-q", ".behind_by"]) : null;
         pr.behind = behind && /^\d+$/.test(behind) ? Number(behind) : null;
       };
@@ -729,6 +742,7 @@ export default class Tasks extends View {
       try {
         let r;
         if (what === "ready") r = await exec("gh", ["pr", "ready", url], { on, timeout: 60000 });
+        else if (what === "auto-off") r = await exec("gh", ["pr", "merge", url, "--disable-auto"], { on, timeout: 60000 });
         else if (what === "update") {
           r = await exec("gh", ["api", "--hostname", prRepo(url).host, "-X", "PUT", `${prRepo(url).path}/pulls/${d.number}/update-branch`, "-f", `expected_head_sha=${d.headRefOid}`], { on, timeout: 60000 });
           if (r.code === 0) await cx.sleep(3000); // GitHub does it a moment later: fetched straight away, it would still look behind
@@ -741,7 +755,9 @@ export default class Tasks extends View {
           const [base, title] = JSON.parse(v.stdout);
           if (!main) throw new Error("could not read the repo's default branch");
           if (base !== main) throw new Error(`it is based on ${base}, not ${main}`);
-          r = await exec("gh", ["pr", "merge", url, `--${how}`, ...(how === "rebase" ? [] : ["--subject", title, "--body", ""]), ...(this.prAdmin ? ["--admin"] : [])], { on, timeout: 180000 });
+          // "auto": GitHub merges it once its rules are met, as its own Enable auto-merge does; never with the bypass.
+          r = await exec("gh", ["pr", "merge", url, `--${how}`, ...(how === "rebase" ? [] : ["--subject", title, "--body", ""]),
+            ...(what === "auto" ? ["--auto"] : this.prAdmin ? ["--admin"] : [])], { on, timeout: 180000 });
         }
         if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim().split("\n")[0] || "gh failed");
         exec("drovr", ["prs"], { on, timeout: 300000 }).catch(() => {}); // the task list catches up
@@ -794,6 +810,13 @@ export default class Tasks extends View {
       // As the phone page: grey while something holds it back (checks, a review, branch protection); still clickable.
       const held = failed || running || d.reviewDecision === "CHANGES_REQUESTED" || d.reviewDecision === "REVIEW_REQUIRED" || ["BLOCKED", "BEHIND"].includes(d.mergeStateStatus);
       const below = stacked && (prs ?? []).find((p) => p.head === d.baseRefName);
+      const g = d.gate, ready = g && ["CLEAN", "UNSTABLE", "HAS_HOOKS"].includes(g.state); // ready: GitHub would merge it now
+      if (g && (ready || !g.admin)) this.prAdmin = false; // nothing to bypass, or not allowed: a box ticked before doesn't carry over
+      const ask = (kind) => (cx) => { this.prConfirm = kind; this.prConfirmAt = Date.now(); this.prActErr = null; cx.notify(); };
+      const adminBox = () => h_flex().id("pr-admin").gap(5).items_center().cursor_pointer().text_size(12).text_color(this.prAdmin ? c.blocked : c.dim)
+        .on_click((_e, cx) => { this.prAdmin = !this.prAdmin; this.prConfirm = false; cx.notify(); })
+        .child(div().size(12).rounded(3).border_1().border_color(this.prAdmin ? c.blocked : c.border).when(this.prAdmin, (x) => x.bg(c.blocked)))
+        .child("bypass rules");
       const pill = (id, text, fn, look = "go") => div().id(id).flex_none().px(10).h(26).flex().items_center().rounded(5).text_size(12)
         .when(look === "off", (x) => x.bg(c.hover).text_color(c.dim))
         .when(look !== "off", (x) => x.cursor_pointer().hover((y) => y.opacity(0.85)).on_click((_e, cx) => { cx.stop_propagation(); fn(cx); })
@@ -803,16 +826,26 @@ export default class Tasks extends View {
       const main = d.isDraft ? [pill("pr-ready", acting === "ready" ? "…" : "Ready for review", (cx) => this.prAct("ready", cx), acting ? "off" : "plain")]
         : !d.defaultBranch ? [pill("pr-merge", this.prBusy ? verb : `${verb} · base unknown, ↻`, null, "off")]
         : stacked ? [pill("pr-merge", below ? `Merge #${below.number} first` : `${verb} → ${d.baseRefName}`, null, "off")]
+        : g?.auto ? [div().text_size(12).text_color(c.done).child(`● Auto-merge on · ${g.auto.toLowerCase()}`),
+          ...(g.auto_off ? [pill("pr-auto-off", acting === "auto-off" ? "Turning off…" : "Disable auto-merge", (cx) => this.prAct("auto-off", cx), acting ? "off" : "plain")] : [])]
         : d.mergeable === "CONFLICTING" ? [pill("pr-merge", verb, null, "off")]
+        : g?.state === "UNKNOWN" ? [pill("pr-merge", "Checking…", null, "off")] // GitHub is still working it out
+        : this.prConfirm === "auto" ? [pill("pr-auto-go", acting === "auto" ? "Turning on…" : "Confirm auto-merge",
+          (cx) => { if (Date.now() - this.prConfirmAt > 600) this.prAct("auto", cx); }, acting ? "off" : "go"),
+          pill("pr-merge-cancel", "Cancel", (cx) => { this.prConfirm = false; cx.notify(); }, "plain")]
         // Confirm takes Merge's place: a click there in the first moment is the same double-click, not a decision.
         : this.prConfirm ? [pill("pr-merge-go", acting === "merge" ? "Merging…" : `Confirm ${this.prAdmin ? "bypass" : verb.toLowerCase()}`,
           (cx) => { if (Date.now() - this.prConfirmAt > 600) this.prAct("merge", cx); }, acting ? "off" : this.prAdmin ? "danger" : "go"),
           pill("pr-merge-cancel", "Cancel", (cx) => { this.prConfirm = false; cx.notify(); }, "plain")]
-        : [pill("pr-merge", verb, (cx) => { this.prConfirm = true; this.prConfirmAt = Date.now(); this.prActErr = null; cx.notify(); }, this.prAdmin ? "danger" : held ? "plain" : "go"),
-          h_flex().id("pr-admin").gap(5).items_center().cursor_pointer().text_size(12).text_color(this.prAdmin ? c.blocked : c.dim)
-            .on_click((_e, cx) => { this.prAdmin = !this.prAdmin; this.prConfirm = false; cx.notify(); })
-            .child(div().size(12).rounded(3).border_1().border_color(this.prAdmin ? c.blocked : c.border).when(this.prAdmin, (x) => x.bg(c.blocked)))
-            .child("bypass rules")];
+        // GitHub would merge it now: the merge alone, nothing to bypass.
+        : g && ready ? [pill("pr-merge", verb, ask(true), "go")]
+        // Blocked or behind, as GitHub shows it: no merge; auto-merge if it can be turned on; the bypass only for someone
+        // allowed it, and then the button says what it does.
+        : g ? [this.prAdmin ? pill("pr-merge", "Bypass rules and merge", ask(true), "danger")
+            : g.auto_on ? pill("pr-auto", "Enable auto-merge", ask("auto"), "go") : pill("pr-merge", verb, null, "off"),
+          ...(g.admin ? [adminBox()] : [])]
+        // GitHub couldn't say: as before, grey while held back, the bypass beside it.
+        : [pill("pr-merge", verb, ask(true), this.prAdmin ? "danger" : held ? "plain" : "go"), adminBox()];
       return v_flex().gap(4)
         .child(row.children(main)
           .when(!!d.behind && d.mergeable !== "CONFLICTING", (x) => x.child(div().flex_1()).child(pill("pr-update", acting === "update" ? "Updating…" : `Update branch · ${d.behind} behind`, (cx) => this.prAct("update", cx), acting ? "off" : "plain"))))

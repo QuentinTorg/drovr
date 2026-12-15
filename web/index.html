@@ -1204,7 +1204,7 @@ function renderPR(r) {
         ${row(reviewRow, reviewList + (agentPassed ? `<div class="mlist"><div><span class="ok">✓</span>reviewer agent</div></div>` : ""))}
         ${row(conflictRow)}
         ${behindRow}
-        <div id="mergebox" data-base="${esc(pr.baseRefName)}" data-main="${esc(pr.defaultBranch ?? "")}" data-draft="${pr.isDraft ? 1 : ""}" data-blocked="${failed || running || pr.reviewDecision === "CHANGES_REQUESTED" || pr.reviewDecision === "REVIEW_REQUIRED" || ["BLOCKED", "BEHIND"].includes(pr.mergeStateStatus) ? 1 : ""}" data-conflicts="${pr.mergeable === "CONFLICTING" ? 1 : ""}"></div>
+        <div id="mergebox" data-gate="${esc(JSON.stringify(pr.gate ?? null))}" data-base="${esc(pr.baseRefName)}" data-main="${esc(pr.defaultBranch ?? "")}" data-draft="${pr.isDraft ? 1 : ""}" data-blocked="${failed || running || pr.reviewDecision === "CHANGES_REQUESTED" || pr.reviewDecision === "REVIEW_REQUIRED" || ["BLOCKED", "BEHIND"].includes(pr.mergeStateStatus) ? 1 : ""}" data-conflicts="${pr.mergeable === "CONFLICTING" ? 1 : ""}"></div>
       </div>` : ""}
       <div class="seclabel">Files <span class="dim">${files.length}</span> <span class="da" style="font-size:13px">+${pr.additions}</span><span class="dd" style="font-size:13px">−${pr.deletions}</span></div>
       <div class="card"><div class="cb" style="padding:4px 12px">${files.map((f) => `<div class="fstat"><span class="dpath" title="${esc(f.path)}">${esc(f.path)}</span><span class="da">+${f.additions}</span><span class="dd">−${f.deletions}</span>${blocks(f.additions, f.deletions)}</div>`).join("") || `<span class="dim">none</span>`}</div></div>
@@ -1227,6 +1227,13 @@ function renderMerge(r) {
   const how = S.method ?? "squash";
   const verb = { squash: "Squash and merge", merge: "Create a merge commit", rebase: "Rebase and merge" }[how] ?? "Merge";
   const { base, main, draft, blocked, conflicts } = box.dataset;
+  // GitHub's own merge box, as it would show it to this person (see merge_gate in serve.py); null if GitHub couldn't
+  // say, and then the old way: the button greyed while the rules aren't met, bypass beside it.
+  let gate = null;
+  try { gate = JSON.parse(box.dataset.gate || "null"); } catch {}
+  const ready = gate && ["CLEAN", "UNSTABLE", "HAS_HOOKS"].includes(gate.state); // GitHub would merge it now
+  const autoVerb = "Enable auto-merge";
+  if (gate && (ready || !gate.admin)) m.admin = false; // nothing to bypass, or not allowed: a box ticked before doesn't carry over
   // A stacked PR can't merge from here: GitHub would squash it into the branch below, burying it inside that PR.
   const stacked = base && main && base !== main;
   const below = stacked && (S.tasks.find((x) => x.id === r.task)?.prs ?? []).find((p) => p.head === base);
@@ -1236,11 +1243,30 @@ function renderMerge(r) {
     inner = `<div class="controls"><button class="btn mergego muted" data-act="ready" ${m.busy ? "disabled" : ""}>Ready for review</button></div>`;
   } else if (stacked) {
     inner = `<div class="controls"><button class="btn mergego muted" disabled>${below ? `Merge #${below.number} first` : `${verb} → ${esc(base)}`}</button></div>`;
+  } else if (gate?.auto) {
+    // Auto-merge is on: GitHub merges it once the rules are met.
+    inner = `<div class="controls" style="align-items:center"><span class="msub" style="color:var(--done)">● Auto-merge on · ${esc(gate.auto.toLowerCase())}</span>
+      ${gate.auto_off ? `<button class="btn" data-act="auto-off" ${m.busy ? "disabled" : ""}>${m.busy ? "Turning off…" : "Disable auto-merge"}</button>` : ""}</div>`;
   } else if (conflicts) {
     inner = `<div class="controls"><button class="btn mergego muted" disabled>${verb}</button></div>`;
+  } else if (gate && gate.state === "UNKNOWN") {
+    inner = `<div class="controls"><button class="btn mergego muted" disabled>Checking…</button></div>`; // GitHub is still working it out
+  } else if (m.confirm === "auto") {
+    inner = `<div class="controls"><button class="btn mergego" data-act="auto-go" ${m.busy ? "disabled" : ""}>${m.busy ? "Turning on…" : "Confirm auto-merge"}</button>
+        <button class="btn" data-act="merge-cancel">Cancel</button></div>`;
   } else if (m.confirm) {
     inner = `<div class="controls"><button class="btn mergego ${m.admin ? "danger" : ""}" data-act="merge-go" ${m.busy ? "disabled" : ""}>${m.busy ? "Merging…" : `Confirm ${m.admin ? "bypass" : verb.toLowerCase()}`}</button>
         <button class="btn" data-act="merge-cancel">Cancel</button></div>`;
+  } else if (gate && !ready) {
+    // Blocked (a review, checks, branch protection) or behind: no merge, as on GitHub. Auto-merge if it can be turned
+    // on; the bypass only for someone allowed it, and then the button says what it does.
+    const go = m.admin ? `<button class="btn mergego danger" data-act="merge-ask">Bypass rules and merge</button>`
+      : gate.auto_on ? `<button class="btn mergego" data-act="auto-ask">${autoVerb}</button>`
+      : `<button class="btn mergego muted" disabled>${verb}</button>`;
+    inner = `<div class="controls" style="align-items:center">${go}
+      ${gate.admin ? `<label class="chk msub"><input type="checkbox" id="merge-admin" ${m.admin ? "checked" : ""} style="flex:none"> bypass rules</label>` : ""}</div>`;
+  } else if (gate) {
+    inner = `<div class="controls"><button class="btn mergego" data-act="merge-ask">${verb}</button></div>`; // ready: nothing to bypass
   } else {
     inner = `<div class="controls" style="align-items:center"><button class="btn mergego ${m.admin ? "danger" : blocked ? "muted" : ""}" data-act="merge-ask">${verb}</button>
       <label class="chk msub"><input type="checkbox" id="merge-admin" ${m.admin ? "checked" : ""} style="flex:none"> bypass rules</label></div>`;
@@ -1540,6 +1566,7 @@ document.addEventListener("click", async (ev) => {
       if (from === base || from.startsWith(base + "/")) history.back(); else nav(base, true);
       break; }
     case "merge-ask": S.merge.confirm = true; S.merge.msg = null; renderMerge(r); break;
+    case "auto-ask": S.merge.confirm = "auto"; S.merge.msg = null; renderMerge(r); break;
     case "merge-cancel": S.merge.confirm = false; renderMerge(r); break;
     case "detach":
       if (S.detach !== `${r.task}/${r.pr}`) { S.detach = `${r.task}/${r.pr}`; S.prDrawn = null; render(); break; }
@@ -1551,10 +1578,11 @@ document.addEventListener("click", async (ev) => {
       try { await api("/api/update", { task: r.task, n: r.pr }); await new Promise((ok) => setTimeout(ok, 3000)); } catch (e) { S.updateMsg = { key: `${r.task}/${r.pr}`, text: e.message }; }
       S.prAt = 0; await tick(); break; // fetch it again: up to date now, or still behind
     }
-    case "merge-go": case "ready": {
+    case "merge-go": case "ready": case "auto-go": case "auto-off": {
       S.merge.busy = true; renderMerge(r);
       try {
-        await api(d.act === "ready" ? "/api/ready" : "/api/merge", { task: r.task, n: r.pr, admin: S.merge.admin });
+        const where = { ready: "/api/ready", "auto-go": "/api/automerge", "auto-off": "/api/automerge" }[d.act] ?? "/api/merge";
+        await api(where, { task: r.task, n: r.pr, admin: S.merge.admin, on: d.act === "auto-go" });
         S.merge = null; S.prAt = 0; // fetch it again: it is merged, or ready now
       } catch (e) { S.merge.busy = S.merge.confirm = false; S.merge.msg = e.message; } // back to the button, and the bypass box beside it
       await tick(); renderMerge(r); break;

@@ -290,6 +290,31 @@ def behind(url, pr):
     return int(out) if code == 0 and out.strip().isdigit() else None
 
 
+# What GitHub's own merge box goes by: whether it can merge now, whether this person may bypass the rules, and whether
+# auto-merge can be turned on or off (or is on). Not in gh pr view's fields, so asked of GitHub's GraphQL API.
+MERGE_GATE = ("query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){autoMergeAllowed pullRequest(number:$n){"
+              "mergeStateStatus viewerCanMergeAsAdmin viewerCanEnableAutoMerge viewerCanDisableAutoMerge autoMergeRequest{mergeMethod}}}}")
+
+
+def merge_gate(url):
+    """{state, admin, auto_on, auto_off, auto} for an open pull request, or None if GitHub couldn't say."""
+    u = urlparse(url)
+    parts = u.path.strip("/").split("/")
+    if len(parts) < 4:
+        return None
+    code, out, _ = run("gh", "api", "graphql", "--hostname", u.netloc, "-f", f"query={MERGE_GATE}",
+                       "-F", f"o={parts[0]}", "-F", f"r={parts[1]}", "-F", f"n={parts[3]}", timeout=30)
+    try:
+        repo = json.loads(out)["data"]["repository"]
+        p = repo["pullRequest"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    return {"state": p.get("mergeStateStatus"), "admin": bool(p.get("viewerCanMergeAsAdmin")),
+            "auto_on": bool(repo.get("autoMergeAllowed") and p.get("viewerCanEnableAutoMerge")),
+            "auto_off": bool(p.get("viewerCanDisableAutoMerge")),
+            "auto": (p.get("autoMergeRequest") or {}).get("mergeMethod")}
+
+
 def pull_request(url):
     with pr_lock:
         hit = pr_cache.get(url)
@@ -308,6 +333,7 @@ def pull_request(url):
     pr["diff_final"] = bool(code) and ("HTTP 406" in err or "maximum number" in err)
     pr["defaultBranch"] = default_branch(repo_of(url))
     pr["behind"] = behind(url, pr)
+    pr["gate"] = merge_gate(url) if pr.get("state") == "OPEN" else None
     if not pr["diff_error"] or pr["diff_final"]:
         with pr_lock:
             pr_cache[url] = (time.time(), pr)
@@ -735,14 +761,14 @@ class Handler(BaseHTTPRequestHandler):
                     extra = [str(body["pr"]), "--drop"]
                 code, out, err = run(DROVR, verb, t["id"], *extra, timeout=120)
                 return self.reply(200, {"ok": True}) if code == 0 else self.reply(400, {"error": err})
-            if path in ("/api/merge", "/api/ready", "/api/update"):
+            if path in ("/api/merge", "/api/ready", "/api/update", "/api/automerge"):
                 # You merging from your own page: the same message rules drovr follows, and the override only when you tick it.
                 t = task(str(body.get("task")))
                 known = next((p for p in (t or {}).get("prs") or [] if f"{p['url'].split('/')[4]}:{p['number']}" == str(body.get("n"))), None)
                 if not known:
                     return self.reply(404, {"error": "not one of this task's pull requests"})
                 url = known["url"]
-                if path == "/api/merge":  # a stacked PR merges after the one below it, onto the default branch, not into it
+                if path == "/api/merge" or (path == "/api/automerge" and body.get("on")):  # a stacked PR merges after the one below it, onto the default branch, not into it
                     code, base, err = run("gh", "pr", "view", url, "--json", "baseRefName", "-q", ".baseRefName", timeout=60)
                     if code:
                         return self.reply(400, {"error": err or "could not read its base"})
@@ -760,16 +786,20 @@ class Handler(BaseHTTPRequestHandler):
                         code, out, err = gh_api(url, f"pulls/{known['number']}/update-branch", "-X", "PUT", "-f", f"expected_head_sha={oid.strip()}")
                 elif path == "/api/ready":
                     code, out, err = run("gh", "pr", "ready", url, timeout=60)
+                elif path == "/api/automerge" and not body.get("on"):
+                    code, out, err = run("gh", "pr", "merge", url, "--disable-auto", timeout=60)
                 else:
                     code, out, err = run(DROVR, "set", "--json", timeout=15)
                     how = json.loads(out).get("method", "squash") if code == 0 else "squash"
                     cmd = ["gh", "pr", "merge", url, f"--{how}"]
+                    if path == "/api/automerge":  # GitHub merges it once its rules are met, as its own button does
+                        cmd.append("--auto")
                     if how != "rebase":  # a rebase keeps each commit's own message
                         code, title, err = run("gh", "pr", "view", url, "--json", "title", "-q", ".title", timeout=60)
                         if code:
                             return self.reply(400, {"error": err or "could not read its title"})
                         cmd += ["--subject", title.strip(), "--body", ""]
-                    if body.get("admin"):
+                    if body.get("admin") and path == "/api/merge":
                         cmd.append("--admin")
                     code, out, err = run(*cmd, timeout=180)
                 with pr_lock:
