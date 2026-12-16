@@ -1251,21 +1251,25 @@ function diffHtml(diff, cut) {
     // The lines the diff leaves out, before each part and after the last, can be shown (gap): not for a deleted file,
     // which the pull request no longer has.
     const gone = /^\+\+\+ \/dev\/null$/m.test(f);
-    let o = 0, n = 0;
+    let o = 0, n = 0, tail = 0;
     const rows = body.map((l) => {
       const h = l.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)/);
       if (h) {
         const from = n || 1, gap = gone || +h[2] <= from ? "" : gapRow(from, +h[2] - 1, +h[1] - +h[2]);
-        o = +h[1]; n = +h[2];
+        o = +h[1]; n = +h[2]; tail = 0;
         return `${gap}<div class="dl hunk"><span class="n"></span><span class="n"></span><span class="c">${esc(l)}</span></div>`;
       }
+      if (l.startsWith("\\")) tail = 0;
       if (l.startsWith("\\")) return `<div class="dl"><span class="n"></span><span class="n"></span><span class="c dim">${esc(l)}</span></div>`;
       const kind = l[0] === "+" ? "dla" : l[0] === "-" ? "dld" : "";
+      tail = kind ? 0 : tail + 1;
       const row = `<div class="dl ${kind}"><span class="n">${kind === "dla" ? "" : o}</span><span class="n">${kind === "dld" ? "" : n}</span><span class="c">${esc(l) || " "}</span></div>`;
       if (kind !== "dla") o++;
       if (kind !== "dld") n++;
       return row;
-    }).join("") + (gone || !n || /^--- \/dev\/null$/m.test(f) || (cut && fi === parts.length - 1) ? "" : gapRow(n, "", o - n)); // after the last part (a new file has none): up to the file's end, not known yet
+    // (Fewer than 3 unchanged lines after the last change, or git's "\ No newline", and the file has ended; a link or
+    // submodule isn't text to read on.)
+    }).join("") + (gone || !n || tail < 3 || /^--- \/dev\/null$/m.test(f) || /^(index \S+|new mode) 1[26]0000$/m.test(f) || (cut && fi === parts.length - 1) ? "" : gapRow(n, "", o - n)); // after the last part (a new file has none): up to the file's end, not known yet
     const bin = /^Binary files /m.test(f);
     return `<details class="dfile" data-path="${esc(path)}" ${body.length < 400 ? "open" : ""}><summary>${pathHtml(path)}<span class="da">+${add}</span><span class="dd">−${del}</span>${blocks(add, del)}<span class="tofiles" data-act="tofiles" title="back to the Files list">↑</span></summary>
       <div class="diff">${rows || `<div class="dl"><span class="n"></span><span class="n"></span><span class="c dim">${bin ? "Binary file" : "No text changes"}</span></div>`}</div></details>`;
