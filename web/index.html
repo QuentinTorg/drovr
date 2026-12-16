@@ -32,6 +32,9 @@
   header { display:flex; align-items:center; gap:8px; padding:12px 14px 8px; padding-top:max(12px, env(safe-area-inset-top)); background:var(--panel); }
   header h1 { flex:1; margin:0; font-size:17px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .scroll { flex:1; min-height:0; overflow-y:auto; -webkit-overflow-scrolling:touch; }
+  /* A chat's history slides sideways under the thumb to the next agent (see the swipe): the browser keeps the up and
+     down scrolling and leaves sideways moves to the page; a code block that scrolls sideways still does, being its own scroller. */
+  #chat { overflow-x:clip; } #chat .scroll:has(> .msgs) { touch-action:pan-y pinch-zoom; will-change:transform; }
   .pill { padding:4px 10px; border-radius:999px; font-size:13px; color:var(--accent); }
   .pill:hover, .pill:active { background:var(--hover); }
   .pill.on { background:var(--sel); color:var(--fg); }
@@ -1003,7 +1006,9 @@ function tickElapsed() {
   }
 }
 setInterval(tickElapsed, 1000);
+let swipe = null, swiped = 0; // a sideways swipe on the chat under way (see the pointer handlers at the end)
 function renderChat() {
+  if (swipe?.on) return; // not from under the thumb: the next look draws it
   // The picker shuts once its agent can't switch, or once the chat shows another: a choice goes to the one it was opened for.
   if (S.pick) {
     const r = route(), a = r && chatAgents(r).find((x) => x.role === shownRole(r)), m = a && S.models[modelKey(r, a)];
@@ -1101,6 +1106,16 @@ function renderChat() {
     const termTop = S.termEl?.scrollTop;
     $("#chat").innerHTML = html;
     S.chatHtml = html;
+    // Swiped to: it comes in from the side it was pulled from.
+    // With its messages, once they have loaded (kept out of sight until then, for up to a moment: it may have none).
+    if (S.slideIn && !S.chat.length && Date.now() - S.slideAt < 700) {
+      const sc = $("#chat .scroll"); if (sc) sc.style.visibility = "hidden"; // (shown by swipeEnd's timer if none come)
+    }
+    else if (S.slideIn) {
+      const sc = $("#chat .scroll"), from = S.slideIn;
+      S.slideIn = 0;
+      if (sc) { sc.style.transform = `translateX(${from * 100}%)`; sc.getBoundingClientRect(); sc.style.transition = "transform .18s ease-out"; sc.style.transform = ""; }
+    }
     tickElapsed();
     // The same terminal element as before, where it was scrolled to.
     const slot = $("#termslot");
@@ -2232,6 +2247,72 @@ document.addEventListener("click", (ev) => {
   if (!a || ev.metaKey || ev.ctrlKey || ev.shiftKey) return;
   ev.preventDefault(); nav(a.getAttribute("href"), false);
 }, true);
+// A sideways swipe on a chat's history goes to the next agent's chat, or the one before, as its tabs are ordered: the
+// history follows the thumb, and past a third of the way (or flicked) it slides off and the other slides in; let go
+// sooner and it comes back. Only on the history, not the box or the buttons, not in a terminal, and not from inside
+// something that scrolls sideways itself (a wide code block or table). At either end it only gives a little.
+function swipeTo(sw, dx) {
+  const r = route(), agents = r ? chatAgents(r) : [], i = agents.findIndex((a) => a.role === shownRole(r));
+  return i < 0 ? null : agents[i + (dx < 0 ? 1 : -1)] ?? null;
+}
+const swipeBack = (sw) => { sw.sc.style.transition = "transform .18s ease-out"; sw.sc.style.transform = ""; };
+document.addEventListener("pointerdown", (ev) => {
+  // Another finger (a pinch), or a touch iOS never ended: the one under way is let go of, back where it was.
+  if (swipe?.leaving) return;
+  if (swipe?.on) { swipeBack(swipe); swipe = null; renderChat(); return; }
+  swipe = null;
+  const sc = ev.pointerType === "touch" && !S.term && ev.target.closest?.("#chat .scroll");
+  const r = route();
+  // Not with images attached: going to another agent takes them off, too much for a slip of the thumb.
+  if (!sc || !sc.querySelector(":scope > .msgs") || !r || chatAgents(r).length < 2 || S.attach.length || String(getSelection() ?? "")) return;
+  for (let el = ev.target; el && el !== sc; el = el.parentElement)
+    if (el.scrollWidth > el.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(el).overflowX)) return;
+  swipe = { id: ev.pointerId, x: ev.clientX, y: ev.clientY, at: performance.now(), sc, on: false, dx: 0 };
+});
+document.addEventListener("pointermove", (ev) => {
+  const sw = swipe;
+  if (!sw || ev.pointerId !== sw.id) return;
+  const dx = ev.clientX - sw.x, dy = ev.clientY - sw.y;
+  if (sw.leaving) return;
+  if (!sw.on) {
+    if (String(getSelection() ?? "")) { swipe = null; return; } // a press that became a selection
+    if (Math.abs(dx) < 12) { if (Math.abs(dy) > 12) swipe = null; return; } // up or down: a scroll
+    if (Math.abs(dx) < 1.5 * Math.abs(dy)) { swipe = null; return; }
+    sw.on = true; sw.sc.style.transition = "none";
+  }
+  sw.dx = swipeTo(sw, dx) ? dx : dx * 0.2;
+  sw.sc.style.transform = `translateX(${sw.dx}px)`;
+});
+function swipeEnd(ev, cancelled) {
+  const sw = swipe;
+  if (!sw || ev.pointerId !== sw.id || sw.leaving) return;
+  swipe = null;
+  if (!sw.on) return;
+  swiped = Date.now();
+  // A flick counts from 80 px: less is too easily a slip while scrolling.
+  const dx = ev.clientX - sw.x, w = sw.sc.clientWidth, fast = Math.abs(dx) / Math.max(1, performance.now() - sw.at) > 0.5 && Math.abs(dx) > 80;
+  const to = cancelled ? null : swipeTo(sw, dx), r = route();
+  // Back where it was, and drawn again: a redraw asked for while it was under the thumb was skipped.
+  if (!to || !r || !(Math.abs(dx) > w / 3 || fast)) { swipeBack(sw); renderChat(); return; }
+  const side = dx < 0 ? -1 : 1;
+  sw.sc.style.transition = "transform .14s ease-in"; sw.sc.style.transform = `translateX(${side * w}px)`;
+  swipe = { ...sw, leaving: true }; // still not drawn again, until it is off the screen
+  setTimeout(() => {
+    swipe = null;
+    S.slideIn = -side; S.slideAt = Date.now();
+    // The keyboard goes: the chat isn't drawn again under it (see render), so the other would never slide in.
+    document.activeElement?.blur?.();
+    go(r.task, to.role);
+    // One with no messages slides in empty after a moment; and the slide never waits for a later chat, should this
+    // one not be drawn at all (you went on to the list, or a pull request).
+    clearTimeout(S.slideTimer);
+    S.slideTimer = setTimeout(() => { if (S.slideIn) { S.chatHtml = null; renderChat(); S.slideIn = 0; } }, 720);
+  }, 140);
+}
+document.addEventListener("pointerup", (ev) => swipeEnd(ev, false));
+document.addEventListener("pointercancel", (ev) => swipeEnd(ev, true));
+// The tap a swipe ends in is not one on the link or picture under the thumb.
+document.addEventListener("click", (ev) => { if (Date.now() - swiped < 350 && ev.target.closest?.("#chat .scroll")) { ev.preventDefault(); ev.stopPropagation(); } }, true);
 setInterval(() => { if (!document.hidden) tick(); }, 4000);
 setInterval(() => { if (!document.hidden && S.term) { syncStream(); loadScreen(); } }, 1500);
 document.addEventListener("visibilitychange", () => { syncStream(); if (!document.hidden) tick(); });
