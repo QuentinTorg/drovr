@@ -423,11 +423,21 @@ function prUrls(prs) {
   return Object.fromEntries(prs.filter((p) => n[p.number] === 1).map((p) => [String(p.number), p.url]));
 }
 
+// The task's pull request that "#599" or "repo#599" names: the only one with that number (in that repo). Null when there
+// is none, or no telling which.
+function namedPR(prs, repo, n) {
+  const ps = (prs ?? []).filter((p) => p.number === Number(n) && (!repo || repo === p.url.split("/pull/")[0].split("/").pop()));
+  return ps.length === 1 ? ps[0] : null;
+}
+
 // Plain text as Markdown with its links live: web addresses, and "#599" for the task's own pull requests.
 function linked(text, prs = []) {
-  const url = prUrls(prs);
+  const plain = (s) => s.replace(/[\\`*_[\]<>]/g, "\\$&");
   return (text ?? "").split(/(https?:\/\/[^\s)<>]*[^\s)<>.,;:!?'"])/).map((part, i) => i % 2 ? `<${part}>`
-    : part.replace(/[\\`*_[\]<>]/g, "\\$&").replace(/#(\d+)\b/g, (m, n) => (url[n] ? `[#${n}](${url[n]})` : m))).join("");
+    : part.split(/((?:[\w.-]+)?#\d+\b)/).map((x, j) => {
+      const [, repo, n] = j % 2 ? x.match(/^(.*)#(\d+)$/) : [], p = n && namedPR(prs, repo, n);
+      return p ? `[${plain(x)}](${p.url})` : plain(x);
+    }).join("")).join("");
 }
 
 // An agent's own Markdown, kept as it wrote it, with "#599" linked for the task's own pull requests.
@@ -1567,10 +1577,10 @@ export default class Tasks extends View {
         const parts = [];
         let at = 0;
         for (const m of fits.matchAll(/([\w.-]+)?#(\d+)\b/g)) {
-          const ps = (t.prs ?? []).filter((p) => p.number === Number(m[2]) && (!m[1] || m[1] === repoOf(p)));
-          if (ps.length !== 1 || /\d/.test(line[m.index + m[0].length] ?? "")) continue; // or the cut is inside the number
+          const p = namedPR(t.prs, m[1], m[2]);
+          if (!p || /\d/.test(line[m.index + m[0].length] ?? "")) continue; // or the cut is inside the number
           if (m.index > at) parts.push(line.slice(at, m.index));
-          parts.push({ text: m[0], p: ps[0], i: parts.length });
+          parts.push({ text: m[0], p, i: parts.length });
           at = m.index + m[0].length;
         }
         if (!parts.length) return line;
