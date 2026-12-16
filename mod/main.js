@@ -16,9 +16,10 @@ const ORDER = { error: 0, you: 1, waiting: 2, "": 3 };
 // ● needs you · ? an agent is asking (approval or question) · spinner: an agent is working
 // ○ a step waiting for the orchestrator · ! status failed · z parked · ✓ finished
 const MARK = { error: "!", you: "●", waiting: "○", parked: "z", "": "·" };
-// Turned by Herdr itself (.frames), never by a timer: every redraw of a mod redraws the whole window, on the thread
-// that also takes the keys, so a timer turning it twice a second slowed typing everywhere while any agent worked.
-const SPINNER = [..."⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"];
+// The same spinner as the bar under the chat (./header), so a working agent looks the same everywhere. Turned by Herdr
+// itself (.spin), never by a timer: every redraw of a mod redraws the whole window, on the thread that also takes the
+// keys, so a timer turning it twice a second slowed typing everywhere while any agent worked.
+const spinner = (size) => svg("mods/workspace-chrome/spinner.svg").size(size).flex_none().text_color(theme().working).spin(900);
 const working = (t) => /( working| finished)$/.test(t.doing ?? ""); // finished: a turn ended and the status is being read
 // Only a working agent spins; one that has just finished waits a few seconds for its summary, and spinning on through
 // that looked as if it was still at work.
@@ -567,7 +568,7 @@ export default class Tasks extends View {
       // even while an old list is still shown (drovr broken by an update, say, would otherwise go unnoticed).
       this.problem = answered === 0 && failed.length ? failed[0] : null;
       this.busy = false;
-      // Redraw only when something changed (see SPINNER for why that matters).
+      // Redraw only when something changed (see spinner for why that matters).
       // A task first heard of now starts as seen: only what comes in after this makes it bold.
       const looked = shared("drovr-seen") ?? {};
       const fresh = this.tasks.filter((t) => !(seenKey(t.on, t.id) in looked));
@@ -1468,8 +1469,8 @@ export default class Tasks extends View {
           h_flex().gap(6).items_center()
             // Filled while it has news you haven't opened, hollow once you have; green when only a merge is left.
             .child(((spin) => div().flex_none().w(10).text_color(t.mark === "error" ? c.blocked : st === "merge" || st === "done" ? c.done : mine || blocked(t) ? c.accent : c.dim)
-              // The spinner turns natively (see SPINNER): a timer redrawing the list for it redrew the whole window.
-              .when(spin, (el) => el.frames(SPINNER, 120))
+              // The spinner turns natively (see spinner): a timer redrawing the list for it redrew the whole window.
+              .when(spin, (el) => el.flex().items_center().child(spinner(10)))
               .when(!spin, (el) => el.child(t.mark === "error" || t.mark === "parked" ? MARK[t.mark]
                 : blocked(t) ? "?" : working(t) ? "…"
                 : st === "done" ? "✓" : mine ? (fresh ? "●" : "○") : MARK[t.mark] ?? "·")))(
@@ -1819,7 +1820,7 @@ export default class Tasks extends View {
               .child(div().text_color(c.accent).child("✦")).child(div().child("Orchestrator"))
               // As a task's row: the spinner while it works, ? while it asks something.
               .when(o?.state === "working" || o?.state === "blocked", (el) => el.child(div().flex_none().w(10)
-                .text_color(o.state === "blocked" ? c.blocked : c.muted).when(o.state === "blocked", (x) => x.child("?")).when(o.state !== "blocked", (x) => x.frames(SPINNER, 120))))))
+                .text_color(o.state === "blocked" ? c.blocked : c.muted).when(o.state === "blocked", (x) => x.child("?")).when(o.state !== "blocked", (x) => x.flex().items_center().child(spinner(10)))))))
             .when(shellsReady(m), (el) => el.child(h_flex().flex_none().overflow_hidden().rounded(6).border_1().border_color(c.border).bg(c.background).text_size(12).text_color(c.foreground)
               .child(h_flex().id(`drovr-shells-${on ?? "here"}`).px(8).py(4).gap(6).cursor_pointer().hover((x) => x.bg(c.hover))
                 .on_click((_e, cx) => this.shellClick(goShells, on, cx))
