@@ -476,12 +476,11 @@ function taskRow(t, showRepo) {
         // Three tiers. The one thing to do now, big; what the task may do on its own, as switches; the rare and
         // final, as small words at the end.
         const checkin = t.status?.flagged && / steps without you; continue\?/.test(s.ask ?? "");
-        // A parked adopted session still runs (parking only set it aside), so it comes back by Resume too.
-        const first = checkin ? ["continue", "Continue"] : !live || (t.adopted && t.mark === "parked") ? ["resume", "Resume"] : ["chat", "Open chat"];
+        const first = checkin ? ["continue", "Continue"] : !live || t.mark === "parked" ? ["resume", "Resume"] : ["chat", "Open chat"];
         const sw = (k, label) => `<button class="switch ${allow(k) ? "on" : ""}" data-act="allow" data-what="${k}" data-off="${allow(k) ? 1 : ""}" data-task="${esc(t.id)}"><i></i>${label}</button>`;
         return `<div class="controls primary"><button class="btn main" data-act="${first[0]}" data-task="${esc(t.id)}">${first[1]}</button>
           ${first[0] !== "chat" ? `<button class="btn" data-act="chat" data-task="${esc(t.id)}">Chat</button>` : ""}</div>
-        <div class="tiers"><span>${t.adopted ? "" /* nothing runs on its own on an adopted session */ : sw("review", "auto review") + sw("merge", "may merge")}</span>
+        <div class="tiers"><span>${sw("review", "auto review")}${sw("merge", "may merge")}</span>
           <span class="quiet">${live && t.mark !== "parked" ? `<button data-act="park" data-task="${esc(t.id)}">park</button>` : ""}<button class="bad" data-act="close?" data-task="${esc(t.id)}">close…</button></span></div>`;
       })()}
       ${S.confirm?.task === t.id ? `<div class="confirm">${esc(S.confirm.text)}
@@ -1792,7 +1791,7 @@ document.addEventListener("click", async (ev) => {
     case "sort": S.sort = localStorage.sort = d.sort; render(); break;
     case "older": S.older = !S.older; render(); break;
     case "tab": if (r.task === ":shells") nav(shellsHash(r.on, d.role), true); else go(r.task, d.role); break;
-    case "close?": S.confirm = { task: d.task, force: false, text: "Close? Ends its agents and removes its worktree." }; render(); break;
+    case "close?": S.confirm = { task: d.task, force: false, text: `Close? Ends its agents${S.tasks.find((t) => t.id === d.task)?.adopted ? "; its folder stays" : " and removes its worktree"}.` }; render(); break;
     case "cancel": S.confirm = null; render(); break;
     case "showdone": (S.doneShown ??= new Set()).has(d.task) ? S.doneShown.delete(d.task) : S.doneShown.add(d.task); render(); break;
     case "close": act({ verb: "close", task: d.task, force: !!d.force }, () => { S.confirm = null; S.open = null; }); break;

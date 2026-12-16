@@ -1589,7 +1589,7 @@ export default class Tasks extends View {
         .when(open && this.confirming === t.key, (el) => el.child(v_flex().ml(16).mt(4).p(6).gap(4).rounded(6).bg(c.hover)
           .child(div().text_size(11).text_color(c.foreground)
             .child(this.forceFor === t.key ? `${this.refusal ?? "It has unsaved work"}. Discard it?`
-              : "Close? Ends its agents and removes its worktree."))
+              : `Close? Ends its agents${t.adopted ? "; its folder stays" : " and removes its worktree"}.`))
           .child(h_flex().gap(4).flex_wrap()
             .child(word(`close-yes-${t.key}`, this.forceFor === t.key ? "discard and close" : "close", (cx) =>
               this.act(t, "close", cx, ...(this.forceFor === t.key ? ["--force"] : []))))
@@ -1600,8 +1600,7 @@ export default class Tasks extends View {
         .when(open, (el) => {
           const live = (t.agents ?? []).some((a) => !a.ended);
           const checkin = !!s.flagged && / steps without you; continue\?/.test(s.ask ?? "");
-          // A parked adopted session still runs (parking only set it aside), so it comes back by Resume too.
-          const step = checkin ? ["continue", "Continue"] : !live || (t.adopted && t.mark === "parked") ? ["resume", "Resume"] : null;
+          const step = checkin ? ["continue", "Continue"] : !live || t.mark === "parked" ? ["resume", "Resume"] : null;
           const toggle = (k, label) => {
             const on = (t.allow ?? []).includes(k);
             return h_flex().id(`allow-${k}-${t.key}`).gap(4).items_center().cursor_pointer().text_size(11)
@@ -1627,10 +1626,8 @@ export default class Tasks extends View {
                 .on_click((_e, cx) => { this.linked = Date.now(); cx.stop_propagation(); this.act(t, step[0], cx); })
                 .child(step[1]))))
             .child(h_flex().pl(16).pr(4).pt(4).gap(10).items_center()
-              // Nothing runs on its own on an adopted session: no switches for it.
-              .when(!t.adopted, (x) => x.child(toggle("review", "auto review")).child(toggle("merge", "may merge")))
+              .child(toggle("review", "auto review")).child(toggle("merge", "may merge"))
               .child(div().flex_1())
-              // An adopted session parks too: set aside in the list while it carries on, its status no longer read.
               .when(live && t.mark !== "parked", (x) => x.child(quiet(`park-${t.key}`, "park", c.dim, (cx) => this.act(t, "park", cx))))
               .child(quiet(`close-${t.key}`, "close…", c.blocked, (cx) => { this.confirming = t.key; this.forceFor = null; cx.notify(); })));
         });
