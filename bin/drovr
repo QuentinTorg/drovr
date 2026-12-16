@@ -2939,13 +2939,16 @@ def resume_after_boot():
     failed = []
     for task_id, role in dict.fromkeys(lost):  # one try per agent, though a role can have several old entries
         with contextlib.suppress(SystemExit):
-            if any(x["role"] == role and x["terminal"] in live and not x.get("ended") for x in load(task_id)["agents"]):
+            task = load(task_id)
+            if task.get("parked"):
+                continue  # parked since the boot: that is the later word
+            if any(x["role"] == role and x["terminal"] in live and not x.get("ended") for x in task["agents"]):
                 continue  # back already
         try:
             start_agent(load(task_id), role, None, resume=True)
             print(f"{task_id}: {role} resumed after the reboot", flush=True)
         except SystemExit as e:
-            failed.append((task_id, role))
+            failed.append((task_id, role))  # tried again later, unless it is parked by then
             print(e, file=sys.stderr, flush=True)
     tries = pending.get("tries", 0) + 1 if pending.get("boot") == now_boot else 1
     if failed and tries < 3:  # the watcher's next start tries these again
@@ -3097,7 +3100,10 @@ def cmd_resume(a):
             for x in [] if skip else list(task["agents"]):
                 if x.get("ended") and x.get("log"):
                     try:
-                        start_agent(load(task["id"]), x["role"], None, resume=True)
+                        task = load(task["id"])
+                        if task.get("parked"):
+                            break  # parked while these were starting: that is the later word
+                        start_agent(task, x["role"], None, resume=True)
                         print(f"{task['id']}: {x['role']} resumed")
                         with contextlib.suppress(Exception):
                             refresh(task["id"], False)
@@ -3107,6 +3113,7 @@ def cmd_resume(a):
     if not a.task:
         sys.exit("drovr: name a task, or use --all")
     task = load(a.task)
+    was_parked = task.get("parked")
     if not os.path.isdir(task["worktree"]):
         sys.exit(f"drovr: cannot resume '{task['id']}': its worktree is gone")
     role, running = a.role or "author", {x["role"] for x in task["agents"] if not x.get("ended")}
@@ -3132,7 +3139,7 @@ def cmd_resume(a):
     for r in others:  # one that cannot come back does not keep the rest away
         try:
             task = load(a.task)
-            if back and task.get("parked"):  # parked again while these were starting: that is the later word
+            if task.get("parked") not in (None, was_parked):  # parked while these were starting: that is the later word
                 sys.exit(f"drovr: {a.task} was parked meanwhile; not resuming its {r}")
             start_agent(task, r, None, resume=True)
             back.append(r)
