@@ -2197,14 +2197,9 @@ export default class Tasks extends View {
   }
 
   // The chat's width or text size changed, so every height did: measure them again. It lasts until the whole chat has
-  // been on screen in full for a moment (see redrawNear), however long that takes: it may be behind a terminal or a
-  // pull request now. Messages not in this chat's list (another agent's, hidden notes) are measured when they show.
-  measure() {
-    this.measuring = true;
-    this.fullAt = 0;
-    const now = new Set(this.drawn?.keys);
-    for (const k of this.itemH?.keys() ?? []) if (!now.has(k)) this.itemH.delete(k);
-  }
+  // been on screen in full for a moment, however long that takes: it may be behind a terminal or a pull request now.
+  // redrawNear ends it, and forgets the heights of messages not in the list then (another agent's, hidden notes).
+  measure() { this.measuring = true; this.fullAt = 0; }
 
   // Draw again when what is near has changed enough: an empty box is within half a screen of being seen, or far more
   // is drawn than needed (just opened, or just measured). Only for a chat on screen: no other draws its messages, and
@@ -2216,6 +2211,8 @@ export default class Tasks extends View {
       if (!this.fullAt) { cx.notify(); return; }
       if (Date.now() - this.fullAt < 400) return; // long messages reach their full height a moment after the first frame
       this.measuring = false;
+      const now = new Set(keys); // only these were measured: you may have picked another agent since it began
+      for (const k of this.itemH?.keys() ?? []) if (!now.has(k)) this.itemH.delete(k);
     }
     const now = this.near(keys), p = this.scroll, y = p.offset().y, vh = p.viewport_size().height;
     let at = 0, soon = false, spare = 0;
@@ -2232,7 +2229,7 @@ export default class Tasks extends View {
   messagesShow() { return !this.termView() && !(this.pr && this.prWide); }
 
   // Scroll to the newest message now and on the next few checks.
-  toEnd(times) { this.atEnd = false; this.settle = times; }
+  toEnd(times) { this.hold = null; this.atEnd = false; this.settle = times; }
 
   // The bar's Terminal view (./header), as against Chat: the box stays, so a message still goes in whole, images and
   // all, while you watch the agent's own screen. Typing straight into the terminal is the bar's "direct" instead.
@@ -2997,13 +2994,13 @@ export default class Tasks extends View {
     // Text of another size makes every message another height, as a new width does; so does the first time.
     const look = `${k}|${settings()?.font_family}|${settings()?.zoom}`;
     if (look !== this.look) { this.look = look; this.measure(); }
-    const drawn = this.near(itemKeys), was = this.mounted ?? new Map(), at = Date.now();
+    const drawn = this.near(itemKeys), was = (this.messagesShow() && this.mounted) || new Map(), at = Date.now();
     this.drawn = { keys: itemKeys, on: drawn };
     if (this.measuring && this.messagesShow()) this.fullAt ||= at;
     // When each message was put back in full. For its first moment it keeps at least the height it had as an empty box,
     // since a long one gets its full height only after the first frame, and what you read would jump.
-    this.mounted = new Map(itemKeys.flatMap((key, i) => (drawn[i] ? [[key, was.get(key) ?? at]] : [])));
-    const least = (key) => (!this.measuring && at - this.mounted.get(key) < 500 ? this.itemH.get(key) : null);
+    this.mounted = !this.messagesShow() ? null : new Map(itemKeys.flatMap((key, i) => (drawn[i] ? [[key, was.get(key) ?? at]] : [])));
+    const least = (key) => (this.mounted && !this.measuring && at - this.mounted.get(key) < 500 ? this.itemH.get(key) : null);
     const bubble = (m, i) => {
       // drovr's own note in a turn, such as "author's turn was interrupted": said as it is, not taken for a Working line.
       if (m.kind === "state" && m.text) return h_flex().pt(sz(12)).text_color(c.dim)
