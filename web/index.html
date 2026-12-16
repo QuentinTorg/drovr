@@ -86,6 +86,7 @@
   .tabs { display:flex; gap:4px; padding:0 10px 8px; background:var(--panel); overflow-x:auto; border-bottom:1px solid var(--line); }
   .tab { padding:6px 12px; border-radius:8px; font-size:14px; color:var(--muted); white-space:nowrap; }
   .tab.on { background:var(--sel); color:var(--fg); }
+  .tab .tabspin { display:inline-block; width:9px; height:9px; margin-left:6px; vertical-align:-1px; } /* the working strip's spinner, by the agent's name */
   .tab .st { font-size:11px; color:var(--dim); margin-left:4px; }
   .msgs { padding:8px 12px 12px; display:flex; flex-direction:column; }
   /* Every row at most the chat's width, breaking a long path, hash or link where it must: a working note or a status
@@ -1053,7 +1054,7 @@ function renderChat() {
   const html = `
     <header><button class="pill back" data-act="back">‹ Tasks</button><h1>${esc(shells ? `Shells · ${r.on ?? S.shells.find((m) => !m.on)?.name ?? "this computer"}` : r.task === "orchestrator" ? "Orchestrator" : t?.name ?? r.task)}</h1></header>
     <div class="tabs">
-      ${agents.map((a) => `<button class="tab ${a.role === role ? "on" : ""}" data-act="tab" data-role="${esc(a.role)}">${esc(a.label ?? a.role)}<span class="st">${esc(a.state ?? "")}</span></button>`).join("")}
+      ${agents.map((a) => `<button class="tab ${a.role === role ? "on" : ""}" data-act="tab" data-role="${esc(a.role)}">${esc(a.label ?? a.role)}${a.state === "working" ? `<span class="spin tabspin"></span>` : `<span class="st">${esc(a.state ?? "")}</span>`}</button>`).join("")}
       ${shells ? `<button class="tab" data-act="newshell" data-on="${esc(r.on ?? "")}" title="a new shell"${S.opening ? " disabled" : ""}>+</button>`
         : ""}
       <span style="flex:1"></span>${S.term ? "" : `<button class="tab ${S.notes ? "on" : ""}" data-act="notes" title="working notes">notes</button>`}
