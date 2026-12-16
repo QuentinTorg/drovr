@@ -519,6 +519,7 @@ function renderList() {
   const shellBtn = (m) => `<span class="shellbtn ${route()?.task === ":shells" && route().on === (m.on ?? null) ? "sel" : ""}"><button data-act="shells" data-on="${esc(m.on ?? "")}"><span class="mono">&gt;_</span> Shells</button><button data-act="newshell" data-on="${esc(m.on ?? "")}" aria-label="a new shell"${S.opening ? " disabled" : ""}>+</button></span>`;
   const html = `
     <header><h1>Tasks</h1></header>
+    ${S.outbox.filter((o) => o.state === "failed").map((o) => `<button class="orch" data-act="out-open" data-id="${o.id}"><span class="bad" style="color:var(--bad)">not sent</span><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(o.role)}${o.task === "orchestrator" ? "" : ` · ${esc(o.task)}`}: ${esc(o.shown)}</span></button>`).join("")}
     <div class="bar launch" style="padding-top:0">
       <button class="orch ${route()?.task === "orchestrator" ? "sel" : ""}" data-act="orch">✦ <span style="flex:1">Orchestrator</span>
         <span style="font-size:12px;color:var(--dim)">${o.live ? esc(o.state ?? "") : "not running"}</span></button>
@@ -887,8 +888,7 @@ function typeText(text) {
 const ZW = "\u200b";
 function resetBox(box) { box.value = ZW; box.setSelectionRange(1, 1); }
 
-// A send button as it stands: while a message goes, all of them greyed and the tapped one saying so. Drawn into the
-// chat, not only set on the button, so a redraw while it goes (a poll with new messages) doesn't bring back a live one.
+// A send button. Never held while a message goes: that waits in the outbox, shown in the chat (see pump).
 const sendBtn = (cls, value, label, extra = "") => `<button class="${cls}" type="submit"${value ? ` value="${value}"` : ""}${extra}>${label}</button>`;
 
 // ---------- the agent's model and effort, switched in the same conversation ----------
@@ -1049,9 +1049,8 @@ function renderChat() {
       <div data-act="held-edit" data-n="${n}">${esc(text)}</div></div>`).join("");
   // Messages on their way (see the outbox): shown at once where they will land, and one that failed says so, with
   // the ways on from there.
-  const going = S.outbox.filter((o) => agent && o.task === r.task && o.to === agent.terminal).map((o) => `<div class="who mine">${o.state === "failed" ? `<span class="bad">not sent: ${esc(o.err)}</span>` : "sending…"}</div>
-      <div class="bub mine held">${o.state === "failed" ? `<div class="heldbar"><button class="pill" data-act="out-retry" data-id="${o.id}">send again</button><button class="pill" data-act="out-edit" data-id="${o.id}">edit</button><button class="pill" data-act="out-drop" data-id="${o.id}">×</button></div>` : ""}
-      <div>${esc(o.shown)}</div></div>`).join("");
+  // In any chat that shows that terminal: the orchestrator's is reached from every task.
+  const going = S.outbox.filter((o) => agent && o.to === agent.terminal && (o.task === r.task || agent.role === "orchestrator")).map(outHtml).join("");
   const scroller = $("#chat .scroll");
   const atEnd = !scroller || scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 60;
   const draft = $("#box")?.value ?? "";
@@ -1700,13 +1699,18 @@ document.addEventListener("click", async (ev) => {
       URL.revokeObjectURL(a?.url); S.attach.splice(Number(d.i), 1); renderChat(); break;
     }
     case "out-retry": { const o = S.outbox.find((x) => x.id === Number(d.id)); if (o) { o.state = "going"; o.err = null; S.chatHtml = null; renderChat(); pump(); } break; }
-    case "out-drop": S.outbox = S.outbox.filter((x) => x.id !== Number(d.id)); S.chatHtml = null; renderChat(); break;
-    case "out-edit": { // back into the box to change, as a held one's text; its images come back with it
-      const o = S.outbox.find((x) => x.id === Number(d.id)), box = $("#box");
-      if (!o || !box || box.value.trim()) break; // not over what you are writing now
+    case "out-drop": {
+      const o = S.outbox.find((x) => x.id === Number(d.id));
+      o?.atts.forEach((a) => URL.revokeObjectURL(a.url));
+      S.outbox = S.outbox.filter((x) => x !== o); S.chatHtml = null; render(); renderChat(); break;
+    }
+    case "out-open": { const o = S.outbox.find((x) => x.id === Number(d.id)); if (o) go(o.task, o.role); break; }
+    case "out-edit": { // back into the box to change, after what you are writing now; its images come back with it
+      const o = S.outbox.find((x) => x.id === Number(d.id)), was = ($("#box")?.value ?? "").replaceAll(ZW, "").trim();
+      if (!o || !$("#box")) break;
       S.outbox = S.outbox.filter((x) => x !== o); S.attach.push(...o.atts);
-      S.chatHtml = null; renderChat();
-      const now = $("#box"); if (now) { now.value = o.typed; grow(now); now.focus(); }
+      S.chatHtml = null; render(); renderChat();
+      const now = $("#box"); if (now) { now.value = was ? `${was}\n${o.typed}` : o.typed; grow(now); now.focus(); }
       break;
     }
     case "direct": S.direct = !!d.on; S.mod = null; S.err = null; renderChat(); $("#box")?.focus(); break;
@@ -1964,14 +1968,35 @@ async function boxText(always) {
 
 // The outbox: what Send took, until the computer has it. One at a time, in the order sent; one that fails stays, said
 // so, and the ones after it still go (it may have gone in before the computer gave up, so it goes again only when you say).
-let outId = 0, pumping = false;
-async function pump() {
-  if (pumping) return;
-  pumping = true;
-  for (let o; (o = S.outbox.find((x) => x.state === "going"));) {
+let outId = 0;
+const lanes = new Set(); // terminals being sent to: each takes its own in order, and a slow one holds up no other
+const outHtml = (o) => `<div class="out" data-out="${o.id}"><div class="who mine">${o.state === "failed" ? `<span class="bad">not sent: ${esc(o.err)}</span>` : o.state === "sent" ? "sent" : "sending…"}</div>
+      <div class="bub mine held">${o.state === "failed" ? `<div class="heldbar"><button class="pill" data-act="out-retry" data-id="${o.id}">send again</button><button class="pill" data-act="out-edit" data-id="${o.id}">edit</button><button class="pill" data-act="out-drop" data-id="${o.id}">×</button></div>` : ""}
+      <div>${esc(o.shown)}</div></div></div>`;
+// How one stands, shown: while you type, only its own bubble is changed. Drawing the chat again would put a new box
+// under the keyboard, and iOS keeps a word it is still correcting, or dictating, out of the old one's value.
+function outShow(o) {
+  S.chatHtml = null; // the whole chat, the next time it may be drawn
+  if (!typing()) return renderChat();
+  const el = document.querySelector(`#chat .out[data-out="${o.id}"]`);
+  if (el) el.outerHTML = outHtml(o);
+}
+function pump() { for (const to of new Set(S.outbox.filter((x) => x.state === "going").map((x) => x.to))) lane(to); }
+async function lane(to) {
+  if (lanes.has(to)) return;
+  lanes.add(to);
+  for (let o; (o = S.outbox.find((x) => x.state === "going" && x.to === to));) {
     try {
-      // Attached images go as their paths on the computer, one per line, which agents open as images.
-      const paths = await Promise.all(o.atts.map((a) => a.done));
+      // Attached images go as their paths on the computer, one per line, which agents open as images. One that could
+      // not be uploaded is taken off, marker and all, so sending again goes without it.
+      const got = await Promise.allSettled(o.atts.map((a) => a.done));
+      if (got.some((g) => g.status === "rejected")) {
+        o.atts.forEach((a, i) => { if (got[i].status === "rejected") { o.typed = unmark(o.typed, a.mark); o.shown = o.shown.replace("[image]", "").trim() || "(no text)"; URL.revokeObjectURL(a.url); } });
+        o.atts = o.atts.filter((a, i) => got[i].status === "fulfilled");
+        throw new Error("an image could not be uploaded and was taken off");
+      }
+      if (!o.typed.trim() && !o.atts.length) throw new Error("nothing left to send");
+      const paths = got.map((g) => g.value);
       // Each where its marker is; any whose marker was typed over, at the end, as before.
       let text = o.typed;
       const rest = [];
@@ -1984,13 +2009,17 @@ async function pump() {
       text = [text.trim(), ...rest].filter(Boolean).join("\n");
       await api("/api/send", { task: o.task === "orchestrator" ? null : o.task, to: o.to, text, hold: o.hold });
       o.atts.forEach((a) => URL.revokeObjectURL(a.url));
-      await tick().catch(() => {}); // the chat with it in, before its "sending…" copy goes
+      o.state = "sent";
+      await tick().catch(() => {}); // the chat with it in, before its own copy here goes
       S.outbox = S.outbox.filter((x) => x !== o);
     } catch (e) { o.state = "failed"; o.err = e.message; }
-    S.jump = true; S.chatHtml = null; // drawn again, even while the box keeps the keyboard up
-    await tick().catch(() => {}); if (typing()) renderChat();
+    // To the end only in the chat it was sent from: not pulled there from another, or from a pull request.
+    const r = route();
+    if (r && r.task === o.task && !r.pr && !typing()) S.jump = true;
+    outShow(o);
+    if (o.state === "failed") render(); // the task list says so too (see the list)
   }
-  pumping = false;
+  lanes.delete(to);
 }
 
 document.addEventListener("submit", async (ev) => {
@@ -2024,7 +2053,7 @@ document.addEventListener("submit", async (ev) => {
     for (const a of atts) shown = shown.replace(a.mark, "[image]");
     // The plain Send (shown while the agent was idle) has no value: it follows the default, as Enter does. The
     // buttons are drawn when typing starts, so the agent may be working by the time it is tapped.
-    S.outbox.push({ id: ++outId, task: r.task, to: agent.terminal, typed, atts, shown: shown || `${atts.length} image${atts.length > 1 ? "s" : ""}`,
+    S.outbox.push({ id: ++outId, task: r.task, role: agent.role, to: agent.terminal, typed, atts, shown: shown || `${atts.length} image${atts.length > 1 ? "s" : ""}`,
       hold: hold ? hold === "wait" : agent.role === "orchestrator", state: "going" });
     const box = $("#box");
     if (box) { box.value = ""; grow(box); box.blur(); }
