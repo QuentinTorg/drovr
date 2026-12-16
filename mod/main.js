@@ -1625,11 +1625,12 @@ export default class Tasks extends View {
                 .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
                 .on_click((_e, cx) => { this.linked = Date.now(); cx.stop_propagation(); this.act(t, step[0], cx); })
                 .child(step[1]))))
-            .child(h_flex().pl(16).pr(4).pt(4).gap(10).items_center()
-              .child(toggle("review", "auto review")).child(toggle("merge", "may merge"))
-              .child(div().flex_1())
-              .when(live && t.mark !== "parked", (x) => x.child(quiet(`park-${t.key}`, "park", c.dim, (cx) => this.act(t, "park", cx))))
-              .child(quiet(`close-${t.key}`, "close…", c.blocked, (cx) => { this.confirming = t.key; this.forceFor = null; cx.notify(); })));
+            // In a narrow sidebar the words go to a line of their own, not off its edge.
+            .child(h_flex().pl(16).pr(4).pt(4).gap_x(10).gap_y(4).flex_wrap().items_center()
+              .child(h_flex().flex_none().gap(10).items_center().child(toggle("review", "auto review")).child(toggle("merge", "may merge")))
+              .child(h_flex().flex_none().ml_auto().gap(10).items_center()
+                .when(live && t.mark !== "parked", (x) => x.child(quiet(`park-${t.key}`, "park", c.dim, (cx) => this.act(t, "park", cx))))
+                .child(quiet(`close-${t.key}`, "close…", c.blocked, (cx) => { this.confirming = t.key; this.forceFor = null; cx.notify(); }))));
         });
     };
 
