@@ -724,6 +724,8 @@ export default class Tasks extends View {
     const byTab = {};
     for (const p of panes()) (byTab[p.tab] ??= []).push(p);
     this.tried ??= new Set();
+    // Gone: a task resumed later gets a tab with the same id, to be closed in its turn.
+    for (const id of this.tried) if (!all.some((s) => s.tabs.some((x) => x.id === id))) this.tried.delete(id);
     const left = new Map(all.map((s) => [s.id, s.tabs.length])); // counted down as tabs close: two ended in one space leave one
     for (const [tab, ps] of Object.entries(byTab)) {
       if (this.tried.has(tab) || !ps.every((p) => p.mod === "drovr" && p.name === CHAT)) continue;
@@ -2134,6 +2136,7 @@ export default class Tasks extends View {
     // and so the whole window, on the thread that takes the keys. Dictation types for many seconds on end, and a save
     // each second slowed it. close() keeps it whatever, before a reinstall.
     cx.timer.every(1000, () => {
+      this.nameSelf();
       const now = this.input.value();
       if (now !== this.lastSeen) { this.lastSeen = now; this.quietSince = Date.now(); return; }
       if (Date.now() - (this.quietSince ?? 0) >= 1500) this.keepDraft();
@@ -2235,6 +2238,18 @@ export default class Tasks extends View {
     if (this.view.popout) return null;
     const ours = panes().filter((p) => p.tab === this.view.tab && p.mod === "drovr");
     return ours.find((p) => p.name === CHAT) ?? ours[0];
+  }
+
+  // A chat pane with no name gets its name: one made before panes were named, or whose naming failed. Without it, its
+  // tab was never closed once the task's agents ended (see name()), and a closed task's tab stayed for good.
+  // Until it takes: its machine's layout may not be ready yet, which throws; one that is accepted yet doesn't show is
+  // given up after a few. A name someone gave it stays.
+  nameSelf() {
+    if (this.nameTries > 10) return;
+    const me = this.mine();
+    if (!me) return;
+    if (me.name) { this.nameTries = Infinity; return; }
+    try { run("pane.rename", { pane: me.pane, name: CHAT }); this.nameTries = (this.nameTries ?? 0) + 1; } catch {}
   }
 
   // Outside the drovr layout there is no bar under the panes: the chat's own header switches instead (see render).
