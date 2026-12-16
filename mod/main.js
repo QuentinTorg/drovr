@@ -1557,6 +1557,30 @@ export default class Tasks extends View {
       const seen = open ? "" : line.slice(0, Math.max(0, Math.floor(((this.width ?? 280) - 16 - 20) / 6.7) - 1));
       const said = [...seen.matchAll(/([\w.-]+)?#(\d+)/g)].map((m) => ({ repo: m[1], n: Number(m[2]) }));
       const named = (p) => said.some((x) => x.n === p.number && (!x.repo || x.repo === repoOf(p)));
+      // The line with the numbers in it as links, like the summary's. Folded it is cut at the row's width, which Markdown
+      // can't be: there it is laid out in pieces, linking only the numbers that show; what follows the last is cut.
+      // A number two of its repos share is left as text, as there is no telling which is meant.
+      const lineOf = () => {
+        if (open) return TextView.markdown(`line-${t.key}`, linked(line, t.prs)).on_link_click((url, cx) => { this.linked = Date.now(); cx.stop_propagation(); beside(t, url, cx); });
+        // Nearer to what really fits (5.8 px a character) than `seen`, which errs short so that no number goes missing.
+        const fits = line.slice(0, Math.max(0, Math.floor(((this.width ?? 280) - 16 - 20) / 5.8)));
+        const parts = [];
+        let at = 0;
+        for (const m of fits.matchAll(/([\w.-]+)?#(\d+)\b/g)) {
+          const ps = (t.prs ?? []).filter((p) => p.number === Number(m[2]) && (!m[1] || m[1] === repoOf(p)));
+          if (ps.length !== 1 || /\d/.test(line[m.index + m[0].length] ?? "")) continue; // or the cut is inside the number
+          if (m.index > at) parts.push(line.slice(at, m.index));
+          parts.push({ text: m[0], p: ps[0], i: parts.length });
+          at = m.index + m[0].length;
+        }
+        if (!parts.length) return line;
+        const keep = (text) => text.replace(/^ | $/g, "\u00a0"); // a piece's own outer space would be dropped
+        return h_flex().w_full().overflow_hidden().whitespace_nowrap()
+          .children(parts.map((x) => (typeof x === "string" ? div().flex_none().child(keep(x))
+            : div().id(`line-${t.key}-${x.i}`).flex_none().cursor_pointer().text_color(c.accent).hover((el) => el.underline())
+              .on_click((_e, cx) => { this.linked = Date.now(); cx.stop_propagation(); beside(t, x.p.url, cx); }).child(x.text))))
+          .when(at < line.length, (el) => el.child(div().flex_1().min_w(0).truncate().child(keep(line.slice(at)))));
+      };
       // Open: its open PRs, and the merged and closed ones folded into one count (a long task had a hundred, struck
       // through) that opens them. Shut: only the open ones the line doesn't already name, or that are in trouble.
       const done = open ? (t.prs ?? []).filter((p) => !OPEN(p)) : [];
@@ -1597,7 +1621,7 @@ export default class Tasks extends View {
             .when(!!t.on && machinesShown, (el) => el.child(onMachine(t.on))))
         .child(div().id(`ask-${t.key}`).pl(16).text_size(11.5).text_color(c.dim).when(!open, (el) => el.truncate())
           .when(!t.error && !!s.ask && brief(s.ask) !== s.ask, (el) => el.tooltip(String(s.ask)))
-          .child(line))
+          .child(lineOf()))
         .when(!open && prs.length > 0 && !oneLine(t, prs), (el) => el.child(h_flex().pl(16).pt(2).child(dots(prs))))
         .when((prs.length > 0 && (open || oneLine(t, prs))) || !!doneWord, (el) => el.child(h_flex().pl(16).gap_x(10).gap_y(2).flex_wrap().items_center()
           .children(prs.map((p) => pr(t, p))).when(!!doneWord, (x) => x.child(doneWord))))
