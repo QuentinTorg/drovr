@@ -34,7 +34,7 @@
   .scroll { flex:1; min-height:0; overflow-y:auto; -webkit-overflow-scrolling:touch; }
   /* A chat's history slides sideways under the thumb to the next agent (see the swipe): the browser keeps the up and
      down scrolling and leaves sideways moves to the page; a code block that scrolls sideways still does, being its own scroller. */
-  #chat { overflow-x:clip; } #chat .scroll:has(> .msgs) { touch-action:pan-y pinch-zoom; will-change:transform; }
+  #chat { overflow-x:clip; position:relative; } #chat .scroll:has(> .msgs) { touch-action:pan-y pinch-zoom; will-change:transform; }
   .swipepane { z-index:1; overflow:hidden; background:var(--bg); pointer-events:none; will-change:transform; }
   .pill { padding:4px 10px; border-radius:999px; font-size:13px; color:var(--accent); }
   .pill:hover, .pill:active { background:var(--hover); }
@@ -1623,12 +1623,14 @@ async function loadChat() {
   try {
     const turns = await api(`/api/chat?task=${encodeURIComponent(key)}`);
     S.chats[key] = turns; S.chatsAt[key] = Date.now();
+    for (const k of Object.keys(S.chats)) if (k !== "orchestrator" && k !== key && !S.tasks.some((t) => t.id === k)) { delete S.chats[k]; delete S.chatsAt[k]; } // closed tasks' chats
     // The chat a swipe or a tab would show next, when it is another one (a task's agents share theirs; the
     // orchestrator has its own): kept at hand, a little behind, so it is there at once.
     const other = key === "orchestrator" ? (r.task !== "orchestrator" ? r.task : null) : "orchestrator";
     if (other && Date.now() - (S.chatsAt[other] ?? 0) > 12000) {
       S.chatsAt[other] = Date.now();
-      api(`/api/chat?task=${encodeURIComponent(other)}`).then((x) => { S.chats[other] = x; }).catch(() => {});
+      const asked = S.chatsAt[other];
+      api(`/api/chat?task=${encodeURIComponent(other)}`).then((x) => { if (S.chatsAt[other] === asked) S.chats[other] = x; }).catch(() => {}); // not over a newer look
     }
     const now = route();
     if (!now || key !== chatKey(now)) return;
@@ -2237,7 +2239,7 @@ document.addEventListener("paste", (ev) => {
 function arrived() {
   const r = route(), key = r && inChat(r) && r.task !== ":shells" ? chatKey(r) : null;
   if (!key || !S.chats[key]) return [];
-  if (S.chatKey !== key) S.jump = true;
+  S.jump = true; // at its newest messages, not where the view left (another agent's chat, a pull request) was scrolled to
   S.chatKey = key;
   return S.chats[key];
 }
@@ -2278,9 +2280,10 @@ function swipePane(sw, side) {
   const r = route(), to = swipeTo(sw, -side);
   if (!to) return null;
   const turns = S.chats[r.task === "orchestrator" || to.role === "orchestrator" ? "orchestrator" : r.task];
-  const at = sw.sc.getBoundingClientRect(), el = document.createElement("div");
+  // Inside the chat's own area, which cuts it off at its edge: beside a task list on a wide screen, it isn't drawn over that.
+  const sc = sw.sc, el = document.createElement("div");
   el.className = "scroll swipepane";
-  el.style.cssText = `position:fixed;left:${at.left}px;top:${at.top}px;width:${at.width}px;height:${at.height}px;transform:translateX(${side * (at.width + SWIPE_GAP)}px)`;
+  el.style.cssText = `position:absolute;left:${sc.offsetLeft}px;top:${sc.offsetTop}px;width:${sc.offsetWidth}px;height:${sc.offsetHeight}px;transform:translateX(${side * (sc.offsetWidth + SWIPE_GAP)}px)`;
   el.innerHTML = `<div class="msgs">${turns ? historyHtml(r, to.role, turns) : `<div class="state">${esc(to.role)}</div>`}</div>`;
   $("#chat").append(el);
   el.scrollTop = el.scrollHeight;
@@ -2328,7 +2331,7 @@ function swipeEnd(ev, cancelled) {
   if (!sw.on) return;
   swiped = Date.now();
   // How fast the thumb was going as it left (over its last moves, px a ms), and where that would carry the chat.
-  const [t0, d0] = sw.trail[0] ?? [0, 0], [t1, d1] = sw.trail.at(-1) ?? [0, 0];
+  const [t0, d0] = sw.trail[0] ?? [0, 0], [t1, d1] = sw.trail[sw.trail.length - 1] ?? [0, 0]; // not .at(): older phones
   const v = t1 - t0 > 0 && performance.now() - t1 < 80 ? (d1 - d0) / (t1 - t0) : 0;
   const w = sw.sc.clientWidth + SWIPE_GAP, carried = sw.dx + v * 180;
   const side = carried < 0 ? -1 : 1, pane = side < 0 ? sw.after : sw.before, r = route();
@@ -2336,12 +2339,14 @@ function swipeEnd(ev, cancelled) {
   // The rest of the way at about the speed it had, within what still reads as one movement.
   const left = to ? w - Math.abs(sw.dx) : Math.abs(sw.dx), ms = Math.round(Math.min(420, Math.max(200, left / Math.max(Math.abs(v), 0.9) * 1.6)));
   swipe = { ...sw, leaving: true }; // not drawn again, and no new swipe, until it is in place
+  const from = location.hash;
   swipeMove(sw, to ? side * w : 0, `transform ${ms}ms ${SWIPE_EASE}`);
   setTimeout(() => {
     swipe = null;
     // In place: the chat shown is now that one, drawn where its copy was (from what is at hand, so nothing blinks),
     // at its newest messages as the copy was. The copies go with the redraw, or here when the chat came back.
-    if (to) { S.jump = true; go(r.task, to.role); }
+    // Unless you went elsewhere while it glided (back, the list, a tab): then only tidied up.
+    if (to && location.hash === from) { S.jump = true; go(r.task, to.role); }
     else { swipeDrop(sw); renderChat(); }
     document.querySelectorAll(".swipepane").forEach((el) => el.remove());
   }, ms + 20);
