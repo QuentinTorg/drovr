@@ -726,9 +726,12 @@ export default class Tasks extends View {
     this.tried ??= new Set();
     // Gone: a task resumed later gets a tab with the same id, to be closed in its turn.
     for (const id of this.tried) if (!all.some((s) => s.tabs.some((x) => x.id === id))) this.tried.delete(id);
+    // A chat names its own pane, but one not shown since Herdr or the panel started isn't running, and can't. In a tab
+    // drovr made for a task (by its id; on another machine, after that machine's name) it is told by that instead.
+    const ours = (tab) => /^([^/]+\/)?drovr-/.test(tab);
     const left = new Map(all.map((s) => [s.id, s.tabs.length])); // counted down as tabs close: two ended in one space leave one
     for (const [tab, ps] of Object.entries(byTab)) {
-      if (this.tried.has(tab) || !ps.every((p) => p.mod === "drovr" && p.name === CHAT)) continue;
+      if (this.tried.has(tab) || !ps.every((p) => p.mod === "drovr" && (p.name === CHAT || !p.name && ours(tab)))) continue;
       const space = all.find((s) => s.tabs.some((x) => x.id === tab))?.id;
       if (!space || left.get(space) <= 1) continue;
       try { run("tab.close", { id: tab }); } catch { continue; } // not ready yet (a machine still connecting): next time
