@@ -1171,7 +1171,8 @@ function diffPath(f) {
     }
     return new TextDecoder().decode(new Uint8Array(bytes));
   };
-  const side = (pre) => { const m = f.match(new RegExp(`^${pre} ("?)[ab]/(.*)$`, "m")); return m ? unq(m[1] + m[2]) : null; };
+  // (Git ends an unquoted path with a space in it with a tab there.)
+  const side = (pre) => { const m = f.match(new RegExp(`^${pre} ("?)[ab]/(.*)$`, "m")); return m ? unq(m[1] ? m[1] + m[2] : m[2].replace(/\t$/, "")) : null; };
   const plus = side("\\+\\+\\+"), minus = side("---"), to = f.match(/^rename to (.*)$/m)?.[1];
   if (plus) return plus;
   if (to) return unq(to);
