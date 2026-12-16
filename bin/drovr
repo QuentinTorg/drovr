@@ -4,7 +4,7 @@
 One file per task in the state folder. Everything else (viewer, orchestrator)
 only reads those files. No dependencies beyond Python and the hc and codex CLIs (claude too, for Claude agents).
 """
-import argparse, contextlib, errno, fcntl, functools, glob, json, os, re, shlex, shutil, subprocess, sys, tempfile, time, urllib.parse, uuid
+import argparse, contextlib, errno, fcntl, functools, glob, json, os, re, shlex, shutil, signal, subprocess, sys, tempfile, time, urllib.parse, uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -465,6 +465,12 @@ def record_trust(repo):
     return f"{path} kept changing or could not be read"
 
 
+def process_started(pid):
+    ticks = int(open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[19])
+    booted = time.time() - float(open("/proc/uptime").read().split()[0])
+    return booted + ticks / os.sysconf("SC_CLK_TCK")
+
+
 def claude_session(pid, since=None):
     """The session a running Claude Code process has now (it notes its pid and session id), or None. With `since`
     (when drovr first saw the process), a process started after that is another one that got the same pid."""
@@ -472,24 +478,96 @@ def claude_session(pid, since=None):
         return None
     if since:
         with contextlib.suppress(OSError, ValueError, IndexError):
-            ticks = int(open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[19])
-            booted = time.time() - float(open("/proc/uptime").read().split()[0])
-            if booted + ticks / os.sysconf("SC_CLK_TCK") > since + 5:
+            if process_started(pid) > since + 5:
                 return None
     return (read_json(HOME / ".claude/sessions" / f"{pid}.json") or {}).get("sessionId")
 
 
-def claude_in(pid):
-    """The Claude Code process at or under a terminal's process, if one is running there."""
+def is_codex(pid):
+    with contextlib.suppress(OSError):
+        return open(f"/proc/{pid}/comm").read().strip() == "codex"
+    return False
+
+
+UUID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+
+
+def resumed_id(pid):
+    """The session a Codex process was started on with `codex resume <id>`, if it was."""
+    args = process_args(pid)
+    return next((x for x in args[args.index("resume"):] if UUID.fullmatch(x)), None) if "resume" in args else None
+
+
+def process_args(pid):
+    with contextlib.suppress(OSError):
+        return open(f"/proc/{pid}/cmdline", errors="replace").read().split("\0")
+    return []
+
+
+def session_open(kind, sid):
+    """Whether a session is open somewhere on this computer now. For Codex, only one opened by its id can be told."""
+    if kind == "claude":
+        return claude_running(sid)
+    return any(resumed_id(p) == sid for p in filter(str.isdigit, os.listdir("/proc")) if is_codex(p))
+
+
+def claude_running(sid):
+    """Whether a Claude Code process has this session open now. Its notes outlive it (a reboot leaves them all), so
+    the process must also be as old as the note."""
+    for f in glob.glob(str(HOME / ".claude/sessions/*.json")):
+        note = read_json(Path(f)) or {}
+        if note.get("sessionId") == sid and claude_session(note.get("pid"), (note.get("startedAt") or 0) / 1000) == sid:
+            return True
+    return False
+
+
+def process_in(pid, wanted):
+    """The first process at or under a terminal's process that `wanted` says yes to."""
     todo = [pid]
     while todo:
         p = todo.pop()
-        if (HOME / ".claude/sessions" / f"{p}.json").exists():
+        if wanted(p):
             return p
         for kids in glob.glob(f"/proc/{p}/task/*/children"):
             with contextlib.suppress(OSError):
                 todo += [int(x) for x in open(kids).read().split()]
     return None
+
+
+def claude_in(pid):
+    """The Claude Code process at or under a terminal's process, if one is running there."""
+    return process_in(pid, lambda p: (HOME / ".claude/sessions" / f"{p}.json").exists())
+
+
+def running_session(info, named=None):
+    """The agent running in a terminal, as a task's record has it (its tool, session and log), and its folder.
+    Exits if it can't be told for certain: the record is what the task is later resumed from. `named` is the session's
+    id as the person gives it, for Codex, which shows nowhere which session a process has open."""
+    app, where = (info.get("status") or {}).get("app"), info["address"]
+    if app == "claude-code":
+        pid = claude_in(info.get("pid"))
+        sid = claude_session(pid)
+        if not sid or not claude_log(sid):
+            sys.exit(f"drovr: cannot find the Claude session running in {where}; it needs a first message before it can be added")
+        cwd = (read_json(HOME / ".claude/sessions" / f"{pid}.json") or {}).get("cwd") or info.get("cwd")
+        return {"kind": "claude", "session": sid, "log": claude_log(sid), "pid": pid}, cwd
+    if app != "codex":
+        sys.exit(f"drovr: {where} runs {app}; drovr takes on Codex and Claude Code sessions")
+
+    pid = process_in(info.get("pid"), is_codex)
+    if not pid:  # without its process, drovr could not end the agent alone, only the terminal
+        sys.exit(f"drovr: cannot find the Codex process in {where}")
+    sid = named or resumed_id(pid)
+    found = glob.glob(str(HOME / ".codex/sessions/*/*/*" / f"rollout-*-{sid}.jsonl")) if sid and UUID.fullmatch(sid) else []
+    # The session's own folder: Codex hides its process's from other programs.
+    cwd = json.loads(open(found[0]).readline()).get("payload", {}).get("cwd") or info.get("cwd") if found else None
+    # Started on that one, but perhaps no longer on it: a session nobody has was opened there since (/new).
+    if found and not named and find_session_log(cwd, process_started(pid), {x.get("log") for t in all_tasks() for x in t["agents"]} | {found[0]}):
+        found = []
+    if len(found) != 1:
+        sys.exit(f"drovr: cannot tell which Codex session runs in {where}; give its id (Codex shows it on /status): "
+                 f"drovr adopt {where} <name> --session <id>")
+    return {"kind": "codex", "log": found[0], "pid": pid}, cwd
 
 
 def claude_log(session):
@@ -503,8 +581,16 @@ def resolve_logs(task):
     taken = {x.get("log") for t in all_tasks() for x in t["agents"]}
     changed = False
     for agent in sorted(task["agents"], key=lambda x: x.get("started", 0)):
-        # An adopted session: follow it if the person starts a new one there (not once it ended: its pid is reused).
+        # An adopted Claude session: follow it if a new one is started there (not once it ended: its pid is reused).
         sid = None if agent.get("ended") else claude_session(agent.get("pid"), agent.get("started"))
+        if not sid and agent.get("pid") and agent.get("kind") == "claude" and not agent.get("ended"):
+            # Quit, and Claude started again in the same terminal and folder: the same agent, in a new process.
+            pid = claude_in((hc_json("get", agent["terminal"]) or {}).get("pid"))
+            at = (read_json(HOME / ".claude/sessions" / f"{pid}.json") or {}).get("cwd") if pid else None
+            if at and os.path.realpath(at) == os.path.realpath(task["worktree"]) and claude_log(claude_session(pid)):
+                sid = claude_session(pid)
+                agent.update(pid=pid, started=time.time())
+                changed = True
         if sid and sid != agent.get("session") and claude_log(sid):
             agent.update(session=sid, log=claude_log(sid))
             changed = True
@@ -521,6 +607,18 @@ def resolve_logs(task):
             taken.add(agent["log"])
             changed = changed or bool(agent["log"])
     return changed
+
+
+def follow(task):
+    """Bring a task's agents up to date with the logs and sessions they are on now, in the record too."""
+    if not resolve_logs(task):
+        return
+    found = {x["terminal"]: {k: x[k] for k in ("log", "session", "pid", "started") if x.get(k)} for x in task["agents"]}
+
+    def keep(t):
+        for x in t["agents"]:
+            x.update(found.get(x["terminal"]) or {})
+    update(task["id"], keep)
 
 
 def herdr_id(name):
@@ -597,12 +695,18 @@ def start_agent(task, role, prompt, model=None, resume=False, kind=None, effort=
     session = re.search(r"([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$", old or "")
     if resume and not session:
         sys.exit(f"drovr: '{task['id']}' has no earlier {role} session to resume; start one with: drovr add {task['id']} {role} \"<prompt>\"")
+    if resume and session_open(kind, session[1]):  # reopened by hand: a second copy would fight over it
+        sys.exit(f"drovr: '{task['id']}''s {role} session is already open in another terminal; "
+                 + (f"add it from there with: drovr adopt <terminal> {task['id']} --role {role}" if task.get("adopted") else "quit it there first"))
     for x in task["agents"]:  # hc may have left a plain shell where an ended agent in this role was
-        if x["role"] == role and x["terminal"] in live:
-            if task.get("adopted"):  # there it is the person's own terminal, which drovr never closes
-                sys.exit(f"drovr: '{task['id']}' is your own session and its terminal is still open; resume it there")
+        if x["role"] == role and x["terminal"] in live and not in_own_shell(x):
             sh("hc", "kill", x["terminal"], check=False)
             sh("hc", "rm", x["terminal"], check=False)
+    # A shell the person ran an added agent in may still be open under this name, and is theirs: another name. One that
+    # drovr started keeps the name from being used again: that agent may be so new that it isn't on record yet.
+    base, n, named = name, 2, {t.get("name"): t.get("labels") or {} for t in here_terminals()}
+    while name in named and ("drovr.added" in named[name] or "drovr.task" not in named[name]):
+        name, n = f"{base[:29]}-{n}", n + 1
     sid = None
     if kind == "claude" and (why := claude_trusts(task["worktree"])):
         sys.exit(f"drovr: could not record that Claude Code trusts {task['repo']}: {why}")
@@ -649,18 +753,23 @@ def start_agent(task, role, prompt, model=None, resume=False, kind=None, effort=
     return agent
 
 
+def own_id(task_id):
+    """A new task's id. Its tab and its terminal names keep only the start of it (Herdr and hc limits): one whose first
+    20 characters are another task's gets a number there, so the two never share a tab or a terminal name."""
+    others = {t["id"][:20] for t in all_tasks()}
+    base, n = task_id, 2
+    while task_id[:20] in others:
+        task_id, n = f"{base[:17].rstrip('-')}-{n}", n + 1
+    return task_id
+
+
 def cmd_new(a):
     repo = Path(a.repo).resolve()
     top = sh("git", "rev-parse", "--show-toplevel", cwd=repo).stdout.strip()
     task_id = slug(a.name)
     if (TASKS / f"{task_id}.json").exists():
         sys.exit(f"drovr: task '{task_id}' already exists")
-    # The task's tab and its terminal names keep only the start of its id (Herdr and hc limits): one whose first 20
-    # characters are another task's gets a number there, so the two never share a tab or a terminal name.
-    others = {t["id"][:20] for t in all_tasks()}
-    base, n = task_id, 2
-    while task_id[:20] in others:
-        task_id, n = f"{base[:17].rstrip('-')}-{n}", n + 1
+    task_id = own_id(task_id)
     if (a.agent or settings()["agent"]) == "claude" and (why := claude_trusts(top)):  # before any worktree is made
         sys.exit(f"drovr: could not record that Claude Code trusts {top}: {why}")
     wt = WORKTREES / Path(top).name / task_id
@@ -674,53 +783,63 @@ def cmd_new(a):
 
 
 def cmd_adopt(a):
-    """Track an agent session the person started themselves, as a task with one agent.
+    """Make an agent session that is already running, started by hand, a task like any other.
 
-    drovr shows it, its chat and its status, and messages reach it, but nothing is automatic: steps go to the
-    person, never the orchestrator, and parking or closing it only changes the record, never the session or folder.
+    `adopted` on the record means one thing: its folder was there before the task, so closing the task leaves it.
     """
     info = hc_json("get", a.terminal)
     if not info or not info.get("status"):
         sys.exit(f"drovr: no running agent in terminal {a.terminal}")
-    if a.terminal in terminal_index():
-        sys.exit(f"drovr: {a.terminal} is already part of task '{terminal_index()[a.terminal]}'")
-    if (info.get("status") or {}).get("app") != "claude-code":
-        sys.exit("drovr: only Claude Code sessions can be adopted for now")
-    pid = claude_in(info.get("pid"))
-    sid = claude_session(pid)
-    if not sid or not claude_log(sid):
-        sys.exit(f"drovr: cannot find the Claude session running in {a.terminal}")
-    cwd = (read_json(HOME / ".claude/sessions" / f"{pid}.json") or {}).get("cwd") or info.get("cwd")
+    terminal = info["address"]  # it may have been given by name
+    if terminal in terminal_index():
+        sys.exit(f"drovr: {terminal} is already part of task '{terminal_index()[terminal]}'")
+    session, cwd = running_session(info, a.session)
     top = sh("git", "rev-parse", "--show-toplevel", cwd=cwd, check=False).stdout.strip() or cwd
-    task_id = slug(a.name)
+    # One added before: by its session, whatever it is called now, or by its name, as its id may have got a number.
+    known = [t for t in all_tasks() if t.get("adopted")]
+    mine = next(((t, x["role"]) for t in known for x in t["agents"] if x.get("log") == session["log"]), None)
+    if mine:
+        a.role = mine[1]
+    again = mine[0] if mine else next((t for t in known if t["name"] == a.name), None)
+    task_id = again["id"] if again else slug(a.name)
+    agent = {"role": a.role, "terminal": terminal, "name": info.get("name") or terminal, "started": time.time(), **session,
+             "shell": info.get("pid") != session["pid"]}  # run from a shell, which outlives it (see in_own_shell)
     if (TASKS / f"{task_id}.json").exists():
-        # The same adopted task found again, for example after a reboot or when the person reopened the session in a
-        # new terminal: point it at this terminal, provided its earlier agent is gone or it is the very same session.
+        # The same adopted task found again, for example when the person reopened the session in a new terminal:
+        # point it at this terminal, provided its earlier agent is gone or it is the very same session.
         task = load(task_id)
         live = live_terminals(agents=True) or set()
         mine = [x for x in task["agents"] if x["role"] == a.role]
         # And only the same work: its session, or a session in its folder. Another session under a name already
         # taken would inherit this task's folder, pull requests and status.
-        same = any(x.get("session") == sid for x in mine) or os.path.realpath(cwd) == os.path.realpath(task["worktree"])
-        if not task.get("adopted") or not same or any(x["terminal"] in live and x.get("session") != sid for x in mine):
+        this = lambda x: x.get("log") == session["log"]
+        same = any(this(x) for x in mine) or os.path.realpath(cwd) == os.path.realpath(task["worktree"])
+        if not task.get("adopted") or not same or any(x["terminal"] in live and not this(x) for x in mine):
             sys.exit(f"drovr: there is already a task '{task_id}'")
 
         def change(t):
-            t["agents"] = [x for x in t["agents"] if x["role"] != a.role] + [
-                {"role": a.role, "terminal": a.terminal, "name": info.get("name") or a.terminal, "started": time.time(),
-                 "kind": "claude", "session": sid, "log": claude_log(sid), "pid": pid}]
+            t["agents"] = [x for x in t["agents"] if x["role"] != a.role] + [agent]
+            t.pop("parked", None)
             st = t.get("status") or {}
             if ENDED in st.get("ask", ""):  # what it waited for before it was lost
                 t["status"] = {**{k: v for k, v in st.items() if k != "before"}, "flagged": False,
                                **(st.get("before") or {"next": "you", "ask": "Back; nothing asked yet"}), "updated": now()}
         update(task_id, change)
-        print(task_id)
-        return
-    save({"id": task_id, "name": a.name, "repo": top, "worktree": cwd, "created": now(), "adopted": True,
-          "guidance": a.guidance or "", "allow": [], "prs": [], "status": None,
-          "agents": [{"role": a.role, "terminal": a.terminal, "name": info.get("name") or a.terminal, "started": time.time(),
-                      "kind": "claude", "session": sid, "log": claude_log(sid), "pid": pid}]})
+    else:
+        task_id = own_id(task_id)
+        task = {"id": task_id, "name": a.name, "repo": top, "worktree": cwd, "created": now(), "adopted": True,
+                "guidance": a.guidance or "", "allow": [k for k in ("merge", "review") if settings()[k]], "prs": [], "status": None,
+                "agents": [agent]}
+        save(task)
+    # A session that another agent started shows under that agent, with no tab; one in a tab already stays there.
+    tab = [] if (info.get("labels") or {}).get("herdr.space") else [
+        f"herdr.space={herdr_id(Path(task['repo']).name)}", f"herdr.tab={herdr_id(task_id)}"]
+    sh("hc", "label", terminal, f"drovr.task={task_id}", f"drovr.role={a.role}", "drovr.added=1", *tab, check=False)
+    sh("hc", "keep", terminal, check=False)
     print(task_id)
+    if info.get("die_with_parent"):  # hc ties it to the terminal it was started from, for good
+        print(f"it ends when {info.get('parent')} does, being started from there; once idle, `drovr park {task_id}` and "
+              f"`drovr resume {task_id}{'' if a.role == 'author' else ' --role ' + a.role}` give it a terminal of its own")
 
 
 def cmd_add(a):
@@ -1120,13 +1239,7 @@ def refresh(task_id, settle, tries=2, force=False):
     task = load(task_id)
     if task.get("parked"):
         return
-    if resolve_logs(task):
-        logs = {x["terminal"]: x["log"] for x in task["agents"]}
-
-        def keep(t):
-            for x in t["agents"]:
-                x["log"] = x.get("log") or logs.get(x["terminal"])
-        update(task_id, keep)
+    follow(task)
     based = (task.get("status") or {}).get("updated")
     status = None
     tries_log = 3 if settle else 1
@@ -1174,8 +1287,6 @@ def refresh(task_id, settle, tries=2, force=False):
     loop = "review" in (task.get("allow") or []) and status.get("step") == "review"
     held_loop = status["next"] == "orchestrator" and last == "person" and loop  # woken for the hand-off alone
     if status["next"] == "orchestrator" and last == "person" and not loop:
-        status["next"] = "you"
-    if task.get("adopted") and status["next"] == "orchestrator":  # an adopted session is never stepped on: what it needs goes to the person
         status["next"] = "you"
 
     def apply(t):
@@ -2351,8 +2462,11 @@ def task_branches(task):
         subs = sh("git", "submodule", "foreach", "--quiet", "--recursive", "echo $displaypath", cwd=wt, check=False).stdout.split()
         for sub in [""] + subs:
             here = os.path.join(wt, sub)
-            log = sh("git", "reflog", "--format=%gs", "HEAD", cwd=here, check=False).stdout
-            moves = re.findall(r"^checkout: moving from (\S+) to (\S+)$", log, re.M)
+            log = sh("git", "reflog", "--date=unix", "--format=%gd %gs", "HEAD", cwd=here, check=False).stdout
+            # A worktree drovr made has only ever been the task's. A folder that was there before has also been on the
+            # person's earlier branches, which are not: only where it has been since the task began.
+            since = _epoch(task["created"]) if task.get("adopted") else 0
+            moves = [(a, b) for at, a, b in re.findall(r"^HEAD@\{(\d+)\} checkout: moving from (\S+) to (\S+)$", log, re.M) if int(at) >= since]
             # In a submodule only branches moved to count: the branch it was cloned on is left as it detaches to its pin.
             names = {n for pair in moves for n in (pair if not sub else pair[1:])}
             names.add(sh("git", "rev-parse", "--abbrev-ref", "HEAD", cwd=here, check=False).stdout.strip())
@@ -2772,7 +2886,7 @@ HOUSEKEEPING, PRS, ORCHESTRATOR = "/sweep", "/prs", "/orchestrator"  # not possi
 def resume_after_boot():
     """Once per boot, from the service's watcher: bring back each agent the computer lost when it went down, in its
     own session. Only agents that were still running (not ones that had already ended or were stopped on purpose),
-    on tasks that are not parked, adopted (the person's own) or finished."""
+    on tasks that are not parked or finished."""
     boot = Path("/proc/sys/kernel/random/boot_id")
     if not boot.exists():
         return
@@ -2798,7 +2912,7 @@ def resume_after_boot():
         lost = []
         for task in all_tasks():
             finished = task.get("prs") and all(p["state"] in ("merged", "closed") for p in task["prs"])
-            if task.get("parked") or task.get("adopted") or finished or not os.path.isdir(task["worktree"]):
+            if task.get("parked") or finished or not os.path.isdir(task["worktree"]):
                 continue
             # Still marked running, or found gone only since this boot (something swept first): lost to the reboot.
             lost += [(task["id"], x["role"]) for x in task["agents"] if x.get("log") and x["terminal"] not in live
@@ -2884,13 +2998,41 @@ def cmd_watch(a):
         time.sleep(5)
 
 
+def in_own_shell(agent):
+    """Whether an agent runs in a shell the person started it from. That terminal is theirs, with whatever they run in
+    it next: drovr ends only the agent there. (Records from before this was noted have a pid and no `shell`.)"""
+    return bool(agent.get("pid")) and agent.get("shell", True)
+
+
+def added_process(agent):
+    """The process an added agent runs in now, or None: the one on record (not another that got its pid), else one in
+    its terminal on the same session (quit, and resumed there by hand)."""
+    with contextlib.suppress(OSError, ValueError, IndexError, TypeError):
+        state = open(f"/proc/{agent['pid']}/stat").read().rsplit(")", 1)[1].split()[0]
+        if state != "Z" and process_started(agent["pid"]) <= agent["started"] + 5:
+            return agent["pid"]
+    top, sid = (hc_json("get", agent["terminal"]) or {}).get("pid"), UUID.search(os.path.basename(agent.get("log") or ""))
+    if not top or not sid:
+        return None
+    return process_in(top, lambda p: claude_session(p) == sid[0] if agent.get("kind") == "claude" else is_codex(p) and resumed_id(p) == sid[0])
+
+
 def end_agents(task):
-    if task.get("adopted"):  # the person's own session: drovr only watches it, never ends it
-        return
+    """End a task's agents. Returns the roles of any that would not."""
+    follow(task)  # a conversation started since the last look is the one to come back to
+    added = [x for x in task["agents"] if not x.get("ended") and in_own_shell(x)]
     for agent in task["agents"]:
-        if not agent.get("ended"):
+        if not agent.get("ended") and agent not in added:
             sh("hc", "kill", agent["terminal"], check=False)
             sh("hc", "rm", agent["terminal"], check=False)
+    for agent in added:
+        if pid := added_process(agent):
+            with contextlib.suppress(OSError):
+                os.kill(int(pid), signal.SIGTERM)
+    left, until = added, time.time() + 10
+    while (left := [x for x in left if added_process(x)]) and time.time() < until:
+        time.sleep(0.2)
+    return [x["role"] for x in left]
 
 
 def cmd_park(a):
@@ -2902,15 +3044,13 @@ def cmd_park(a):
             t["status"].update(next="nobody", handed=False, flagged=False, updated=now())
     task = load(a.task)
     update(a.task, change)
-    if task.get("adopted"):  # set aside in the list only; the person's session carries on
-        return print(f"parked {a.task} (its session carries on)")
-    end_agents(task)
+    stuck = end_agents(task)
     time.sleep(1)
 
-    def ended(t):  # only those whose terminals are really gone
+    def ended(t):  # only those that are really gone
         live = live_terminals()
         for x in t["agents"]:
-            x["ended"] = x.get("ended") or (live is not None and x["terminal"] not in live)
+            x["ended"] = x.get("ended") or (x["role"] not in stuck if in_own_shell(x) else live is not None and x["terminal"] not in live)
     left = [x["role"] for x in update(a.task, ended)["agents"] if not x["ended"]]
     if left:
         sys.exit(f"drovr: parked {a.task}, but could not end its {' and '.join(left)}; run park again")
@@ -2924,9 +3064,7 @@ def cmd_resume(a):
     if a.all:  # after a reboot: every agent that ended on a task that is not parked, back in its session
         for task in all_tasks():
             finished = task.get("prs") and all(p["state"] in ("merged", "closed") for p in task["prs"])
-            # An adopted session is the person's: they started it and bring it back themselves (often it is
-            # already running again in a new terminal, and a second copy on one session would fight over it).
-            skip = task.get("parked") or task.get("adopted") or finished or not os.path.isdir(task["worktree"])
+            skip = task.get("parked") or finished or not os.path.isdir(task["worktree"])
             for x in [] if skip else list(task["agents"]):
                 if x.get("ended") and x.get("log"):
                     try:
@@ -2940,19 +3078,13 @@ def cmd_resume(a):
     if not a.task:
         sys.exit("drovr: name a task, or use --all")
     task = load(a.task)
-    if task.get("adopted"):
-        # The person's own session: parking only set it aside in the list, and it carried on. Starting it again
-        # would put a second copy on one session; bring it back into the list and read its status instead.
-        if a.prompt:
-            sys.exit(f"drovr: '{task['id']}' is your own session; write to it there")
-        update(a.task, lambda t: t.pop("parked", None))
-        print(f"{a.task}: back in the list (its session is yours)")
-        with contextlib.suppress(Exception):
-            refresh(a.task, True)
-        return
     if not os.path.isdir(task["worktree"]):
         sys.exit(f"drovr: cannot resume '{task['id']}': its worktree is gone")
-    start_agent(task, a.role, a.prompt, a.model, resume=True)
+    if task.get("parked") and not a.prompt and any(x["role"] == a.role and not x.get("ended") for x in task["agents"]):
+        # Still running: parking could not end it, or it was parked when drovr left adopted sessions running.
+        update(a.task, lambda t: t.pop("parked", None))
+    else:
+        start_agent(task, a.role, a.prompt, a.model, resume=True)
     print(f"{a.task}: {a.role} resumed")
     with contextlib.suppress(Exception):  # an interrupted turn is not running: say what the task really waits for
         refresh(a.task, True)
@@ -3102,10 +3234,12 @@ def close_problems(task):
 
 def cmd_close(a):
     task = load(a.task)
-    if task.get("adopted"):  # stop tracking it; the session and its folder are the person's
+    if task.get("adopted"):  # its folder was there before the task and stays, with whatever is in it
+        if left := end_agents(task):
+            sys.exit(f"drovr: could not end its {' and '.join(left)}; not closing '{task['id']}'")
         with locked():
             (TASKS / f"{task['id']}.json").unlink(missing_ok=True)
-        return print(f"closed {task['id']} (its session and folder are untouched)")
+        return print(f"closed {task['id']} (its folder is untouched)")
     wt = task["worktree"]
     if os.path.isdir(wt) and not a.force:
         problems = close_problems(task)
@@ -3148,8 +3282,9 @@ def main():
     s.add_argument("out"); s.add_argument("source"); s.add_argument("--theme", default="dark", choices=["dark", "default"])
     s.set_defaults(fn=cmd_diagram)
 
-    s = sub.add_parser("adopt", help="track an agent session the person started themselves; drovr watches it but never steps it on or ends it")
+    s = sub.add_parser("adopt", help="make a running agent session, started by hand, a task like any other; closing it leaves its folder")
     s.add_argument("terminal"); s.add_argument("name"); s.add_argument("--role", default="author")
+    s.add_argument("--session", metavar="ID", help="the session's id, for a Codex one not started with `codex resume <id>`")
     s.add_argument("--guidance", "-g", help="anything special about it, in plain words")
     s.set_defaults(fn=cmd_adopt)
 
