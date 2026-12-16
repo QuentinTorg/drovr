@@ -4,7 +4,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { panes, props, run, theme, home, shared, setShared } from "herdr";
+import { focused, panes, props, run, theme, home, shared, setShared } from "herdr";
 
 const CHAT = "drovr"; // the chat pane is the drovr mod
 
@@ -23,14 +23,25 @@ function fill(tab, pane) {
   run("pane.focus", { pane });
 }
 
+// What Herdr shows now, asked once for all the bars: there is one on every pane of every tab, their timers fire together,
+// and every question is answered on the thread that takes the keys.
+let looked = null, lookedAt = 0;
+const look = () => {
+  const now = Date.now();
+  if (!looked || now - lookedAt > 100 || now < lookedAt) { lookedAt = now; looked = { tab: focused()?.tab ?? null, panes: panes() }; }
+  return looked;
+};
+
 export default class Header extends View {
   init(_props, cx) {
     this.hovered = false;
     this.seen = "";
     // Header mods are redrawn on some pane changes, not all: watch what this one shows and redraw when it changes.
     cx.timer.every(400, (cx) => {
-      const p = this.me();
-      const now = JSON.stringify(p ? panes().filter((x) => x.tab === p.tab).map((x) => [x.pane, x.zoomed, x.status, x.name, x.title]) : null);
+      const { tab, panes: all } = look();
+      const p = all.find((x) => x.pane === props()?.pane);
+      if (p && tab && p.tab !== tab) return; // in a tab you can't see: looked at again once you can
+      const now = JSON.stringify(p ? all.filter((x) => x.tab === p.tab).map((x) => [x.pane, x.zoomed, x.status, x.name, x.title]) : null);
       if (now !== this.seen) { this.seen = now; cx.notify(); }
     });
   }

@@ -9,6 +9,16 @@ import { View, div, image, svg, list } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, ScrollHandle, Popover } from "gpui-base";
 import { exec, spaces, machines, focused, run, theme, window, checking, props, panes, terminals, terminalRows, shared, setShared, settings, layout, openOverlay, closeOverlay, home, appHome, notify } from "herdr";
 
+// The tab on screen (null if Herdr doesn't say), asked once for all the chat panes: each has its own timers, they fire
+// together, and Herdr answers on the thread that takes the keys.
+let tabSeen = null, tabAt = 0;
+const tabOnScreen = () => {
+  const now = Date.now();
+  if (now - tabAt > 100 || now < tabAt) { tabAt = now; tabSeen = focused()?.tab ?? null; }
+  return tabSeen;
+};
+const tabHidden = (tab) => !!tab && !!tabOnScreen() && tabOnScreen() !== tab;
+
 const EVERY = 4000; // ms between looks; reading the records costs no model call
 // The first sentence: what a glance shows. The whole ask is on hover and in `drovr show`.
 const brief = (text) => (text ?? "").match(/^(.+?[.?!])(\s|$)/s)?.[1] ?? (text ?? "");
@@ -2023,10 +2033,31 @@ export default class Tasks extends View {
     if (this.view.popout) this.focusUntil = Date.now() + 1500; // the window doesn't take the keyboard by itself
     this.ticks = 0;
     this.mirrorTick = 0;
-    // Opened from the task list: take the keyboard and show the newest messages. Checked often, and cheaply: it
-    // reads one shared value. The scroll is asked again on the next two checks, since long messages finish their
-    // layout after the first one and would leave the chat short of its end.
+    // Opened from the task list: take the keyboard and show the newest messages. Checked often, so a chat in a tab
+    // that isn't on screen only reads a few shared values and stops: with many tasks open, asking Herdr for its panes
+    // and terminals from each of them several times a second made typing lag everywhere.
+    // The scroll is asked again on the next two checks, since long messages finish their layout after the first one and
+    // would leave the chat short of its end.
     cx.timer.every(250, (cx) => {
+      // A chat pane just split off for openChat names and fills its tab itself, since openChat couldn't see it yet.
+      const fillAt = shared(`drovr-fill:${this.view.tab}`);
+      if (fillAt && fillAt !== this.fillAt && Date.now() - fillAt < 10000) {
+        const me = this.mine();
+        if (me) {
+          this.fillAt = fillAt;
+          try { run("pane.rename", { pane: me.pane, name: CHAT }); } catch {}
+          fill(this.view.tab, me.pane);
+        }
+      }
+      // Back in this tab after being elsewhere: the box writes to the author again, whoever it was set to before. A
+      // pick from the task list (an agent's name) brings you here too, and that pick stands.
+      const here = tabOnScreen() === this.view.tab;
+      if (here && this.here === false) this.toDefault(cx);
+      this.here = here;
+      const at = shared(`drovr-focus:${this.view.tab}`);
+      if (at && at !== this.focusAt) { this.focusAt = at; this.focusUntil = Date.now() + 2000; this.toEnd(3); }
+      // The rest is for a chat you can see. A pick made in the bar before you left is over: the box is back to the author.
+      if (!this.view.popout && tabHidden(this.view.tab)) { this.wantAt = shared(`drovr-to:${this.view.tab}`)?.at ?? this.wantAt; return; }
       // The bar along the bottom of each pane in this tab (./header) shows who the box writes to and what each agent
       // is doing, and picks another: told here, and its pick taken back here, through shared state by tab.
       if (!this.view.popout && this.view.tab) {
@@ -2052,23 +2083,6 @@ export default class Tasks extends View {
         setShared(`drovr-showpr-done:${key}`, sp.at);
         if (this.pr?.url !== sp.url) { this.prWide = false; this.showPR(sp.url, cx); } // the one shown already: left as it is
       }
-      // A chat pane just split off for openChat names and fills its tab itself, since openChat couldn't see it yet.
-      const fillAt = shared(`drovr-fill:${this.view.tab}`);
-      if (fillAt && fillAt !== this.fillAt && Date.now() - fillAt < 10000) {
-        const me = this.mine();
-        if (me) {
-          this.fillAt = fillAt;
-          try { run("pane.rename", { pane: me.pane, name: CHAT }); } catch {}
-          fill(this.view.tab, me.pane);
-        }
-      }
-      // Back in this tab after being elsewhere: the box writes to the author again, whoever it was set to before. A
-      // pick from the task list (an agent's name) brings you here too, and that pick stands.
-      const here = focused()?.tab === this.view.tab;
-      if (here && this.here === false) this.toDefault(cx);
-      this.here = here;
-      const at = shared(`drovr-focus:${this.view.tab}`);
-      if (at && at !== this.focusAt) { this.focusAt = at; this.focusUntil = Date.now() + 2000; this.toEnd(3); }
       // Opening a task takes the keyboard into the box, and holds it for a moment: Herdr finishes switching tabs on its
       // own time and may then give the keyboard to the pane that last had it there (often the hidden terminal).
       if (Date.now() < (this.focusUntil ?? 0) && this.view.popout) {
@@ -2110,6 +2124,7 @@ export default class Tasks extends View {
     // Only in the tab you're looking at, and only zoom: focusing a pane switches the window to its tab, and a chat in
     // another tab doing that pulled you away from where you clicked.
     cx.timer.every(1000, () => {
+      if (tabHidden(this.view.tab)) return; // before asking for the panes: most chats are in other tabs
       const me = this.mine();
       if (!me || focused()?.tab !== me.tab) return;
       if (panes().some((p) => p.tab === me.tab && p.zoomed) || !panes().some((p) => p.tab === me.tab && p.terminal)) return;
