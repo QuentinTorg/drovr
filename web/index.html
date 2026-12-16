@@ -248,9 +248,10 @@
   .mdimg { max-width:100%; border-radius:8px; border:1px solid var(--line); display:block; margin:6px 0; cursor:zoom-in; }
   #viewer { position:fixed; inset:0; z-index:50; background:rgba(0,0,0,.92); }
   #viewer[hidden] { display:none; }
-  #viewer .pan { position:absolute; inset:0; overflow:auto; display:flex; padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
-  #viewer img { margin:auto; max-width:100%; max-height:100%; object-fit:contain; cursor:zoom-in; }
-  #viewer.full img { max-width:none; max-height:none; cursor:zoom-out; }
+  #viewer { touch-action:none; } /* its own pinch and pan (see viewImage), not the page's zoom */
+  #viewer .pan { position:absolute; inset:0; overflow:hidden; display:flex; padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
+  #viewer img { margin:auto; max-width:100%; max-height:100%; object-fit:contain; cursor:zoom-in; transform-origin:0 0; will-change:transform; user-select:none; -webkit-user-drag:none; }
+  #viewer.zoomed img { cursor:grab; }
   #viewer button { position:absolute; z-index:1; top:calc(env(safe-area-inset-top) + 8px); right:12px; width:40px; height:40px; border-radius:50%; background:rgba(40,40,40,.8); color:#fff; border:0; font-size:22px; }
   .fileimg { max-width:100%; border-radius:8px; border:1px solid var(--line); display:block; margin:0 auto; }
   .seclabel { font-size:15px; font-weight:600; margin:22px 0 4px; display:flex; gap:8px; align-items:baseline; }
@@ -1959,19 +1960,67 @@ function attach(file) {
   });
   S.attach.push(a); renderChat();
 }
-// An image in a pull request, seen whole: tapped, it fills the screen; tapped again, it is shown at its own size, to
-// pan around in; tapping beside it, or ×, closes it. Outside the chat, so a redraw doesn't close it.
-document.body.insertAdjacentHTML("beforeend", '<div id="viewer" hidden><button type="button" aria-label="close">×</button><div class="pan"><img alt=""></div></div>');
+// An image, seen whole: it fills the screen, and zooms and pans by its own hand, not the browser's: the page's pinch
+// zoom over this fixed layer, with the page under it redrawn every few seconds, kept pulling you back to its corner.
+// Pinch (or the wheel) zooms about the fingers (the pointer); a drag pans; a tap on it zooms in there, or back out;
+// a tap beside it, or ×, closes it. Outside the chat, so a redraw doesn't close it.
+document.body.insertAdjacentHTML("beforeend", '<div id="viewer" hidden><button type="button" aria-label="close">×</button><div class="pan"><img alt="" draggable="false"></div></div>');
+const VZ = { s: 1, x: 0, y: 0, pts: new Map(), moved: false, last: null };
+function zoomApply() {
+  const v = $("#viewer"), img = v.querySelector("img");
+  if (VZ.s <= 1.001) { VZ.s = 1; VZ.x = VZ.y = 0; }
+  else { // panned no further than its edges (a little past, to show they are its edges); narrower than the screen, within it
+    const w = img.offsetWidth * VZ.s, h = img.offsetHeight * VZ.s, L = img.offsetLeft, T = img.offsetTop, W = v.clientWidth, H = v.clientHeight;
+    const clamp = (x, a, b) => Math.min(Math.max(x, Math.min(a, b) - 40), Math.max(a, b) + 40);
+    VZ.x = clamp(VZ.x, -L, W - L - w); VZ.y = clamp(VZ.y, -T, H - T - h);
+  }
+  img.style.transform = `translate(${VZ.x}px, ${VZ.y}px) scale(${VZ.s})`;
+  v.classList.toggle("zoomed", VZ.s > 1);
+}
+// To scale s, keeping the picture's point under (px, py) where it is.
+function zoomAt(px, py, s) {
+  const img = $("#viewer img"), ns = Math.min(8, Math.max(1, s));
+  const lx = (px - img.offsetLeft - VZ.x) / VZ.s, ly = (py - img.offsetTop - VZ.y) / VZ.s;
+  VZ.x = px - img.offsetLeft - lx * ns; VZ.y = py - img.offsetTop - ly * ns; VZ.s = ns;
+  zoomApply();
+}
 function viewImage(src) {
   const v = $("#viewer"), img = v.querySelector("img");
-  img.src = src; v.classList.remove("full"); v.hidden = false;
+  Object.assign(VZ, { s: 1, x: 0, y: 0, moved: false, last: null }); VZ.pts.clear();
+  img.src = src; v.hidden = false; zoomApply();
 }
 window.addEventListener("hashchange", () => { $("#viewer").hidden = true; }); // back, or anywhere else, closes it
-$("#viewer").addEventListener("click", (ev) => {
+{
   const v = $("#viewer");
-  if (ev.target.tagName === "IMG") v.classList.toggle("full");
-  else { v.hidden = true; v.querySelector("img").removeAttribute("src"); }
-});
+  const pair = () => { const [a, b] = [...VZ.pts.values()]; return { d: Math.hypot(a.x - b.x, a.y - b.y), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }; };
+  v.addEventListener("pointerdown", (ev) => {
+    if (ev.target.tagName === "BUTTON") return;
+    if (!VZ.pts.size) VZ.moved = false;
+    VZ.pts.set(ev.pointerId, { x: ev.clientX, y: ev.clientY, x0: ev.clientX, y0: ev.clientY });
+    VZ.last = VZ.pts.size === 2 ? pair() : null;
+  });
+  v.addEventListener("pointermove", (ev) => {
+    const p = VZ.pts.get(ev.pointerId);
+    if (!p) return;
+    const dx = ev.clientX - p.x, dy = ev.clientY - p.y;
+    p.x = ev.clientX; p.y = ev.clientY;
+    if (Math.hypot(p.x - p.x0, p.y - p.y0) > 6) VZ.moved = true;
+    if (VZ.pts.size === 2) {
+      const now = pair();
+      if (VZ.last?.d) { VZ.x += now.x - VZ.last.x; VZ.y += now.y - VZ.last.y; zoomAt(now.x, now.y, VZ.s * (now.d / VZ.last.d)); }
+      VZ.last = now;
+    } else if (VZ.pts.size === 1 && VZ.s > 1) { VZ.x += dx; VZ.y += dy; zoomApply(); }
+  });
+  const up = (ev) => { VZ.pts.delete(ev.pointerId); VZ.last = VZ.pts.size === 2 ? pair() : null; };
+  v.addEventListener("pointerup", up); v.addEventListener("pointercancel", up);
+  v.addEventListener("wheel", (ev) => { ev.preventDefault(); zoomAt(ev.clientX, ev.clientY, VZ.s * Math.exp(-ev.deltaY * 0.002)); }, { passive: false });
+  v.addEventListener("gesturestart", (ev) => ev.preventDefault()); // Safari's own pinch, on top of the pointers'
+  v.addEventListener("click", (ev) => {
+    if (VZ.moved) { VZ.moved = false; return; } // the end of a drag or a pinch, not a tap
+    if (ev.target.tagName === "IMG") { if (VZ.s > 1) { VZ.s = 1; zoomApply(); } else zoomAt(ev.clientX, ev.clientY, 2.5); }
+    else { v.hidden = true; v.querySelector("img").removeAttribute("src"); }
+  });
+}
 // The picker lives outside the chat, so a redraw while it is open cannot lose what you pick.
 document.body.insertAdjacentHTML("beforeend", '<input type="file" id="pick" accept="image/*" multiple hidden>');
 $("#pick").addEventListener("change", (ev) => { [...ev.target.files].forEach(attach); ev.target.value = ""; });
