@@ -9,8 +9,8 @@ import { View, div, image, svg, list } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, ScrollHandle, Popover } from "gpui-base";
 import { exec, spaces, machines, focused, run, theme, window, checking, props, panes, terminals, terminalRows, shared, setShared, settings, layout, openOverlay, closeOverlay, home, appHome, notify } from "herdr";
 
-// The tab on screen (null if Herdr doesn't say), asked once for all the chat panes: each has its own timers, they fire
-// together, and Herdr answers on the thread that takes the keys.
+// The tab on screen (null if Herdr doesn't say), asked at most ten times a second for all the chat panes together:
+// each has its own timers, and Herdr answers on the thread that takes the keys.
 let tabSeen = null, tabAt = 0;
 const tabOnScreen = () => {
   const now = Date.now();
@@ -2056,7 +2056,17 @@ export default class Tasks extends View {
       this.here = here;
       const at = shared(`drovr-focus:${this.view.tab}`);
       if (at && at !== this.focusAt) { this.focusAt = at; this.focusUntil = Date.now() + 2000; this.toEnd(3); }
-      // The rest is for a chat you can see. A pick made in the bar before you left is over: the box is back to the author.
+      // A pull request asked to show beside this chat (a click on one in the task list, or a Ctrl-click in a terminal):
+      // taken once, and only a fresh ask (one made before this pane started was for an earlier one).
+      // Taken is kept in shared state, so a pane started again soon after doesn't bring back a PR you put away.
+      const key = `${this.view.on ?? ""}:${this.view.id}`;
+      const sp = this.view.kind === "task" && shared(`drovr-showpr:${key}`);
+      if (sp?.at && Date.now() - sp.at < 15000 && shared(`drovr-showpr-done:${key}`) !== sp.at) {
+        setShared(`drovr-showpr-done:${key}`, sp.at);
+        if (this.pr?.url !== sp.url) { this.prWide = false; this.showPR(sp.url, cx); } // the one shown already: left as it is
+      }
+      // The rest is for a chat you can see. A pick made in the bar before you left is over: coming back sets the box to
+      // the author (above), so it mustn't be taken again then.
       if (!this.view.popout && tabHidden(this.view.tab)) { this.wantAt = shared(`drovr-to:${this.view.tab}`)?.at ?? this.wantAt; return; }
       // The bar along the bottom of each pane in this tab (./header) shows who the box writes to and what each agent
       // is doing, and picks another: told here, and its pick taken back here, through shared state by tab.
@@ -2073,15 +2083,6 @@ export default class Tasks extends View {
           // fills the tab, so you can type to the one you just picked.
           if (this.inSight() && this.mine()?.zoomed) this.input.focus();
         }
-      }
-      // A pull request asked to show beside this chat (a click on one in the task list, or a Ctrl-click in a terminal):
-      // taken once, and only a fresh ask (one made before this pane started was for an earlier one).
-      // Taken is kept in shared state, so a pane started again soon after doesn't bring back a PR you put away.
-      const key = `${this.view.on ?? ""}:${this.view.id}`;
-      const sp = this.view.kind === "task" && shared(`drovr-showpr:${key}`);
-      if (sp?.at && Date.now() - sp.at < 15000 && shared(`drovr-showpr-done:${key}`) !== sp.at) {
-        setShared(`drovr-showpr-done:${key}`, sp.at);
-        if (this.pr?.url !== sp.url) { this.prWide = false; this.showPR(sp.url, cx); } // the one shown already: left as it is
       }
       // Opening a task takes the keyboard into the box, and holds it for a moment: Herdr finishes switching tabs on its
       // own time and may then give the keyboard to the pane that last had it there (often the hidden terminal).
@@ -2312,7 +2313,8 @@ export default class Tasks extends View {
       const r = await exec("drovr", ["model", "--json", ...who], { on: this.view.on, timeout: 20000 });
       if (r.code === 0) this.models[to] = { ...this.models[to], data: JSON.parse(r.stdout) };
     } catch {} // the screen's model still shows
-    cx.notify();
+    // Redrawn only for something new: a redraw is of the whole window, on the thread that takes the keys.
+    if (force || JSON.stringify(this.models[to]?.data) !== JSON.stringify(had?.data)) cx.notify();
   }
 
   async switchModel(model, effort, cx) {
@@ -2339,7 +2341,7 @@ export default class Tasks extends View {
       if (pick.to) { this.to = pick.to; this.screen = ""; }
       cx.notify();
     }
-    this.loadModels(cx);
+    if (this.view.popout || !tabHidden(this.view.tab)) this.loadModels(cx); // only drawn, so not for a chat out of sight
     if (this.loading) { this.again = true; return; } // once this one is done: it may have started before a send or a switch
     this.loading = true;
     const { id, on, kind } = this.view;
