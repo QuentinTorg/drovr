@@ -184,7 +184,7 @@
      pickers: iOS zooms the page in on a picker whose text is under 16px, and left it zoomed. */
   #picksheet { position:fixed; z-index:30; display:flex; flex-direction:column; gap:1px; padding:4px; min-width:180px;
     max-width:calc(100vw - 16px); background:var(--panel); border:1px solid var(--line); border-radius:10px; box-shadow:0 8px 24px #0008; font-size:14px; }
-  #picksheet .efforts { display:flex; flex-wrap:wrap; gap:2px; padding-bottom:4px; margin-bottom:2px; border-bottom:1px solid var(--line); }
+  #picksheet .efforts { display:flex; flex-direction:column; gap:1px; }
   /* Two columns once the list is long (Codex offers a dozen), so it stays a small menu rather than the whole screen. */
   #picksheet .models { overflow-y:auto; display:grid; grid-template-columns:minmax(0,1fr); grid-auto-rows:max-content; gap:1px; }
   #picksheet .models.two { grid-template-columns:repeat(2, minmax(0,1fr)); }
@@ -932,8 +932,8 @@ function openPick(btn) {
   const el = document.createElement("div");
   // Older models folded behind "more" unless it runs one of them.
   el.id = "picksheet"; el.setAttribute("role", "menu"); el.classList.toggle("all", !!cur?.more);
-  el.innerHTML = `${cur?.efforts?.length ? `<div class="efforts">${cur.efforts.map((e) => b("pick-effort", e, e, e === d.effort)).join("")}</div>` : ""}
-    <div class="models ${d.models.length > 6 ? "two" : ""}">${list(main)}${more.length ? `<button type="button" class="pickhead" data-act="pick-more">more ${cur?.more ? "▾" : "▸"}</button>${list(more, "old")}` : ""}</div>`;
+  // Two steps, as in the desktop panel: the model, then (if it takes any) its thinking level, which makes the switch.
+  el.innerHTML = `<div class="models ${d.models.length > 6 ? "two" : ""}">${list(main)}${more.length ? `<button type="button" class="pickhead" data-act="pick-more">more ${cur?.more ? "▾" : "▸"}</button>${list(more, "old")}` : ""}</div>`;
   document.body.append(el);
   S.pickFor = { r, agent };
   placePick(btn);
@@ -946,7 +946,7 @@ function placePick(btn) {
   const at = btn.getBoundingClientRect(), vv = window.visualViewport, top = vv?.offsetTop ?? 0;
   el.style.left = Math.max(8, Math.min(at.left, window.innerWidth - el.offsetWidth - 8)) + "px";
   el.style.maxHeight = Math.max(120, at.top - top - 12) + "px";
-  models.style.maxHeight = Math.max(80, at.top - top - 12 - (el.querySelector(".efforts")?.offsetHeight ?? 0) - 10) + "px";
+  if (models) models.style.maxHeight = Math.max(80, at.top - top - 12 - (el.querySelector(".efforts")?.offsetHeight ?? 0) - 10) + "px";
   // From its top, measured once sized: the bottom would hang on innerHeight, which iOS keeps full height under the keyboard.
   el.style.top = Math.max(top + 8, at.top - 6 - el.offsetHeight) + "px";
 }
@@ -1691,10 +1691,20 @@ document.addEventListener("click", async (ev) => {
       if (all) b.scrollIntoView({ block: "start" });
       break;
     }
-    case "pick-model": case "pick-effort": {
+    case "pick-model": { // to its thinking levels, in the same sheet; one with none is switched to at once
+      const f = S.pickFor, now = S.models[f ? modelKey(f.r, f.agent) : ""]?.data, m = now?.models.find((x) => x.id === d.v), el = $("#picksheet");
+      if (!f || !m || !el) { closePick(); break; }
+      if (!m.efforts?.length) { closePick(); if (m.id !== now.model) switchModel(f.r, f.agent, m.id); break; }
+      el.innerHTML = `<button type="button" class="pickhead" data-act="pick-back">‹ ${esc(m.name)}</button>
+        <div class="efforts">${m.efforts.map((e) => `<button type="button" data-act="pick-effort" data-v="${esc(e)}" data-model="${esc(m.id)}" class="${m.id === now.model && e === now.effort ? "on" : ""}">${esc(e)}</button>`).join("")}</div>`;
+      placePick($('.modelpick [data-act="pick"]'));
+      break;
+    }
+    case "pick-back": { const btn = $('.modelpick [data-act="pick"]'); closePick(); if (btn) openPick(btn); break; }
+    case "pick-effort": {
       const f = S.pickFor, now = S.models[f ? modelKey(f.r, f.agent) : ""]?.data;
       closePick();
-      if (f && now) switchModel(f.r, f.agent, d.act === "pick-model" ? d.v : now.model, d.act === "pick-effort" ? d.v : undefined);
+      if (f && now && !(d.model === now.model && d.v === now.effort)) switchModel(f.r, f.agent, d.model, d.v);
       break;
     }
     case "shells": nav(shellsHash(d.on || null), inChat(route())); break;
