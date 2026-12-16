@@ -227,12 +227,16 @@
   .ok { color:#3fb950; } .bad { color:#f85149; } .wait { color:#d29922; } .dim { color:var(--dim); font-size:13px; }
   .fstat { display:flex; align-items:center; gap:8px; padding:6px 0; font-size:13px; border-bottom:1px solid var(--line); }
   .fstat:last-child { border-bottom:0; }
+  .fstat { cursor:pointer; margin:0 -12px; padding:6px 12px; } .fstat:hover { background:var(--hover); }
+  .pin { direction:ltr; unicode-bidi:embed; } .pdir { color:var(--dim); } .pname { color:var(--fg); font-weight:600; }
   .fstat .dpath { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; direction:rtl; text-align:left; }
   .blocks { display:inline-flex; gap:1px; } .blocks i { width:8px; height:8px; border-radius:1px; background:#30363d; }
   .blocks i.a { background:#238636; } .blocks i.d { background:#da3633; }
   .dpath { font-family:ui-monospace, monospace; font-size:12.5px; } .da { color:#3fb950; } .dd { color:#f85149; }
-  .dfile { border:1px solid var(--line); border-radius:10px; margin:10px 0; overflow:hidden; }
-  .dfile > summary { position:sticky; top:0; z-index:1; display:flex; gap:8px; align-items:center; padding:8px 12px; background:var(--panel); cursor:pointer; list-style:none; }
+  .dfile { border:1px solid #3a404b; border-radius:10px; margin:18px 0; overflow:hidden; scroll-margin-top:8px; }
+  .dfile > summary { position:sticky; top:0; z-index:1; display:flex; gap:8px; align-items:center; padding:10px 12px; background:#1f242c; cursor:pointer; list-style:none; }
+  .dfile[open] > summary { border-bottom:1px solid #3a404b; }
+  .tofiles { color:var(--dim); padding:0 4px; } .tofiles:hover { color:var(--fg); }
   .dfile > summary::-webkit-details-marker { display:none; }
   .dfile > summary .dpath { flex:1; min-width:0; overflow-wrap:anywhere; }
   .dfile > summary::before { content:"▸"; color:var(--dim); } .dfile[open] > summary::before { content:"▾"; }
@@ -1151,10 +1155,45 @@ function blocks(add, del) {
   return `<span class="blocks">${"<i class=a></i>".repeat(a)}${"<i class=d></i>".repeat(d)}${"<i></i>".repeat(5 - a - d)}</span>`;
 }
 
+// A file's path in its part of a diff, as GitHub's file list names it: from the +++ line (--- for a deleted file),
+// else (a binary or mode-only change has neither) the rename's target, else the header's b/ half, which repeats a/.
+// Git quotes a path with a tab, quote, backslash or non-ASCII letter, its bytes in octal.
+function diffPath(f) {
+  const unq = (p) => {
+    if (!p.startsWith('"')) return p;
+    const bytes = [];
+    for (let i = 1; i < p.length - 1; i++) {
+      if (p[i] !== "\\") { bytes.push(...new TextEncoder().encode(p[i])); continue; }
+      const o = p.slice(i + 1, i + 4);
+      if (/^[0-7]{3}$/.test(o)) { bytes.push(parseInt(o, 8)); i += 3; continue; }
+      const c = p[++i];
+      bytes.push(...new TextEncoder().encode({ t: "\t", n: "\n", r: "\r", a: "\x07", b: "\b", f: "\f", v: "\v" }[c] ?? c));
+    }
+    return new TextDecoder().decode(new Uint8Array(bytes));
+  };
+  // (Git ends an unquoted path with a space in it with a tab there.)
+  const side = (pre) => { const m = f.match(new RegExp(`^${pre} ("?)[ab]/(.*)$`, "m")); return m ? unq(m[1] ? m[1] + m[2] : m[2].replace(/\t$/, "")) : null; };
+  const plus = side("\\+\\+\\+"), minus = side("---"), to = f.match(/^rename to (.*)$/m)?.[1];
+  if (plus) return plus;
+  if (to) return unq(to);
+  if (minus) return minus;
+  const head = f.match(/^diff --git (.*)$/m)?.[1] ?? "", L = (head.length - 5) / 2;
+  if (head.startsWith("a/") && Number.isInteger(L) && head.slice(2, 2 + L) === head.slice(5 + L)) return head.slice(2, 2 + L);
+  const q = head.match(/^"a\/.*" ("b\/.*")$/);
+  return q ? unq(q[1]).slice(2) : "file";
+}
+
+// A path as GitHub shows it: its folder dim and the file's name bright, so the name is what the eye finds.
+function pathHtml(path) {
+  const cut = path.lastIndexOf("/") + 1;
+  // (One run inside, kept left to right: the list's rows cut a long path from the left with direction:rtl.)
+  return `<span class="dpath" title="${esc(path)}"><span class="pin"><span class="pdir">${esc(path.slice(0, cut))}</span><span class="pname">${esc(path.slice(cut))}</span></span></span>`;
+}
+
 function diffHtml(diff) {
   // One fold per file, with old and new line numbers; big files start shut so the page stays quick to scroll.
   return diff.split(/^(?=diff --git )/m).filter((f) => f.startsWith("diff --git ")).map((f) => {
-    const path = f.match(/^diff --git a\/(.+?) b\/(.+)$/m)?.[2] ?? "file";
+    const path = diffPath(f);
     const lines = f.split("\n");
     const start = lines.findIndex((l) => l.startsWith("@@"));
     const body = start >= 0 ? lines.slice(start) : [];
@@ -1172,7 +1211,7 @@ function diffHtml(diff) {
       return row;
     }).join("");
     const bin = /^Binary files /m.test(f);
-    return `<details class="dfile" ${body.length < 400 ? "open" : ""}><summary><span class="dpath">${esc(path)}</span><span class="da">+${add}</span><span class="dd">−${del}</span>${blocks(add, del)}</summary>
+    return `<details class="dfile" data-path="${esc(path)}" ${body.length < 400 ? "open" : ""}><summary>${pathHtml(path)}<span class="da">+${add}</span><span class="dd">−${del}</span>${blocks(add, del)}<span class="tofiles" data-act="tofiles" title="back to the Files list">↑</span></summary>
       <div class="diff">${rows || `<div class="dl"><span class="n"></span><span class="n"></span><span class="c dim">${bin ? "Binary file" : "No text changes"}</span></div>`}</div></details>`;
   }).join("");
 }
@@ -1193,7 +1232,7 @@ function renderPR(r) {
   const drop = known ? `<button class="pill ${sure ? "on" : ""}" data-act="detach" data-url="${esc(known.url)}">${sure ? "Remove from task" : "Not this task's"}</button>` : "";
   const head = `<header><button class="pill back" data-act="tochat" data-task="${esc(r.task)}">‹ Chat</button>${viewTitle(r.pr.split(":")[0], known?.number ?? r.pr.split(":").pop(), t?.name ?? r.task)}${drop}</header>`;
   if (!d) { $("#chat").innerHTML = head + `<div class="empty">Fetching it…</div>`; return; }
-  // Drawn again only when it was fetched again, so folds you opened or shut stay as they are.
+  // Drawn again only when it was fetched again, and then the diffs are kept if unchanged (below).
   const drawn = `${r.task}/${r.pr}@${S.prAt}`;
   if (S.prDrawn === drawn && $("#chat .prview")) return;
   S.prDrawn = drawn;
@@ -1243,13 +1282,18 @@ function renderPR(r) {
         ${row(conflictRow, updateBtn)}
         <div id="mergebox" data-gate="${esc(JSON.stringify(pr.gate ?? null))}" data-base="${esc(pr.baseRefName)}" data-main="${esc(pr.defaultBranch ?? "")}" data-draft="${pr.isDraft ? 1 : ""}" data-blocked="${failed || running || pr.reviewDecision === "CHANGES_REQUESTED" || pr.reviewDecision === "REVIEW_REQUIRED" || ["BLOCKED", "BEHIND"].includes(pr.mergeStateStatus) ? 1 : ""}" data-conflicts="${pr.mergeable === "CONFLICTING" ? 1 : ""}"></div>
       </div>` : ""}
-      <div class="seclabel">Files <span class="dim">${files.length}</span> <span class="da" style="font-size:13px">+${pr.additions}</span><span class="dd" style="font-size:13px">−${pr.deletions}</span></div>
-      <div class="card"><div class="cb" style="padding:4px 12px">${files.map((f) => `<div class="fstat"><span class="dpath" title="${esc(f.path)}">${esc(f.path)}</span><span class="da">+${f.additions}</span><span class="dd">−${f.deletions}</span>${blocks(f.additions, f.deletions)}</div>`).join("") || `<span class="dim">none</span>`}</div></div>
+      <div class="seclabel" id="prfiles">Files <span class="dim">${files.length}</span> <span class="da" style="font-size:13px">+${pr.additions}</span><span class="dd" style="font-size:13px">−${pr.deletions}</span></div>
+      <div class="card"><div class="cb" style="padding:4px 12px">${files.map((f) => `<div class="fstat" data-act="tofile" data-path="${esc(f.path)}" data-url="${esc(`${pr.url}/files`)}">${pathHtml(f.path)}<span class="da">+${f.additions}</span><span class="dd">−${f.deletions}</span>${blocks(f.additions, f.deletions)}</div>`).join("") || `<span class="dim">none</span>`}</div></div>
       ${pr.diff_error ? `<div class="card"><div class="ch">${pr.diff_final ? "GitHub doesn't serve a diff this large" : "The diff could not be fetched"}</div><div class="cb dim">${esc(pr.diff_error)}</div></div>` : ""}
-      ${diffHtml(pr.diff ?? "")}${pr.diff_cut ? `<div class="dim">…</div>` : ""}`;
+      <div id="prdiffs" data-sig="${esc(`${r.task}/${r.pr}@${pr.headRefOid}:${(pr.diff ?? "").length}`)}">${diffHtml(pr.diff ?? "")}${pr.diff_cut ? `<div class="dim">…</div>` : ""}</div>`;
   }
   const sc = $("#chat .scroll"), top = sc && S.prShown === r.pr ? sc.scrollTop : 0;
+  // Fetched again (every minute or so), the diffs are kept as they were when they haven't changed, so folds you opened
+  // or shut and lines you showed stay, and the scroll put back below lands where it was.
+  const kept = $("#prdiffs");
   $("#chat").innerHTML = head + `<div class="scroll"><div class="prview">${html}</div></div>`;
+  const fresh = $("#prdiffs");
+  if (kept && fresh && kept.dataset.sig === fresh.dataset.sig) fresh.replaceWith(kept);
   $("#chat .scroll").scrollTop = top; // a redraw keeps your place
   S.prShown = r.pr;
   renderMerge(r);
@@ -1607,6 +1651,13 @@ document.addEventListener("click", async (ev) => {
     case "merge-ask": S.merge.confirm = true; S.merge.msg = null; renderMerge(r); break;
     case "auto-ask": S.merge.confirm = "auto"; S.merge.msg = null; renderMerge(r); break;
     case "merge-cancel": S.merge.confirm = false; renderMerge(r); break;
+    case "tofile": { // a file in the Files list: its diff opened and brought to the top; past the diff's cut, on GitHub
+      const f = [...document.querySelectorAll("#chat .dfile")].find((x) => x.dataset.path === d.path);
+      if (!f) { window.open(d.url, "_blank", "noopener"); break; }
+      f.open = true; f.scrollIntoView({ block: "start", behavior: "smooth" }); break;
+    }
+    case "tofiles": // inside a file's header, which would fold it too
+      ev.preventDefault(); $("#prfiles")?.scrollIntoView({ block: "start", behavior: "smooth" }); break;
     case "detach":
       if (S.detach !== `${r.task}/${r.pr}`) { S.detach = `${r.task}/${r.pr}`; S.prDrawn = null; render(); break; }
       act({ verb: "attach", task: r.task, pr: d.url, drop: true }, () => { S.detach = null; nav(chatHash(r.task), true); });
