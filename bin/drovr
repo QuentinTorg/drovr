@@ -2885,6 +2885,12 @@ def cmd_sweep(a):
 HOUSEKEEPING, PRS, ORCHESTRATOR = "/sweep", "/prs", "/orchestrator"  # not possible task ids
 
 
+def booted():
+    """When this computer started, as the records write times."""
+    up = float(Path("/proc/uptime").read_text().split()[0])
+    return datetime.fromtimestamp(time.time() - up, timezone.utc)
+
+
 def resume_after_boot():
     """Once per boot, from the service's watcher: bring back each agent the computer lost when it went down, in its
     own session. Only agents that were still running (not ones that had already ended or were stopped on purpose),
@@ -2909,8 +2915,7 @@ def resume_after_boot():
     if pending.get("boot") == now_boot:
         lost = [tuple(x) for x in pending["lost"]]
     else:
-        up = float(Path("/proc/uptime").read_text().split()[0])
-        booted = datetime.fromtimestamp(time.time() - up, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        boot_at = booted().strftime("%Y-%m-%dT%H:%M:%SZ")
         lost = []
         for task in all_tasks():
             finished = task.get("prs") and all(p["state"] in ("merged", "closed") for p in task["prs"])
@@ -2918,7 +2923,7 @@ def resume_after_boot():
                 continue
             # Still marked running, or found gone only since this boot (something swept first): lost to the reboot.
             lost += [(task["id"], x["role"]) for x in task["agents"] if x.get("log") and x["terminal"] not in live
-                     and (not x.get("ended") or isinstance(x["ended"], str) and x["ended"] >= booted)]
+                     and (not x.get("ended") or isinstance(x["ended"], str) and x["ended"] >= boot_at)]
     failed = []
     for task_id, role in dict.fromkeys(lost):  # one try per agent, though a role can have several old entries
         with contextlib.suppress(SystemExit):
@@ -3044,6 +3049,7 @@ def cmd_park(a):
         t.pop("error", None)
         if t.get("status"):
             t["status"].update(next="nobody", handed=False, flagged=False, updated=now())
+    sweep(quiet=True)  # an agent the person already quit is marked so before this ends the rest: it stays ended on resume
     task = load(a.task)
     update(a.task, change)
     stuck = end_agents(task)
@@ -3057,6 +3063,20 @@ def cmd_park(a):
     if left:
         sys.exit(f"drovr: parked {a.task}, but could not end its {' and '.join(left)}; run park again")
     print(f"parked {a.task}")
+
+
+def to_bring_back(agent):
+    """Whether an agent ended only because its task was parked (marked True) or the computer went down under it (it
+    started before this boot and was found gone since). One that ended any other way stays ended: the person quit it."""
+    ended = agent.get("ended")
+    if not ended or not (agent.get("log") or agent.get("session")):  # running, or no conversation to go back to
+        return False
+    if ended is True:
+        return True
+    with contextlib.suppress(OSError, ValueError, TypeError):  # no /proc on a Mac
+        boot = booted()
+        return agent["started"] < boot.timestamp() and ended >= boot.strftime("%Y-%m-%dT%H:%M:%SZ")
+    return False
 
 
 def cmd_resume(a):
@@ -3083,10 +3103,8 @@ def cmd_resume(a):
     if not os.path.isdir(task["worktree"]):
         sys.exit(f"drovr: cannot resume '{task['id']}': its worktree is gone")
     role, running = a.role or "author", {x["role"] for x in task["agents"] if not x.get("ended")}
-    # Without a role: the author, and every other agent that parking ended (marked True). One that ended any other way
-    # (marked with the time) stays ended: the person quit it, or it was replaced.
-    others = [] if a.role else [x["role"] for x in task["agents"] if x.get("ended") is True and x["role"] != role
-                                 and (x.get("log") or x.get("session"))]  # with a conversation to go back to
+    # Without a role: the author, and every other agent that parking or a reboot ended.
+    others = [] if a.role else [x["role"] for x in task["agents"] if x["role"] != role and to_bring_back(x)]
     others = [r for r in dict.fromkeys(others) if r not in running]
     back, failed = [], []
     if role in running and not a.prompt and (task.get("parked") or others):
@@ -3097,11 +3115,19 @@ def cmd_resume(a):
     elif others and not a.prompt and all(x["role"] != role for x in task["agents"]):
         pass  # a task with no author: its other agents are the ones to bring back
     else:
-        start_agent(task, role, a.prompt, a.model, resume=True)
-        back.append(role)
+        try:
+            start_agent(task, role, a.prompt, a.model, resume=True)
+            back.append(role)
+        except SystemExit as e:
+            if a.prompt or not others:
+                raise
+            failed.append(str(e))
     for r in others:  # one that cannot come back does not keep the rest away
         try:
-            start_agent(load(a.task), r, None, resume=True)
+            task = load(a.task)
+            if back and task.get("parked"):  # parked again while these were starting: that is the later word
+                sys.exit(f"drovr: {a.task} was parked meanwhile; not resuming its {r}")
+            start_agent(task, r, None, resume=True)
             back.append(r)
         except SystemExit as e:
             failed.append(str(e))
@@ -3368,7 +3394,7 @@ def main():
     s = sub.add_parser("park", help="put a task aside: agents end; worktree, record and pull requests stay"); s.add_argument("task"); s.set_defaults(fn=cmd_park)
     s = sub.add_parser("resume", help="pick a parked task (or one whose agent ended) back up, its agents in their earlier sessions")
     s.add_argument("task", nargs="?"); s.add_argument("prompt", nargs="?"); s.add_argument("--model")
-    s.add_argument("--role", help="only this agent (default: the author and every other agent parking ended; a prompt goes to the author)")
+    s.add_argument("--role", help="only this agent (default: the author and every other agent that parking or a reboot ended; a prompt goes to the author)")
     s.add_argument("--all", action="store_true", help="every ended agent of every task that is not parked, for example after a reboot"); s.set_defaults(fn=cmd_resume)
     s = sub.add_parser("merge", help="merge one of a task's pull requests the configured way, if the task allows it")
     s.add_argument("task"); s.add_argument("pr", help="its URL, or its number when unambiguous")

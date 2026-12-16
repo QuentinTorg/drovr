@@ -1626,6 +1626,8 @@ export default class Tasks extends View {
         // do on its own, as switches; then the rare and final, as small words at the end.
         .when(open, (el) => {
           const live = (t.agents ?? []).some((a) => !a.ended);
+          // Ended by parking (marked true) and not back, though others are: a resume that was cut short, or one it failed for.
+          const away = live && t.mark !== "parked" ? t.agents.filter((a) => a.ended === true && (a.log || a.session)) : [];
           const checkin = !!s.flagged && / steps without you; continue\?/.test(s.ask ?? "");
           const doing = this.doing[t.key]?.verb;
           const step = checkin ? ["continue", "Continue"] : !live || t.mark === "parked" ? ["resume", "Resume"] : null;
@@ -1659,6 +1661,7 @@ export default class Tasks extends View {
             .child(h_flex().pl(16).pr(4).pt(4).gap_x(10).gap_y(4).flex_wrap().items_center()
               .child(h_flex().flex_none().gap(10).items_center().child(toggle("review", "auto review")).child(toggle("merge", "may merge")))
               .child(h_flex().flex_none().ml_auto().gap(10).items_center()
+                .when(away.length > 0, (x) => x.child(quiet(`back-${t.key}`, doing === "resume" ? DOING.resume : `resume ${away.length > 1 ? `${away.length} agents` : away[0].role}`, c.accent, (cx) => this.act(t, "resume", cx))))
                 .when(live && t.mark !== "parked", (x) => x.child(quiet(`park-${t.key}`, doing === "park" ? DOING.park : "park", c.dim, (cx) => this.act(t, "park", cx))))
                 .child(quiet(`close-${t.key}`, "close…", c.blocked, (cx) => { this.confirming = t.key; this.forceFor = null; cx.notify(); }))));
         });
