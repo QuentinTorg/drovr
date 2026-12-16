@@ -1109,8 +1109,7 @@ function renderChat() {
     // Swiped to: it comes in from the side it was pulled from.
     // With its messages, once they have loaded (kept out of sight until then, for up to a moment: it may have none).
     if (S.slideIn && !S.chat.length && Date.now() - S.slideAt < 700) {
-      const sc = $("#chat .scroll"); if (sc) sc.style.visibility = "hidden";
-      clearTimeout(S.slideTimer); S.slideTimer = setTimeout(() => { if (S.slideIn) { S.chatHtml = null; renderChat(); } }, 720);
+      const sc = $("#chat .scroll"); if (sc) sc.style.visibility = "hidden"; // (shown by swipeEnd's timer if none come)
     }
     else if (S.slideIn) {
       const sc = $("#chat .scroll"), from = S.slideIn;
@@ -2301,7 +2300,13 @@ function swipeEnd(ev, cancelled) {
   setTimeout(() => {
     swipe = null;
     S.slideIn = -side; S.slideAt = Date.now();
+    // The keyboard goes: the chat isn't drawn again under it (see render), so the other would never slide in.
+    document.activeElement?.blur?.();
     go(r.task, to.role);
+    // One with no messages slides in empty after a moment; and the slide never waits for a later chat, should this
+    // one not be drawn at all (you went on to the list, or a pull request).
+    clearTimeout(S.slideTimer);
+    S.slideTimer = setTimeout(() => { if (S.slideIn) { S.chatHtml = null; renderChat(); S.slideIn = 0; } }, 720);
   }, 140);
 }
 document.addEventListener("pointerup", (ev) => swipeEnd(ev, false));
