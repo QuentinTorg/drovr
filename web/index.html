@@ -1698,7 +1698,7 @@ document.addEventListener("click", async (ev) => {
       if (box && a?.mark) { box.value = unmark(box.value, a.mark); grow(box); } // its marker goes with it
       URL.revokeObjectURL(a?.url); S.attach.splice(Number(d.i), 1); renderChat(); break;
     }
-    case "out-retry": { const o = S.outbox.find((x) => x.id === Number(d.id)); if (o) { o.state = "going"; o.err = null; S.chatHtml = null; renderChat(); pump(); } break; }
+    case "out-retry": { const o = S.outbox.find((x) => x.id === Number(d.id)); if (o) { o.state = "going"; o.err = null; S.chatHtml = null; render(); renderChat(); pump(); } break; }
     case "out-drop": {
       const o = S.outbox.find((x) => x.id === Number(d.id));
       o?.atts.forEach((a) => URL.revokeObjectURL(a.url));
@@ -2014,8 +2014,8 @@ async function lane(to) {
       S.outbox = S.outbox.filter((x) => x !== o);
     } catch (e) { o.state = "failed"; o.err = e.message; }
     // To the end only in the chat it was sent from: not pulled there from another, or from a pull request.
-    const r = route();
-    if (r && r.task === o.task && !r.pr && !typing()) S.jump = true;
+    const r = route(), shown = inChat(r) && r.task === o.task ? chatAgents(r).find((a) => a.role === shownRole(r)) : null;
+    if (shown?.terminal === o.to && !typing()) S.jump = true;
     outShow(o);
     if (o.state === "failed") render(); // the task list says so too (see the list)
   }
@@ -2102,7 +2102,7 @@ function attach(file) {
     const r = await fetch("/api/upload", { method: "POST", headers: { "Content-Type": blob.type, "X-Drovr": "1" }, body: blob });
     const j = await r.json().catch(() => ({ error: `HTTP ${r.status}` }));
     if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
-    a.path = j.path; renderChat();
+    a.path = j.path; if (S.attach.includes(a)) renderChat(); // its thumbnail; one already sent has none to redraw
     return j.path;
   })();
   a.done.catch((e) => {
