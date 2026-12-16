@@ -477,7 +477,7 @@ function taskRow(t, showRepo) {
         // final, as small words at the end.
         const checkin = t.status?.flagged && / steps without you; continue\?/.test(s.ask ?? "");
         const first = checkin ? ["continue", "Continue"] : !live || t.mark === "parked" ? ["resume", "Resume"] : ["chat", "Open chat"];
-        const sw = (k, label) => `<button class="switch ${allow(k) ? "on" : ""}" data-act="allow" data-what="${k}" data-off="${allow(k) ? 1 : ""}" data-task="${esc(t.id)}"><i></i>${label}</button>`;
+        const sw = (k, label) => `<button class="switch ${allow(k) ? "on" : ""}" data-act="allow" data-what="${k}" data-off="${allow(k) ? 1 : ""}" data-task="${esc(t.id)}" ${S.doing[t.id] ? "disabled" : ""}><i></i>${label}</button>`;
         const doing = S.doing[t.id]?.verb, off = doing ? "disabled" : "";
         return `<div class="controls primary"><button class="btn main" data-act="${first[0]}" data-task="${esc(t.id)}" ${first[0] !== "chat" ? off : ""}>${
           doing === first[0] ? `<span class="spin"></span> ${{ resume: "Resuming…", continue: "Continuing…" }[doing]}` : first[1]}</button>
@@ -531,7 +531,7 @@ function renderList() {
     ${S.shells.filter((m) => m.on).map((m) => `<div class="bar launch" style="padding-top:0"><span class="mname">${esc(m.on)}</span><span style="flex:1"></span>${shellBtn(m)}</div>`).join("")}
     <div class="bar">sort <button class="pill ${S.sort === "status" ? "on" : ""}" data-act="sort" data-sort="status">status</button>
       <button class="pill ${S.sort === "repo" ? "on" : ""}" data-act="sort" data-sort="repo">repo</button></div>
-    ${S.actErr || S.err ? `<div class="err">${esc(S.actErr || S.err)}</div>` : ""}
+    ${[S.err, S.actErr].filter(Boolean).map((x) => `<div class="err">${esc(x)}</div>`).join("")}
     <div class="scroll">
       ${groups.filter((g) => g[2].length || g[4]).map(([label, color, ts, showRepo, old]) => `<div class="group" style="color:${color}"><span>${esc(label)}</span><span>${ts.length + (old || 0)}</span></div>${ts.map((t) => taskRow(t, showRepo)).join("")}${old ? fold(`${old} older`, "") : ""}`).join("")}
       ${tail}
@@ -1673,13 +1673,16 @@ async function act(body, after) {
     ok = false;
     // Refused because something would be lost: ask again, now offering to discard it.
     const lost = body.verb === "close" && e.message.match(/not closing '[^']*': (.*)\. Use --force to discard\.$/)?.[1];
-    if (lost) S.confirm = { task: body.task, force: true, text: `${lost[0].toUpperCase() + lost.slice(1)}. Discard it?` };
-    else S.actErr = e.message; // its own line, kept until the next action: S.err goes each time the list comes back
+    // If another task's question has been opened since, that one stays and this is said above the list instead.
+    if (lost && (!S.confirm || S.confirm.task === body.task) && S.open === body.task) S.confirm = { task: body.task, force: true, text: `${lost[0].toUpperCase() + lost.slice(1)}. Discard it?` };
+    else S.actErr = e.message.replace(/ Use --force to discard\.$/, ""); // its own line, kept until the next action: S.err goes each time the list comes back
   }
   // Until the list shows what was done: the button would offer it again for a moment. Not if it failed.
   if (!ok) delete S.doing[body.task];
+  await loadTasks(); // not the chat too: a pull request open beside the list can take a minute
+  if (S.doing[body.task] === mine) delete S.doing[body.task];
+  render();
   await tick();
-  if (S.doing[body.task] === mine) { delete S.doing[body.task]; render(); }
 }
 
 document.addEventListener("click", async (ev) => {

@@ -565,12 +565,13 @@ export default class Tasks extends View {
   refresh(cx, sure = false) {
     if (this.busy) { this.lookAgain ||= sure; return; } // one look at a time, however slow a machine is
     this.busy = true;
-    // What was done before this look began: the look shows it, so its button stops saying it's under way.
+    // What was done before this look began: its button stops saying it's under way once its machine has answered.
     const over = Object.keys(this.doing).filter((k) => this.doing[k].done);
     cx.spawn(async (cx) => {
       const ms = machines().map((m) => m.name);
       const heard = {};
       const failed = [];
+      const said = new Set(); // the machines that answered this time, by key
       let answered = 0; // machines that answered this time; kept old lists don't count
       await Promise.all((ms.length ? ms : [null]).map(async (on) => {
         const key = on ?? "";
@@ -578,7 +579,7 @@ export default class Tasks extends View {
           const r = await exec("drovr", ["ls", "--json"], { on, timeout: 10000 });
           if (r.code !== 0) throw new Error(r.stderr.trim() || `drovr exited ${r.code}`);
           heard[key] = JSON.parse(r.stdout).map((t) => ({ ...t, on }));
-          answered++;
+          answered++; said.add(key);
         } catch (e) {
           // A machine that did not answer keeps what it last said; one without drovr is not a problem.
           if (this.byMachine[key]) heard[key] = this.byMachine[key];
@@ -609,8 +610,9 @@ export default class Tasks extends View {
       const fresh = this.tasks.filter((t) => !(seenKey(t.on, t.id) in looked));
       if (fresh.length) { for (const t of fresh) looked[seenKey(t.on, t.id)] = Date.now(); setShared("drovr-seen", looked); }
       const seen = JSON.stringify([this.tasks, this.problem, looked, orchestrators()]); // its spinner starts and stops
-      for (const k of over) delete this.doing[k];
-      if (seen !== this.seen || over.length) { this.seen = seen; cx.notify(); }
+      const shown = over.filter((k) => said.has(this.doing[k]?.on));
+      for (const k of shown) delete this.doing[k];
+      if (seen !== this.seen || shown.length) { this.seen = seen; cx.notify(); }
       if (this.lookAgain) { this.lookAgain = false; this.refresh(cx); }
       this.name(this.tasks);
       await this.releaseOrchHeld(cx);
@@ -781,7 +783,7 @@ export default class Tasks extends View {
   // Run a drovr command on a task (park, resume, allow), on the machine the task lives on.
   act(t, verb, cx, ...more) {
     if (this.doing[t.key]) return; // one at a time for a task: a second click must not start a second agent
-    const mine = this.doing[t.key] = { verb }; // its button says so until a look shows the result
+    const mine = this.doing[t.key] = { verb, on: t.on ?? "" }; // its button says so until a look shows the result
     this.said = null;
     cx.notify();
     // Closing the task you're looking at leaves the blank page, not whichever tab Herdr picks next.
@@ -794,7 +796,8 @@ export default class Tasks extends View {
         if (r.code !== 0) this.said = (r.stderr.trim() || `${verb} failed`).replace(/^drovr: /, "").replace(/ Use --force to discard\.$/, "");
         if (verb === "close") {
           // Refused because something would be lost: ask again, now offering to discard it.
-          if (r.code !== 0 && /Use --force to discard\.$/.test(r.stderr.trim())) {
+          // If you have since gone on to another task's question, that one stays and this is said above the list instead.
+          if (r.code !== 0 && this.confirming === t.key && /Use --force to discard\.$/.test(r.stderr.trim())) {
             this.forceFor = t.key;
             const lost = r.stderr.trim().match(/not closing '[^']*': (.*)\. Use --force to discard\.$/)?.[1];
             this.refusal = lost ? lost[0].toUpperCase() + lost.slice(1) : null;
