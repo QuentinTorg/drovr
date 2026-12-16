@@ -246,6 +246,8 @@
   .dl.dla { background:rgba(46,160,67,.15); } .dl.dla .n { background:rgba(46,160,67,.25); color:#7ee787; }
   .dl.dld { background:rgba(248,81,73,.15); } .dl.dld .n { background:rgba(248,81,73,.25); color:#ffa198; }
   .dl.hunk { background:rgba(56,139,253,.12); color:var(--dim); }
+  .dl.dgap { background:rgba(56,139,253,.08); color:var(--accent); } .dl.dgap .c { display:flex; gap:14px; padding:2px 12px 2px 4px; }
+  .gx { cursor:pointer; user-select:none; } .gx:hover { color:var(--fg); text-decoration:underline; }
   .btn.mergego { background:#238636; color:#fff; font-weight:600; padding:8px 16px; } .btn.mergego.muted { background:#30363d; color:var(--fg); }
   .btn.mergego.danger { background:#da3633; } .btn[disabled] { opacity:.6; }
   .thumbwrap { display:block; margin:6px 0; } .thumb { max-width:min(100%, 360px); max-height:260px; border-radius:8px; border:1px solid var(--line); display:block; }
@@ -1190,6 +1192,50 @@ function pathHtml(path) {
   return `<span class="dpath" title="${esc(path)}"><span class="pin"><span class="pdir">${esc(path.slice(0, cut))}</span><span class="pname">${esc(path.slice(cut))}</span></span></span>`;
 }
 
+// A run of lines the diff left out (new-side numbers from to to, to "" for up to the end; the old side's number is the
+// new one plus delta), as GitHub offers them: 20 more next to the change on either side, or all of them.
+const GAP = 20;
+function gapRow(from, to, delta) {
+  const n = to === "" ? null : to - from + 1;
+  const pick = (dir, label, title) => `<span class="gx" data-act="expand" data-dir="${dir}" title="${title}">${label}</span>`;
+  const what = n === null ? pick("down", "↓ More", "the lines after this")
+    : n <= GAP ? pick("all", `↕ ${n} line${n > 1 ? "s" : ""}`, "show them")
+    : `${pick("down", "↓", `${GAP} more after the change above`)}${pick("all", `↕ ${n} lines`, "show all of them")}${pick("up", "↑", `${GAP} more before the change below`)}`;
+  return `<div class="dl dgap" data-from="${from}" data-to="${to}" data-delta="${delta}"><span class="n"></span><span class="n"></span><span class="c">${what}</span></div>`;
+}
+
+// Fills a gap's lines in from the file as the pull request has it, fetched once per file and commit.
+async function expandGap(gx, r) {
+  const g = gx.closest(".dgap"), f = gx.closest(".dfile"), oid = S.prData?.pr?.headRefOid;
+  if (!g || !f || !oid || g.dataset.busy) return;
+  const key = `${r.task}/${r.pr}@${oid}:${f.dataset.path}`;
+  g.dataset.busy = "1";
+  try {
+    S.prLines ??= {};
+    S.prLines[key] ??= api(`/api/prfile?task=${encodeURIComponent(r.task)}&n=${encodeURIComponent(r.pr)}&oid=${oid}&path=${encodeURIComponent(f.dataset.path)}`).then((j) => j.lines);
+    const lines = await S.prLines[key];
+    let from = +g.dataset.from, to = g.dataset.to === "" ? lines.length : +g.dataset.to;
+    const delta = +g.dataset.delta, dir = gx.dataset.dir;
+    const a = dir === "up" ? Math.max(from, to - GAP + 1) : from, b = dir === "down" ? Math.min(to, from + GAP - 1) : to;
+    const html = lines.slice(a - 1, b).map((l, i) => `<div class="dl"><span class="n">${a + i + delta}</span><span class="n">${a + i}</span><span class="c">${esc(" " + l)}</span></div>`).join("");
+    // Lines after the change above go before the gap, ones before the change below after it.
+    g.insertAdjacentHTML(dir === "up" ? "afterend" : "beforebegin", html);
+    if (dir === "up") to = a - 1; else from = b + 1;
+    if (from > to) {
+      // All shown: the @@ line of the change below says nothing more, as on GitHub. (The lines shown before it may
+      // stand between.)
+      let x = g.nextElementSibling;
+      while (x && !x.classList.contains("hunk") && !x.classList.contains("dgap")) x = x.nextElementSibling;
+      if (x?.classList.contains("hunk")) x.remove();
+      g.remove();
+    } else g.outerHTML = gapRow(from, to, delta); // the file's end is known now
+  } catch (e) {
+    delete S.prLines[key];
+    g.querySelector(".c").insertAdjacentHTML("beforeend", ` <span class="dd">${esc(e.message)}</span>`);
+  }
+  delete g.dataset.busy;
+}
+
 function diffHtml(diff) {
   // One fold per file, with old and new line numbers; big files start shut so the page stays quick to scroll.
   return diff.split(/^(?=diff --git )/m).filter((f) => f.startsWith("diff --git ")).map((f) => {
@@ -1199,17 +1245,24 @@ function diffHtml(diff) {
     const body = start >= 0 ? lines.slice(start) : [];
     if (body.length && body[body.length - 1] === "") body.pop();
     const add = body.filter((l) => l.startsWith("+")).length, del = body.filter((l) => l.startsWith("-")).length;
+    // The lines the diff leaves out, before each part and after the last, can be shown (gap): not for a deleted file,
+    // which the pull request no longer has.
+    const gone = /^\+\+\+ \/dev\/null$/m.test(f);
     let o = 0, n = 0;
     const rows = body.map((l) => {
       const h = l.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)/);
-      if (h) { o = +h[1]; n = +h[2]; return `<div class="dl hunk"><span class="n"></span><span class="n"></span><span class="c">${esc(l)}</span></div>`; }
+      if (h) {
+        const from = n || 1, gap = gone || +h[2] <= from ? "" : gapRow(from, +h[2] - 1, +h[1] - +h[2]);
+        o = +h[1]; n = +h[2];
+        return `${gap}<div class="dl hunk"><span class="n"></span><span class="n"></span><span class="c">${esc(l)}</span></div>`;
+      }
       if (l.startsWith("\\")) return `<div class="dl"><span class="n"></span><span class="n"></span><span class="c dim">${esc(l)}</span></div>`;
       const kind = l[0] === "+" ? "dla" : l[0] === "-" ? "dld" : "";
       const row = `<div class="dl ${kind}"><span class="n">${kind === "dla" ? "" : o}</span><span class="n">${kind === "dld" ? "" : n}</span><span class="c">${esc(l) || " "}</span></div>`;
       if (kind !== "dla") o++;
       if (kind !== "dld") n++;
       return row;
-    }).join("");
+    }).join("") + (gone || !n || /^--- \/dev\/null$/m.test(f) ? "" : gapRow(n, "", o - n)); // after the last part (a new file has none): up to the file's end, not known yet
     const bin = /^Binary files /m.test(f);
     return `<details class="dfile" data-path="${esc(path)}" ${body.length < 400 ? "open" : ""}><summary>${pathHtml(path)}<span class="da">+${add}</span><span class="dd">−${del}</span>${blocks(add, del)}<span class="tofiles" data-act="tofiles" title="back to the Files list">↑</span></summary>
       <div class="diff">${rows || `<div class="dl"><span class="n"></span><span class="n"></span><span class="c dim">${bin ? "Binary file" : "No text changes"}</span></div>`}</div></details>`;
@@ -1651,6 +1704,7 @@ document.addEventListener("click", async (ev) => {
     case "merge-ask": S.merge.confirm = true; S.merge.msg = null; renderMerge(r); break;
     case "auto-ask": S.merge.confirm = "auto"; S.merge.msg = null; renderMerge(r); break;
     case "merge-cancel": S.merge.confirm = false; renderMerge(r); break;
+    case "expand": expandGap(b, r); break;
     case "tofile": { // a file in the Files list: its diff opened and brought to the top; past the diff's cut, on GitHub
       const f = [...document.querySelectorAll("#chat .dfile")].find((x) => x.dataset.path === d.path);
       if (!f) { window.open(d.url, "_blank", "noopener"); break; }

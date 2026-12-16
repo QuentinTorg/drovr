@@ -601,6 +601,18 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(200, {"pr": pull_request(known["url"]), "known": known})
                 except (RuntimeError, ValueError) as e:  # GitHub out of reach: what drovr last saw still helps
                     return self.reply(200, {"pr": None, "known": known, "error": str(e)})
+            if url.path == "/api/prfile":
+                # A file as the pull request has it, for the lines around its changes: only from the task's own pull
+                # requests (as /api/pr), at the commit the page showed, so the lines match the diff's numbers.
+                t = task(q.get("task", ""))
+                known = next((p for p in (t or {}).get("prs") or [] if f"{p['url'].split('/')[4]}:{p['number']}" == q.get("n")), None)
+                oid, path = q.get("oid", ""), q.get("path", "")
+                if not known or not re.fullmatch(r"[0-9a-f]{40}", oid) or not path or path.startswith("/") or ".." in path.split("/"):
+                    return self.reply(404, {"error": "not a file of this task's pull requests"})
+                code, out, err = gh_api(known["url"], f"contents/{quote(path)}?ref={oid}", "-H", "Accept: application/vnd.github.raw", timeout=60)
+                if code:
+                    return self.reply(502, {"error": err.splitlines()[0] if err.strip() else "GitHub could not be reached"})
+                return self.reply(200, {"lines": out.split("\n")[:-1] if out.endswith("\n") else out.split("\n")})
             if url.path == "/api/issue":
                 # ref: a number, in the task's home repo, or an issue's full address in any of the task's repos.
                 ref, repos = q.get("ref", ""), task_repos(q.get("task", ""))
