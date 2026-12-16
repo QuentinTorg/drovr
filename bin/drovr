@@ -2499,12 +2499,14 @@ def named_prs(task, known_urls, places):
     """The status job's pull requests for the task as URLs.
 
     A #number is one the task already knows by another way (its branches, its agents, a link), whatever its repo;
-    else it is looked up in the task's repo and each submodule it has a branch in (those GitHub could be read for,
-    given as places), and kept only if exactly one
-    has it. Looked up in the task's repo alone, a submodule's #645 came out as the main repo's #645, someone else's.
+    else it is looked up in the task's repo, each submodule it has a branch in (those GitHub could be read for, given
+    as places) and each repo it already has a pull request in. The status job names a number as the agents wrote it,
+    with no repo: looked up only where the task has branches, a #750 in another repo it worked in came out as the main
+    repo's #750, someone else's. So a number found in several repos is the one you opened, if just one is; else none.
     """
-    known = dict(task.get("named_numbers") or {})
+    known = dict(task.get("pr_numbers") or {})
     out = []
+    repos = sorted({u.split("/pull/")[0] for u in known_urls if PR_URL.fullmatch(u)})
     for x in (task.get("status") or {}).get("named") or []:
         if x.startswith("http"):
             out.append(x)
@@ -2515,24 +2517,32 @@ def named_prs(task, known_urls, places):
             out += mine if len(mine) == 1 else []  # in two repos the task knows: no telling which was meant
             continue
         if x not in known:
-            hits, failed = [], False
-            for d in places:
+            hits, failed = {}, False
+            asks = [(["gh", "pr", "view", n, "--json", "url,author", "-q", '.url + " " + .author.login'], d) for d in places]
+            for r in repos:  # https://host/owner/repo
+                host, path = urllib.parse.urlsplit(r).hostname, urllib.parse.urlsplit(r).path.strip("/")
+                asks.append((["gh", "api", "--hostname", host, f"repos/{path}/pulls/{n}", "-q", '.html_url + " " + .user.login'], None))
+            for cmd, d in asks:
                 try:
-                    r = sh("gh", "pr", "view", n, "--json", "url", "-q", ".url", cwd=d, check=False, timeout=60)
+                    r = sh(*cmd, cwd=d, check=False, timeout=60)
                 except (OSError, subprocess.TimeoutExpired):
                     failed = True
                     break
-                if r.returncode and "Could not resolve" not in (r.stderr or ""):
+                if r.returncode and not re.search(r"Could not resolve|Not Found|HTTP 404", r.stderr or ""):
                     failed = True  # not a "no such PR": a network error
                     break
-                hits += [r.stdout.strip()] if r.stdout.strip() else []
+                url, _, who = r.stdout.strip().partition(" ")
+                if r.returncode == 0 and url:
+                    hits[url] = who
             if failed:
                 continue  # ask next time
-            known[x] = hits[0] if len(hits) == 1 else None
+            if len(hits) > 1:
+                hits = {u: w for u, w in hits.items() if w and w == gh_login(urllib.parse.urlsplit(u).hostname)}
+            known[x] = next(iter(hits)) if len(hits) == 1 else None
         if known[x]:
             out.append(known[x])
-    if known != (task.get("named_numbers") or {}):
-        update(task["id"], lambda t: t.update(named_numbers=known))
+    if known != (task.get("pr_numbers") or {}):
+        update(task["id"], lambda t: t.update(pr_numbers=known))
     return out
 
 
@@ -2573,14 +2583,18 @@ def refresh_prs(task):
     linked = (task.get("status") or {}).get("linked") or []
     # The ones the status job says are the task's (written, reviewed or carried on), whoever opened them. #numbers
     # are looked up only where GitHub could be read (listed): a submodule it can't read would fail every time.
-    named = named_prs(task, set(by_branch) | set(prs) | set(made) | set(attached) | set(linked), [d for d in dict.fromkeys([task["repo"], *places]) if d in listed])
+    # What #numbers gave before they were looked up in every repo the task has worked in (named_numbers): not known
+    # to the task by that alone, so not trusted to say what a number is, and dropped below unless found another way.
+    stale = set((task.get("named_numbers") or {}).values()) - {None}
+    named = named_prs(task, (set(by_branch) | set(prs) | set(made) | set(attached) | set(linked)) - (stale - by_branch - set(made) - set(attached) - set(linked)),
+                      [d for d in dict.fromkeys([task["repo"], *places]) if d in listed])
     for url in theirs - own - set(attached) - by_branch:
         prs.pop(url, None)
-    # Once (the old named_urls): drop ones a #number wrongly gave from the main repo, unless found another way.
-    for url in set((task.get("named_urls") or {}).values()) - {None} - by_branch - set(made) - set(attached) - set(linked) - set(named):
+    # Once (the old named_urls and named_numbers): drop ones a #number wrongly gave, unless found another way.
+    for url in (set((task.get("named_urls") or {}).values()) | stale) - {None} - by_branch - set(made) - set(attached) - set(linked) - set(named):
         prs.pop(url, None)
-    if "named_urls" in task:
-        update(task["id"], lambda t: t.pop("named_urls", None))
+    if "named_urls" in task or "named_numbers" in task:
+        update(task["id"], lambda t: (t.pop("named_urls", None), t.pop("named_numbers", None)))
     made = made + [u for u in named if u not in made]
     for url in dict.fromkeys(attached + made + linked):
         if url in detached or url in by_branch or (url in others and url not in attached and url not in own) \
