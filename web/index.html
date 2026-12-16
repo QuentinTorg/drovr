@@ -1557,9 +1557,26 @@ if (window.visualViewport) {
 // Measured on a hidden copy, and the box touched only when its height is to change: collapsing the box itself to
 // measure it moved the text under iOS's autocorrect on every key, which left its underlines and suggestions behind.
 let ruler = null;
+const NATIVE_GROW = !!window.CSS?.supports?.("field-sizing", "content") && !!window.ResizeObserver, sized = new WeakSet();
 function grow(el) {
   if (el.classList.contains("direct")) { el.style.height = ""; return; } // keys mode: kept 1 px, out of the way
   const room = window.visualViewport?.height ?? window.innerHeight;
+  // Where the browser can size the box to its text itself (field-sizing: Safari 26.2 on), it does: the box then grows
+  // as part of the same layout that wraps the line, which iOS's autocorrect follows. Grown from here, a step later,
+  // the text moved up under its underlines and suggestions, which stayed where the line had been.
+  if (NATIVE_GROW) {
+    el.style.height = ""; el.style.fieldSizing = "content"; el.style.maxHeight = Math.round(Math.max(room / 3, 60)) + "px";
+    if (!sized.has(el)) {
+      sized.add(el);
+      let was = el.offsetHeight;
+      // A chat that was at its end stays there as the box grows.
+      new ResizeObserver(() => {
+        const sc = $("#chat .scroll"), dh = el.offsetHeight - was; was = el.offsetHeight;
+        if (sc && dh > 0 && sc.scrollHeight - sc.scrollTop - sc.clientHeight < 60 + dh) sc.scrollTop = sc.scrollHeight;
+      }).observe(el);
+    }
+    return;
+  }
   const cs = getComputedStyle(el);
   if (!ruler) { ruler = document.createElement("textarea"); ruler.setAttribute("aria-hidden", "true"); ruler.tabIndex = -1; document.body.append(ruler); }
   // Its exact width, not offsetWidth (whole pixels): half a pixel more and a word that only just fits in the box fits
