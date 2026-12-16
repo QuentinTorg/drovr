@@ -2506,7 +2506,7 @@ def named_prs(task, known_urls, places, owned_urls):
     So a number found in several repos is the one you opened, if just one is; else none. An answer is kept with the
     repos it was asked in, and asked again once the task has worked in another.
     """
-    known = dict(task.get("pr_numbers") or {})
+    known = {k: v for k, v in (task.get("pr_numbers") or {}).items() if isinstance(v, dict)}
     out = []
     repos = sorted({u.split("/pull/")[0] for u in owned_urls if PR_URL.fullmatch(u)})
     where = sorted(set(places) | set(repos))
@@ -2599,13 +2599,18 @@ def refresh_prs(task):
     # What #numbers gave before they were looked up in every repo the task has worked in (named_numbers): not known
     # to the task by that alone, so not trusted to say what a number is, and dropped below unless found another way.
     stale = set((task.get("named_numbers") or {}).values()) - {None}
+    # Nor does what a #number gave last time say what it is now: one taken from too few repos would otherwise match
+    # itself from then on and never be asked again. Each is asked again (from what named_prs keeps), and let go
+    # below if the answer has changed.
+    stale |= {v.get("url") for v in (task.get("pr_numbers") or {}).values() if isinstance(v, dict)} - {None}
     untrusted = stale - by_branch - set(made) - set(attached) - set(linked)
     named = named_prs(task, (set(by_branch) | set(prs) | set(made) | set(attached) | set(linked)) - untrusted,
                       [d for d in dict.fromkeys([task["repo"], *places]) if d in listed],
-                      (set(by_branch) | set(made) | set(attached) | set(prs)) - untrusted - (set(linked) - set(prs)))
+                      (set(by_branch) | set(made) | set(attached) | set(prs)) - untrusted)
     for url in theirs - own - set(attached) - by_branch:
         prs.pop(url, None)
-    # Once (the old named_urls and named_numbers): drop ones a #number wrongly gave, unless found another way.
+    # Drop ones a #number gave (the old named_urls and named_numbers, or pr_numbers before an answer changed) that
+    # it no longer gives, unless found another way.
     for url in (set((task.get("named_urls") or {}).values()) | stale) - {None} - by_branch - set(made) - set(attached) - set(linked) - set(named):
         prs.pop(url, None)
     if "named_urls" in task or "named_numbers" in task:
