@@ -137,8 +137,6 @@
      takes no room; a tap on the terminal or the keyboard button brings the keyboard up. Kept on the page, not hidden:
      a phone only opens its keyboard for a box it can see. 16px: smaller, and iOS zooms the page in when it focuses. */
   #box.direct { position:absolute; left:0; bottom:0; width:1px; height:1px; padding:0; border:0; opacity:0; font-size:16px; caret-color:transparent; resize:none; }
-  .retbtn { flex:none; width:34px; height:34px; border-radius:999px; display:inline-flex; align-items:center; justify-content:center; color:var(--dim); touch-action:manipulation; }
-  .retbtn.on { color:var(--accent); background:var(--hover); }
   .kbd { padding:6px 12px; border-radius:999px; background:var(--hover); color:var(--fg); display:inline-flex; align-items:center; gap:6px; font-size:13px; }
   .kbd.on { background:var(--accent); color:#0b1020; }
   /* The question an agent is stuck on, as a card: readable text, and options big enough to tap. */
@@ -226,6 +224,7 @@
   details.fold > summary { list-style:none; cursor:pointer; } details.fold > summary::-webkit-details-marker { display:none; }
   .ok { color:#3fb950; } .bad { color:#f85149; } .wait { color:#d29922; } .dim { color:var(--dim); font-size:13px; }
   .fstat { display:flex; align-items:center; gap:8px; padding:6px 0; font-size:13px; border-bottom:1px solid var(--line); }
+  .who .bad { color:var(--bad); }
   .fstat:last-child { border-bottom:0; }
   .fstat { cursor:pointer; margin:0 -12px; padding:6px 12px; } .fstat:hover { background:var(--hover); }
   .pin { direction:ltr; unicode-bidi:embed; } .pdir { color:var(--dim); } .pname { color:var(--fg); font-weight:600; }
@@ -273,7 +272,7 @@
 "use strict";
 // One page, two screens: the task list, and one task's chats (a tab per agent, the orchestrator, and + for another).
 // Where you are lives in the address (#t/<task>/<role>, #orchestrator) so back and reload keep it.
-const S = { models: {}, attach: [], boxes: {}, tasks: [], orch: {}, shells: [], held: {}, open: null, sort: localStorage.sort || "status", confirm: null, err: null,
+const S = { models: {}, attach: [], outbox: [], boxes: {}, tasks: [], orch: {}, shells: [], held: {}, open: null, sort: localStorage.sort || "status", confirm: null, err: null,
             chat: [], chatKey: null, screen: "", notes: false, busy: false };
 const $ = (sel) => document.querySelector(sel);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -520,6 +519,7 @@ function renderList() {
   const shellBtn = (m) => `<span class="shellbtn ${route()?.task === ":shells" && route().on === (m.on ?? null) ? "sel" : ""}"><button data-act="shells" data-on="${esc(m.on ?? "")}"><span class="mono">&gt;_</span> Shells</button><button data-act="newshell" data-on="${esc(m.on ?? "")}" aria-label="a new shell"${S.opening ? " disabled" : ""}>+</button></span>`;
   const html = `
     <header><h1>Tasks</h1></header>
+    ${S.outbox.filter((o) => o.state === "failed").map((o) => `<button class="orch" data-act="out-open" data-id="${o.id}"><span class="bad" style="color:var(--bad)">not sent</span><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(o.role)}${o.task === "orchestrator" ? "" : ` · ${esc(o.task)}`}: ${esc(o.shown)}</span></button>`).join("")}
     <div class="bar launch" style="padding-top:0">
       <button class="orch ${route()?.task === "orchestrator" ? "sel" : ""}" data-act="orch">✦ <span style="flex:1">Orchestrator</span>
         <span style="font-size:12px;color:var(--dim)">${o.live ? esc(o.state ?? "") : "not running"}</span></button>
@@ -888,9 +888,8 @@ function typeText(text) {
 const ZW = "\u200b";
 function resetBox(box) { box.value = ZW; box.setSelectionRange(1, 1); }
 
-// A send button as it stands: while a message goes, all of them greyed and the tapped one saying so. Drawn into the
-// chat, not only set on the button, so a redraw while it goes (a poll with new messages) doesn't bring back a live one.
-const sendBtn = (cls, value, label, extra = "") => `<button class="${cls}" type="submit"${value ? ` value="${value}"` : ""}${extra}${S.sending ? " disabled" : ""}>${S.sending && S.sendingAs === value ? "Sending…" : label}</button>`;
+// A send button. Never held while a message goes: that waits in the outbox, shown in the chat (see pump).
+const sendBtn = (cls, value, label, extra = "") => `<button class="${cls}" type="submit"${value ? ` value="${value}"` : ""}${extra}>${label}</button>`;
 
 // ---------- the agent's model and effort, switched in the same conversation ----------
 // The choices are what the agent's own tool lists now (fetched by its computer), so a new model shows up by itself.
@@ -1048,6 +1047,10 @@ function renderChat() {
   const held = (agent ? S.held[agent.terminal] ?? [] : []).map((text, n) => `<div class="who mine">⏸ waiting for ${esc(agent.role)} to finish</div>
       <div class="bub mine held"><div class="heldbar"><button class="pill" data-act="held-send" data-n="${n}">send now</button><button class="pill" data-act="held-drop" data-n="${n}">×</button></div>
       <div data-act="held-edit" data-n="${n}">${esc(text)}</div></div>`).join("");
+  // Messages on their way (see the outbox): shown at once where they will land, and one that failed says so, with
+  // the ways on from there.
+  // In any chat that shows that terminal: the orchestrator's is reached from every task.
+  const going = S.outbox.filter((o) => agent && o.to === agent.terminal && (o.task === r.task || agent.role === "orchestrator")).map(outHtml).join("");
   const scroller = $("#chat .scroll");
   const atEnd = !scroller || scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 60;
   const draft = $("#box")?.value ?? "";
@@ -1077,7 +1080,7 @@ function renderChat() {
       <div class="sendrow"><div class="mode"><button type="button" class="${S.direct ? "" : "on"}" data-act="direct" data-on="">line</button><button type="button" class="${S.direct ? "on" : ""}" data-act="direct" data-on="1">keys</button></div>
         ${S.direct ? `<button type="button" class="kbd" data-act="kbd" title="keyboard" ${agent ? "" : "disabled"}><svg width="18" height="12" viewBox="0 0 18 12" fill="none" stroke="currentColor" stroke-width="1.4"><rect x=".7" y=".7" width="16.6" height="10.6" rx="2"/><path d="M4 4h1M7 4h1M10 4h1M13 4h1M5 8h8"/></svg></button>`
           : `<button class="send" type="submit" ${agent ? "" : "disabled"}>Send</button>`}</div></form></div>`
-    : `<div class="scroll"><div class="msgs">${bubbles}${held}</div></div>
+    : `<div class="scroll"><div class="msgs">${bubbles}${held}${going}</div></div>
     ${agent?.state === "blocked" ? askCard(S.screen) : ""}
     ${S.err ? `<div class="err">${esc(S.err)}</div>` : ""}
     ${agent && S.models[modelKey(r, agent)]?.said ? `<div class="err">${esc(S.models[modelKey(r, agent)].said)}</div>` : ""}
@@ -1086,9 +1089,8 @@ function renderChat() {
 
       <form id="sendform">
         ${S.attach.length ? `<div class="atts">${S.attach.map((a, i) => `<span class="att ${a.path ? "" : "up"}"><img alt="" src="${a.url}"><button type="button" data-act="unattach" data-i="${i}" aria-label="remove">×</button></span>`).join("")}</div>` : ""}
-        <textarea id="box" rows="1" placeholder="Message" enterkeyhint="${returnSends ? "send" : "enter"}" ${agent ? "" : "disabled"}></textarea>
+        <textarea id="box" rows="1" placeholder="Message" ${agent ? "" : "disabled"}></textarea>
         <div class="sendrow">
-        <button type="button" class="retbtn${returnSends ? " on" : ""}" data-act="retsend" title="the keyboard's return key sends"><svg width="16" height="14" viewBox="0 0 16 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14 1v6H3M6 4 3 7l3 3"/></svg></button>
         <span class="attachers"><button type="button" class="attach" data-act="att-pick" aria-label="add a photo or file" ${agent ? "" : "disabled"}><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.8"/><path d="M21 16l-5.5-5.5L5 20"/></svg></button></span>
         ${modelPick(r, agent)}
         ${/* From a task, the orchestrator gets the message about that task. */ role === "orchestrator" && r.task !== "orchestrator" ? `<span class="about">▸ ${esc(t?.name ?? r.task)}</span>` : ""}
@@ -1696,9 +1698,21 @@ document.addEventListener("click", async (ev) => {
       if (box && a?.mark) { box.value = unmark(box.value, a.mark); grow(box); } // its marker goes with it
       URL.revokeObjectURL(a?.url); S.attach.splice(Number(d.i), 1); renderChat(); break;
     }
-    case "retsend": // changed in place: a redraw waits while you type
-      returnSends = !returnSends; localStorage.returnSends = returnSends ? "1" : "0";
-      $(".retbtn")?.classList.toggle("on", returnSends); $("#box")?.setAttribute("enterkeyhint", returnSends ? "send" : "enter"); break;
+    case "out-retry": { const o = S.outbox.find((x) => x.id === Number(d.id)); if (o) { o.state = "going"; o.err = null; S.chatHtml = null; render(); renderChat(); pump(); } break; }
+    case "out-drop": {
+      const o = S.outbox.find((x) => x.id === Number(d.id));
+      o?.atts.forEach((a) => URL.revokeObjectURL(a.url));
+      S.outbox = S.outbox.filter((x) => x !== o); S.chatHtml = null; render(); renderChat(); break;
+    }
+    case "out-open": { const o = S.outbox.find((x) => x.id === Number(d.id)); if (o) go(o.task, o.role); break; }
+    case "out-edit": { // back into the box to change, after what you are writing now; its images come back with it
+      const o = S.outbox.find((x) => x.id === Number(d.id)), was = ($("#box")?.value ?? "").replaceAll(ZW, "").trim();
+      if (!o || !$("#box")) break;
+      S.outbox = S.outbox.filter((x) => x !== o); S.attach.push(...o.atts);
+      S.chatHtml = null; render(); renderChat();
+      const now = $("#box"); if (now) { now.value = was ? `${was}\n${o.typed}` : o.typed; grow(now); now.focus(); }
+      break;
+    }
     case "direct": S.direct = !!d.on; S.mod = null; S.err = null; renderChat(); $("#box")?.focus(); break;
     case "kbd": { const box = $("#box"); if (kbdWasUp) box?.blur(); else box?.focus({ preventScroll: true }); break; }
     case "tkey": { // with ctrl or alt held, the named key goes with it
@@ -1876,19 +1890,7 @@ document.addEventListener("keydown", (ev) => {
   if (!k) { if (ev.key.length === 1 && $("#box") && !$("#box").disabled) $("#box").focus(); return; }
   ev.preventDefault(); press(k);
 });
-// On a phone, in a chat, the keyboard's return key sends (the ⏎ button beside the attach button turns that off, for
-// this phone): iOS applies a pending autocorrection when return is pressed, which a tap on Send can't make it do, so
-// what goes is what the box shows after the correction. Taken where the new line would go in, after the correction.
-// The send button it presses is the main one: Send, or Queue while the orchestrator is busy.
-let returnSends = localStorage.returnSends !== "0";
-document.addEventListener("beforeinput", (ev) => {
-  if (ev.target.id !== "box" || S.term || !returnSends || window.matchMedia("(pointer: fine)").matches) return;
-  if (ev.inputType !== "insertLineBreak" && ev.inputType !== "insertParagraph") return;
-  ev.preventDefault();
-  const form = $("#sendform"), b = form?.querySelector("button.send");
-  if (form && b && !b.disabled) form.requestSubmit(b);
-});
-// Enter sends on a keyboard; Shift+Enter is a new line. On a phone, the Send button (and return, above).
+// Enter sends on a keyboard; Shift+Enter is a new line. On a phone, return is a new line and the Send button sends.
 document.addEventListener("keydown", (ev) => {
   if (ev.target.id === "box" && ev.key === "Enter" && !ev.shiftKey && !ev.isComposing && window.matchMedia("(pointer: fine)").matches) {
     ev.preventDefault(); $("#sendform").requestSubmit();
@@ -1915,7 +1917,9 @@ function sendLift(ev) {
   form.requestSubmit(b);
 }
 document.addEventListener("pointerdown", (ev) => {
-  const b = ev.pointerType === "touch" && ev.isPrimary && ev.target.closest?.("#sendform button[type=submit]");
+  // Not only a "primary" touch: when a tap on the box starts dictation, iOS never ends that touch, so the next one, on
+  // Send, is not the primary one, and with the keyboard leaving under it nothing was sent (seen in the phone's taps).
+  const b = ev.pointerType === "touch" && ev.target.closest?.("#sendform button[type=submit]");
   const [x, y] = seen(ev);
   sendTouch = b ? { b, value: b.value, x, y, id: ev.pointerId, at: Date.now() } : null;
   // On the button too: Safari may keep sending a touch's events to a button a redraw took out of the page, where they
@@ -1962,6 +1966,62 @@ async function boxText(always) {
   return $("#box")?.value ?? "";
 }
 
+// The outbox: what Send took, until the computer has it. One at a time, in the order sent; one that fails stays, said
+// so, and the ones after it still go (it may have gone in before the computer gave up, so it goes again only when you say).
+let outId = 0;
+const lanes = new Set(); // terminals being sent to: each takes its own in order, and a slow one holds up no other
+const outHtml = (o) => `<div class="out" data-out="${o.id}"><div class="who mine">${o.state === "failed" ? `<span class="bad">not sent: ${esc(o.err)}</span>` : o.state === "sent" ? "sent" : "sending…"}</div>
+      <div class="bub mine held">${o.state === "failed" ? `<div class="heldbar"><button class="pill" data-act="out-retry" data-id="${o.id}">send again</button><button class="pill" data-act="out-edit" data-id="${o.id}">edit</button><button class="pill" data-act="out-drop" data-id="${o.id}">×</button></div>` : ""}
+      <div>${esc(o.shown)}</div></div></div>`;
+// How one stands, shown: while you type, only its own bubble is changed. Drawing the chat again would put a new box
+// under the keyboard, and iOS keeps a word it is still correcting, or dictating, out of the old one's value.
+function outShow(o) {
+  S.chatHtml = null; // the whole chat, the next time it may be drawn
+  if (!typing()) return renderChat();
+  const el = document.querySelector(`#chat .out[data-out="${o.id}"]`);
+  if (el) el.outerHTML = outHtml(o);
+}
+function pump() { for (const to of new Set(S.outbox.filter((x) => x.state === "going").map((x) => x.to))) lane(to); }
+async function lane(to) {
+  if (lanes.has(to)) return;
+  lanes.add(to);
+  for (let o; (o = S.outbox.find((x) => x.state === "going" && x.to === to));) {
+    try {
+      // Attached images go as their paths on the computer, one per line, which agents open as images. One that could
+      // not be uploaded is taken off, marker and all, so sending again goes without it.
+      const got = await Promise.allSettled(o.atts.map((a) => a.done));
+      if (got.some((g) => g.status === "rejected")) {
+        o.atts.forEach((a, i) => { if (got[i].status === "rejected") { o.typed = unmark(o.typed, a.mark); o.shown = o.shown.replace("[image]", "").trim() || "(no text)"; URL.revokeObjectURL(a.url); } });
+        o.atts = o.atts.filter((a, i) => got[i].status === "fulfilled");
+        throw new Error("an image could not be uploaded and was taken off");
+      }
+      if (!o.typed.trim() && !o.atts.length) throw new Error("nothing left to send");
+      const paths = got.map((g) => g.value);
+      // Each where its marker is; any whose marker was typed over, at the end, as before.
+      let text = o.typed;
+      const rest = [];
+      // A line break each side only where the marker wasn't already at one, so the rest of the text keeps its spacing.
+      o.atts.forEach((a, i) => {
+        if (!text.includes(a.mark)) { rest.push(paths[i]); return; }
+        text = text.replace(new RegExp(`[ \\t]*${a.mark.replace(/[[\]]/g, "\\$&")}[ \\t]*`), (m, at, all) =>
+          `${at && all[at - 1] !== "\n" ? "\n" : ""}${paths[i]}${at + m.length < all.length && all[at + m.length] !== "\n" ? "\n" : ""}`);
+      });
+      text = [text.trim(), ...rest].filter(Boolean).join("\n");
+      await api("/api/send", { task: o.task === "orchestrator" ? null : o.task, to: o.to, text, hold: o.hold });
+      o.atts.forEach((a) => URL.revokeObjectURL(a.url));
+      o.state = "sent";
+      await tick().catch(() => {}); // the chat with it in, before its own copy here goes
+      S.outbox = S.outbox.filter((x) => x !== o);
+    } catch (e) { o.state = "failed"; o.err = e.message; }
+    // To the end only in the chat it was sent from: not pulled there from another, or from a pull request.
+    const r = route(), shown = inChat(r) && r.task === o.task ? chatAgents(r).find((a) => a.role === shownRole(r)) : null;
+    if (shown?.terminal === o.to && !typing()) S.jump = true;
+    outShow(o);
+    if (o.state === "failed") render(); // the task list says so too (see the list)
+  }
+  lanes.delete(to);
+}
+
 document.addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const r = route();
@@ -1979,44 +2039,27 @@ document.addEventListener("submit", async (ev) => {
     return;
   }
   if (ev.target.id === "sendform") {
-    if (S.sending) return;
-    // Taken before the wait for the keyboard's text, so a second tap meanwhile doesn't send it twice.
-    S.sending = true;
+    // Into the outbox, and out of the box at once: a send can take a while (hc waits out a draft typed in that
+    // terminal, and has taken 20 s before failing), and a box and buttons held until then read as a Send that was
+    // blocked. The next message can be written and sent meanwhile; they go one at a time, in order.
+    if (S.taking) return; // a second tap while the keyboard's text is still being read
+    S.taking = true;
+    const hold = ev.submitter?.value;
     const typed = (await boxText(true)).trim(), atts = [...S.attach];
+    S.taking = false;
     const agent = chatAgents(r).find((a) => a.role === shownRole(r));
-    // Nothing to send: the buttons drawn again, since a poll during the wait drew them as sending.
-    if ((!typed && !atts.length) || !agent) { S.sending = false; renderChat(); return; }
-    S.sendingAs = ev.submitter?.value ?? "";
-    // Seen to be going: a send can take a while (hc waits out a draft typed in that terminal), and a button that
-    // looked the same until then read as a tap that did not land. The chat is redrawn once it is done.
-    const buttons = [...ev.target.querySelectorAll("button[type=submit]")];
-    buttons.forEach((b) => { b.disabled = true; });
-    if (ev.submitter) ev.submitter.textContent = "Sending…";
-    try {
-      // Attached images go as their paths on the computer, one per line, which agents open as images.
-      const paths = await Promise.all(atts.map((a) => a.done));
-      // Each where its marker is; any whose marker was typed over, at the end, as before.
-      let text = typed;
-      const rest = [];
-      // A line break each side only where the marker wasn't already at one, so the rest of the text keeps its spacing.
-      atts.forEach((a, i) => {
-        if (!text.includes(a.mark)) { rest.push(paths[i]); return; }
-        text = text.replace(new RegExp(`[ \\t]*${a.mark.replace(/[[\]]/g, "\\$&")}[ \\t]*`), (m, at, all) =>
-          `${at && all[at - 1] !== "\n" ? "\n" : ""}${paths[i]}${at + m.length < all.length && all[at + m.length] !== "\n" ? "\n" : ""}`);
-      });
-      text = [text.trim(), ...rest].filter(Boolean).join("\n");
-      // The plain Send (shown while the agent was idle) has no value: it follows the default, as Enter does. The
-      // buttons are drawn when typing starts, so the agent may be working by the time it is tapped.
-      await api("/api/send", { task: r.task === "orchestrator" ? null : r.task, to: agent.terminal, text, hold: ev.submitter?.value ? ev.submitter.value === "wait" : agent.role === "orchestrator" });
-      // The chat may have been redrawn while this was sent, so clear the box on screen now, not the one we started with.
-      const box = $("#box");
-      if (box) { box.value = ""; grow(box); box.blur(); }
-      S.attach = S.attach.filter((a) => !atts.includes(a)); atts.forEach((a) => URL.revokeObjectURL(a.url));
-      S.err = null; S.jump = true;
-    } catch (e) { S.err = e.message; }
-    finally { S.sending = false; }
-    S.chatHtml = null; // drawn again, buttons and any error with it, even while the box keeps the keyboard up
-    await tick(); if (typing()) renderChat();
+    if ((!typed && !atts.length) || !agent) return;
+    let shown = typed;
+    for (const a of atts) shown = shown.replace(a.mark, "[image]");
+    // The plain Send (shown while the agent was idle) has no value: it follows the default, as Enter does. The
+    // buttons are drawn when typing starts, so the agent may be working by the time it is tapped.
+    S.outbox.push({ id: ++outId, task: r.task, role: agent.role, to: agent.terminal, typed, atts, shown: shown || `${atts.length} image${atts.length > 1 ? "s" : ""}`,
+      hold: hold ? hold === "wait" : agent.role === "orchestrator", state: "going" });
+    const box = $("#box");
+    if (box) { box.value = ""; grow(box); box.blur(); }
+    S.attach = S.attach.filter((a) => !atts.includes(a));
+    S.err = null; S.jump = true; S.chatHtml = null; renderChat();
+    pump();
   }
   if (ev.target.id === "addform") {
     const f = new FormData(ev.target);
@@ -2059,7 +2102,7 @@ function attach(file) {
     const r = await fetch("/api/upload", { method: "POST", headers: { "Content-Type": blob.type, "X-Drovr": "1" }, body: blob });
     const j = await r.json().catch(() => ({ error: `HTTP ${r.status}` }));
     if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
-    a.path = j.path; renderChat();
+    a.path = j.path; if (S.attach.includes(a)) renderChat(); // its thumbnail; one already sent has none to redraw
     return j.path;
   })();
   a.done.catch((e) => {
