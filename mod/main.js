@@ -19,6 +19,7 @@ const tabOnScreen = () => {
 };
 const tabHidden = (tab) => !!tab && !!tabOnScreen() && tabOnScreen() !== tab;
 
+const DOING = { resume: "Resuming…", continue: "Continuing…", park: "parking…", close: "closing…" }; // a button under way
 const EVERY = 4000; // ms between looks; reading the records costs no model call
 // The first sentence: what a glance shows. The whole ask is on hover and in `drovr show`.
 const brief = (text) => (text ?? "").match(/^(.+?[.?!])(\s|$)/s)?.[1] ?? (text ?? "");
@@ -516,6 +517,7 @@ export default class Tasks extends View {
       return [sec, b];
     }));
     this.said = null; // what the last park or resume answered, if it failed
+    this.doing = {}; // by task key: the command under way on it (see act)
     if (checking()) return;
     // The settings window only reads each machine's settings: not the list's looks, naming, closing of tabs or
     // delivery of held messages, which the list already does and which done twice could send a message twice.
@@ -560,13 +562,16 @@ export default class Tasks extends View {
     this.refresh(cx);
   }
 
-  refresh(cx) {
-    if (this.busy) return; // one look at a time, however slow a machine is
+  refresh(cx, sure = false) {
+    if (this.busy) { this.lookAgain ||= sure; return; } // one look at a time, however slow a machine is
     this.busy = true;
+    // What was done before this look began: its button stops saying it's under way once its machine has answered.
+    const over = Object.keys(this.doing).filter((k) => this.doing[k].done);
     cx.spawn(async (cx) => {
       const ms = machines().map((m) => m.name);
       const heard = {};
       const failed = [];
+      const said = new Set(); // the machines that answered this time, by key
       let answered = 0; // machines that answered this time; kept old lists don't count
       await Promise.all((ms.length ? ms : [null]).map(async (on) => {
         const key = on ?? "";
@@ -574,7 +579,7 @@ export default class Tasks extends View {
           const r = await exec("drovr", ["ls", "--json"], { on, timeout: 10000 });
           if (r.code !== 0) throw new Error(r.stderr.trim() || `drovr exited ${r.code}`);
           heard[key] = JSON.parse(r.stdout).map((t) => ({ ...t, on }));
-          answered++;
+          answered++; said.add(key);
         } catch (e) {
           // A machine that did not answer keeps what it last said; one without drovr is not a problem.
           if (this.byMachine[key]) heard[key] = this.byMachine[key];
@@ -605,7 +610,10 @@ export default class Tasks extends View {
       const fresh = this.tasks.filter((t) => !(seenKey(t.on, t.id) in looked));
       if (fresh.length) { for (const t of fresh) looked[seenKey(t.on, t.id)] = Date.now(); setShared("drovr-seen", looked); }
       const seen = JSON.stringify([this.tasks, this.problem, looked, orchestrators()]); // its spinner starts and stops
-      if (seen !== this.seen) { this.seen = seen; cx.notify(); }
+      const shown = over.filter((k) => said.has(this.doing[k]?.on));
+      for (const k of shown) delete this.doing[k];
+      if (seen !== this.seen || shown.length) { this.seen = seen; cx.notify(); }
+      if (this.lookAgain) { this.lookAgain = false; this.refresh(cx); }
       this.name(this.tasks);
       await this.releaseOrchHeld(cx);
     });
@@ -774,31 +782,38 @@ export default class Tasks extends View {
 
   // Run a drovr command on a task (park, resume, allow), on the machine the task lives on.
   act(t, verb, cx, ...more) {
-    if (this.acting) return; // one at a time: a second click must not start a second agent
-    this.acting = true;
+    if (this.doing[t.key]) return; // one at a time for a task: a second click must not start a second agent
+    const mine = this.doing[t.key] = { verb, on: t.on ?? "" }; // its button says so until a look shows the result
     this.said = null;
+    cx.notify();
     // Closing the task you're looking at leaves the blank page, not whichever tab Herdr picks next.
     const at = verb === "close" && place(t);
     const looking = !!at && focused()?.tab === at.tab;
     cx.spawn(async (cx) => {
       try {
         const r = await exec("drovr", [verb, t.id, ...more], { on: t.on, timeout: 60000 });
+        mine.done = r.code === 0 && verb !== "allow"; // a switch already shows its new place
         if (r.code !== 0) this.said = (r.stderr.trim() || `${verb} failed`).replace(/^drovr: /, "").replace(/ Use --force to discard\.$/, "");
         if (verb === "close") {
           // Refused because something would be lost: ask again, now offering to discard it.
-          if (r.code !== 0 && /Use --force to discard\.$/.test(r.stderr.trim())) {
+          // If you have since gone on to another task's question, that one stays and this is said above the list instead.
+          if (r.code !== 0 && this.confirming === t.key && /Use --force to discard\.$/.test(r.stderr.trim())) {
             this.forceFor = t.key;
             const lost = r.stderr.trim().match(/not closing '[^']*': (.*)\. Use --force to discard\.$/)?.[1];
             this.refusal = lost ? lost[0].toUpperCase() + lost.slice(1) : null;
             this.said = null; // shown in the question instead
           }
-          else { this.confirming = this.forceFor = null; if (r.code === 0) { this.open = null; if (looking) showHome(); } }
+          else {
+            // You may have gone on to another task while it closed: leave that one as it is.
+            if (this.confirming === t.key) this.confirming = this.forceFor = null;
+            if (r.code === 0) { if (this.open === t.key) this.open = null; if (looking) showHome(); }
+          }
         }
       } catch (e) {
         this.said = String(e?.message ?? e);
       }
-      this.acting = false;
-      this.refresh(cx);
+      if (!mine.done) delete this.doing[t.key];
+      this.refresh(cx, true);
       cx.notify();
     });
   }
@@ -1601,7 +1616,7 @@ export default class Tasks extends View {
             .child(this.forceFor === t.key ? `${this.refusal ?? "It has unsaved work"}. Discard it?`
               : `Close? Ends its agents${t.adopted ? "; its folder stays" : " and removes its worktree"}.`))
           .child(h_flex().gap(4).flex_wrap()
-            .child(word(`close-yes-${t.key}`, this.forceFor === t.key ? "discard and close" : "close", (cx) =>
+            .child(word(`close-yes-${t.key}`, this.doing[t.key]?.verb === "close" ? DOING.close : this.forceFor === t.key ? "discard and close" : "close", (cx) =>
               this.act(t, "close", cx, ...(this.forceFor === t.key ? ["--force"] : []))))
             .child(word(`close-no-${t.key}`, "cancel", (cx) => { this.confirming = this.forceFor = null; this.said = null; cx.notify(); })))))
         // Three tiers, as on the phone page. Clicking the task already opens its chat, so the next step shows only
@@ -1610,6 +1625,7 @@ export default class Tasks extends View {
         .when(open, (el) => {
           const live = (t.agents ?? []).some((a) => !a.ended);
           const checkin = !!s.flagged && / steps without you; continue\?/.test(s.ask ?? "");
+          const doing = this.doing[t.key]?.verb;
           const step = checkin ? ["continue", "Continue"] : !live || t.mark === "parked" ? ["resume", "Resume"] : null;
           const toggle = (k, label) => {
             const on = (t.allow ?? []).includes(k);
@@ -1618,7 +1634,7 @@ export default class Tasks extends View {
               .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
               .on_click((_e, cx) => {
                 this.linked = Date.now(); cx.stop_propagation();
-                if (this.acting) return;
+                if (doing) return;
                 // Shown at once; the next look confirms it, or puts it back if drovr refused.
                 const mine = this.tasks.find((x) => x.id === t.id && (x.on ?? null) === (t.on ?? null));
                 if (mine) mine.allow = on ? (mine.allow ?? []).filter((x) => x !== k) : [...(mine.allow ?? []), k];
@@ -1631,15 +1647,17 @@ export default class Tasks extends View {
           };
           return el
             .when(!!step, (x) => x.child(h_flex().pl(16).pt(4)
-              .child(div().id(`${step[0]}-${t.key}`).px(10).py(3).rounded(5).bg(c.accent).text_color(c.chrome).text_size(11).cursor_pointer()
+              .child(h_flex().id(`${step[0]}-${t.key}`).px(10).py(3).gap(6).items_center().rounded(5).bg(c.accent).text_color(c.chrome).text_size(11)
+                .when(!doing, (x) => x.cursor_pointer()).when(!!doing, (x) => x.opacity(0.6))
+                .when(doing === step[0], (x) => x.child(svg("mods/workspace-chrome/spinner.svg").size(10).flex_none().text_color(c.chrome).spin(900)))
                 .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
                 .on_click((_e, cx) => { this.linked = Date.now(); cx.stop_propagation(); this.act(t, step[0], cx); })
-                .child(step[1]))))
+                .child(doing === step[0] ? DOING[doing] : step[1]))))
             // In a narrow sidebar the words go to a line of their own, not off its edge.
             .child(h_flex().pl(16).pr(4).pt(4).gap_x(10).gap_y(4).flex_wrap().items_center()
               .child(h_flex().flex_none().gap(10).items_center().child(toggle("review", "auto review")).child(toggle("merge", "may merge")))
               .child(h_flex().flex_none().ml_auto().gap(10).items_center()
-                .when(live && t.mark !== "parked", (x) => x.child(quiet(`park-${t.key}`, "park", c.dim, (cx) => this.act(t, "park", cx))))
+                .when(live && t.mark !== "parked", (x) => x.child(quiet(`park-${t.key}`, doing === "park" ? DOING.park : "park", c.dim, (cx) => this.act(t, "park", cx))))
                 .child(quiet(`close-${t.key}`, "close…", c.blocked, (cx) => { this.confirming = t.key; this.forceFor = null; cx.notify(); }))));
         });
     };

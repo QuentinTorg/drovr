@@ -3086,8 +3086,10 @@ def cmd_resume(a):
     else:
         start_agent(task, a.role, a.prompt, a.model, resume=True)
     print(f"{a.task}: {a.role} resumed")
-    with contextlib.suppress(Exception):  # an interrupted turn is not running: say what the task really waits for
-        refresh(a.task, True)
+    # An interrupted turn is not running: say what the task really waits for. In the background: the agent is back, and
+    # a click on Resume should not wait on the look (several seconds even with nothing new) or on a model.
+    subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "status", a.task, "--settle"],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
 
 def cmd_merge(a):
