@@ -307,11 +307,17 @@ const mergeMethod = async (on) => {
 // A check's result as the phone page reads it: ok, bad, or still waiting.
 // A PR's diff (its lines) as rows to draw: a header per file with its counts, its hunks, and each line with its old and
 // new line numbers, as the phone page numbers them. A cut diff ends with a note.
-function diffRows(lines) {
+// The lines a diff leaves out, before each hunk and after a file's last one, as rows that show them (kind "gap"):
+// new-side lines from to to (null: to the file's end, not known until it is fetched), the old side's number being the
+// new one plus delta. Not for a deleted file (the pull request no longer has it), nor after a new file's end or the
+// last file of a cut diff (its counts stopped partway).
+function diffRows(lines, cut) {
   const rows = [];
   let file = null, o = 0, n = 0;
+  const end = (last) => { if (file?.hunks && file.status !== "added" && file.status !== "deleted" && !(cut && last)) rows.push({ kind: "gap", from: n, to: null, delta: o - n }); };
   for (const l of lines) {
     if (l.startsWith("diff --git ")) {
+      end(false);
       // Git quotes a path with unusual characters ("b/docs/caf\303\251.md"); the files list (from GitHub) has it plain.
       const b = l.match(/ "?b\/(.*?)"?$/)?.[1] ?? "file";
       const path = /\\[0-7]{3}/.test(b) ? new TextDecoder().decode(Uint8Array.from(b.replace(/\\([0-7]{3})|./gs, (m, oct) => String.fromCharCode(oct ? parseInt(oct, 8) : m.charCodeAt(0))), (ch) => ch.charCodeAt(0) & 255)) : b.replace(/\\(["\\])/g, "$1");
@@ -319,7 +325,11 @@ function diffRows(lines) {
     }
     if (!file) continue;
     const h = l.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)/);
-    if (h) { o = +h[1]; n = +h[2]; file.hunks = true; rows.push({ kind: "@", text: l }); continue; }
+    if (h) {
+      const from = file.hunks ? n : 1;
+      if (file.status !== "deleted" && +h[2] > from) rows.push({ kind: "gap", from, to: +h[2] - 1, delta: +h[1] - +h[2] });
+      o = +h[1]; n = +h[2]; file.hunks = true; rows.push({ kind: "@", text: l }); continue;
+    }
     // The file's own header lines come before its first hunk; inside one, "---" is a removed "--" line.
     if (!file.hunks) {
       if (/^Binary files /.test(l)) rows.push({ kind: "note", text: "Binary file" });
@@ -337,6 +347,7 @@ function diffRows(lines) {
     if (kind === "+") file.add++;
     if (kind === "-") file.del++;
   }
+  end(true);
   markWords(rows);
   return rows;
 }
@@ -380,6 +391,7 @@ function splitRows(rows) {
   }
   return out;
 }
+const GAP = 20; // lines a ↑ or ↓ shows around a change
 const checkResult = (k) => k.__typename === "StatusContext" ? (k.state === "SUCCESS" ? "ok" : k.state === "FAILURE" || k.state === "ERROR" ? "bad" : "wait")
   : k.status !== "COMPLETED" ? "wait" : ["SUCCESS", "NEUTRAL", "SKIPPED"].includes(k.conclusion) ? "ok" : "bad";
 
@@ -862,6 +874,45 @@ export default class Tasks extends View {
   }
 
   // Fetched on the machine that named it, once; "↻" fetches again.
+  // Shows a gap's lines (see diffRows) from the file as the pull request has it, at the commit the diff is of: fetched
+  // once per file and commit. Lines after the change above go before the gap, ones before the change below after it;
+  // once all are shown, the change's @@ line under it goes too, as on GitHub.
+  expandGap(f, g, dir, cx) {
+    const d = this.prData, { url, on } = this.pr ?? {};
+    if (g.busy || !d?.headRefOid || !url) return;
+    const key = `${url}@${d.headRefOid}:${f.path}`;
+    g.busy = true; g.err = null; cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        this.prLines ??= {};
+        this.prLines[key] ??= exec("gh", ["api", "--hostname", prRepo(url).host, "-H", "Accept: application/vnd.github.raw",
+          `${prRepo(url).path}/contents/${f.path.split("/").map(encodeURIComponent).join("/")}?ref=${d.headRefOid}`], { on, timeout: 60000 })
+          .then((r) => { if (r.code !== 0) throw new Error(r.stderr.trim().split("\n")[0] || "GitHub could not be reached"); const l = r.stdout.split("\n"); if (l.at(-1) === "") l.pop(); return l; });
+        const lines = await this.prLines[key];
+        const to = g.to ?? lines.length;
+        const a = dir === "up" ? Math.max(g.from, to - GAP + 1) : g.from, b = dir === "down" ? Math.min(to, g.from + GAP - 1) : to;
+        const add = lines.slice(a - 1, b).map((t, i) => ({ kind: " ", o: a + i + g.delta, n: a + i, text: t.replace(/\t/g, "    "), file: f }));
+        const at = f.rows.indexOf(g);
+        if (at >= 0) {
+          f.rows.splice(dir === "up" ? at + 1 : at, 0, ...add);
+          if (dir === "up") g.to = a - 1; else { g.from = b + 1; g.to = to; }
+          if (g.from > g.to) {
+            const gi = f.rows.indexOf(g), hi = f.rows.findIndex((r, i) => i > gi && (r.kind === "@" || r.kind === "gap"));
+            if (hi > gi && f.rows[hi].kind === "@") f.rows.splice(hi, 1);
+            f.rows.splice(gi, 1);
+          }
+          f.split = null; // its side-by-side rows, made again
+          if (this.prShown[f.path] != null) this.prShown[f.path] += add.length; // what was drawn stays drawn
+        }
+      } catch (e) {
+        delete this.prLines?.[key];
+        g.err = String(e?.message ?? e);
+      }
+      g.busy = false;
+      cx.notify();
+    });
+  }
+
   async loadPR(cx) {
     if (!this.pr) return;
     if (ISSUE_LINK.test(this.pr.url)) return this.loadIssue(cx);
@@ -1152,11 +1203,14 @@ export default class Tasks extends View {
     // Each file's changes under the Files list, as on the phone page: one card per file, a header that folds it (a big
     // one, or any past the first thousand lines, starts folded so the view stays quick), then its lines with
     // old and new numbers, added and removed lines tinted and the words that changed marked.
+    // Fetched again with the same diff (as on every look): kept as they are, with the lines you showed around changes.
+    const sig = `${url}@${d.headRefOid}:${(d.diff ?? []).length}:${(d.diff ?? []).at(-1)}:${!!d.diffCut}`;
+    if (this.prRowsOf !== d && this.prSig === sig) this.prRowsOf = d;
     if (this.prRowsOf !== d) {
-      this.prRowsOf = d;
-      const rows = diffRows(d.diff ?? []);
+      this.prRowsOf = d; this.prSig = sig;
+      const rows = diffRows(d.diff ?? [], d.diffCut);
       this.prFiles = [];
-      for (const r of rows) if (r.kind === "file") this.prFiles.push({ ...r, rows: [] }); else this.prFiles.at(-1)?.rows.push(r);
+      for (const r of rows) if (r.kind === "file") this.prFiles.push({ ...r, rows: [] }); else if (this.prFiles.length) { r.file = this.prFiles.at(-1); r.file.rows.push(r); }
       // Fetched again (↻, or after a merge or update): what you folded or opened stays so; a new PR starts afresh.
       if (this.prFoldsFor !== url) {
         this.prFoldsFor = url;
@@ -1184,7 +1238,20 @@ export default class Tasks extends View {
       return h_flex().pr(16).child(div().child(r.text.slice(0, a)))
         .child(div().rounded(3).bg(r.kind === "+" ? GD.addWord : GD.delWord).child(r.text.slice(a, b))).child(div().child(r.text.slice(b)));
     };
+    // A run of lines left out, as GitHub offers it: ↓ 20 more after the change above, ↑ 20 more before the one below,
+    // or all of them (a short run, only that).
+    const gapLine = (r) => {
+      const f = r.file, fi = dfiles.indexOf(f), n = r.to == null ? null : r.to - r.from + 1;
+      const pick = (dir, label) => div().id(`pr-gap-${fi}-${r.from}-${dir}`).cursor_pointer().hover((x) => x.text_color(c.foreground).underline())
+        .on_click((_e, cx) => this.expandGap(f, r, dir, cx)).child(label);
+      return h_flex().h(LH).items_center().bg(GD.hunk).text_color(c.accent).child(num("", GD.hunkNum)).child(num("", GD.hunkNum)).child(div().w(22).flex_none())
+        .child(r.busy ? div().text_color(c.dim).child("…") : h_flex().gap(16)
+          .children(n === null ? [pick("down", "↓ More")] : n <= GAP ? [pick("all", `↕ ${n} line${n > 1 ? "s" : ""}`)]
+            : [r.from > 1 ? pick("down", "↓") : null, pick("all", `↕ ${n} lines`), pick("up", "↑")].filter(Boolean)))
+        .when(!!r.err, (x) => x.child(div().pl(12).text_color(c.blocked).truncate().child(r.err)));
+    };
     const line = (r) => {
+      if (r.kind === "gap") return gapLine(r);
       const add = r.kind === "+", del = r.kind === "-", hunk = r.kind === "@", quiet = hunk || r.kind === "note";
       const side = add ? GD.addNum : del ? GD.delNum : hunk ? GD.hunkNum : null;
       return h_flex().h(LH).items_center().text_color(quiet ? c.dim : c.foreground)
