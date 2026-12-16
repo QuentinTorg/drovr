@@ -733,6 +733,7 @@ export default class Tasks extends View {
     for (const [tab, ps] of Object.entries(byTab)) {
       if (this.tried.has(tab) || !ps.every((p) => p.mod === "drovr" && (p.name === CHAT || !p.name && ours(tab)))) continue;
       const space = all.find((s) => s.tabs.some((x) => x.id === tab))?.id;
+      if (all.some((s) => s.tabs.some((x) => x.id === tab && x.name === HOME))) continue; // the blank page, see showHome
       if (!space || left.get(space) <= 1) continue;
       try { run("tab.close", { id: tab }); } catch { continue; } // not ready yet (a machine still connecting): next time
       this.tried.add(tab);
