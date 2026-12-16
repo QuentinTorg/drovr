@@ -467,6 +467,8 @@ function taskRow(t, showRepo) {
   const doneBtn = done.length ? `<button class="donebtn" data-act="showdone" data-task="${esc(t.id)}">${showDone ? "hide finished ▴"
     : `${[merged && `${merged} merged`, closed && `${closed} closed`].filter(Boolean).join(" · ")} ▸`}</button>` : "";
   const live = (t.agents ?? []).some((a) => !a.ended);
+  // Ended by parking or a reboot and not back, though others are: a resume that was cut short, or one it failed for.
+  const away = live && t.mark !== "parked" ? t.agents.filter((a) => a.away) : [];
   const allow = (k) => (t.allow ?? []).includes(k);
   let more = "";
   if (open) {
@@ -483,7 +485,7 @@ function taskRow(t, showRepo) {
           doing === first[0] ? `<span class="spin"></span> ${{ resume: "Resuming…", continue: "Continuing…" }[doing]}` : first[1]}</button>
           ${first[0] !== "chat" ? `<button class="btn" data-act="chat" data-task="${esc(t.id)}">Chat</button>` : ""}</div>
         <div class="tiers"><span>${sw("review", "auto review")}${sw("merge", "may merge")}</span>
-          <span class="quiet">${live && t.mark !== "parked" ? `<button data-act="park" data-task="${esc(t.id)}" ${off}>${doing === "park" ? "parking…" : "park"}</button>` : ""}<button class="bad" data-act="close?" data-task="${esc(t.id)}">close…</button></span></div>`;
+          <span class="quiet">${away.length ? `<button data-act="resume" data-task="${esc(t.id)}" ${off}>${doing === "resume" ? "Resuming…" : `resume ${away.length > 1 ? `${away.length} agents` : esc(away[0].role)}`}</button>` : ""}${live && t.mark !== "parked" ? `<button data-act="park" data-task="${esc(t.id)}" ${off}>${doing === "park" ? "parking…" : "park"}</button>` : ""}<button class="bad" data-act="close?" data-task="${esc(t.id)}">close…</button></span></div>`;
       })()}
       ${S.confirm?.task === t.id ? `<div class="confirm">${esc(S.confirm.text)}
         <div class="controls"><button class="btn warn" data-act="close" data-force="${S.confirm.force ? 1 : ""}" data-task="${esc(t.id)}" ${S.doing[t.id] ? "disabled" : ""}>${S.doing[t.id]?.verb === "close" ? "Closing…" : S.confirm.force ? "Discard and close" : "Close"}</button>

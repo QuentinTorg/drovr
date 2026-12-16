@@ -729,6 +729,9 @@ def start_agent(task, role, prompt, model=None, resume=False, kind=None, effort=
 
     def change(t):
         t["agents"] = [x for x in t["agents"] if x["role"] != role] + [agent]
+        if t.get("parked") and t["parked"] != task.get("parked"):  # parked while this one was starting: the later word
+            agent["ended"] = True
+            return
         t.pop("parked", None)
         st = t.get("status") or {}
         if resume and ENDED in st.get("ask", "") and not any(x.get("ended") for x in t["agents"]):
@@ -738,6 +741,10 @@ def start_agent(task, role, prompt, model=None, resume=False, kind=None, effort=
                       or {"next": "nobody", "ask": "Resumed; nothing asked of it yet"})
             t["status"] = {**{k: v for k, v in st.items() if k != "before"}, "flagged": False, **before, "updated": now(), "handed": False}
     update(task["id"], change)  # on record as soon as it runs; the log is found once its session opens
+    if agent.get("ended"):
+        sh("hc", "kill", terminal, check=False)
+        sh("hc", "rm", terminal, check=False)
+        sys.exit(f"drovr: {task['id']} was parked meanwhile; its {role} was not started")
     if old:  # a resumed session keeps writing to the log it had
         return agent
     if sid:  # Claude writes it at the first message
@@ -2406,7 +2413,7 @@ def cmd_ls(a):
                       and states.get(ag["terminal"], {}).get("turn", 0) > seen[ag["terminal"]]), None)
         return f"{ended} finished" if ended else ""
     if a.json:  # what a viewer needs, so it does not have to repeat any of this
-        print(json.dumps([{**t, "agents": [{**ag, "state": states.get(ag["terminal"], {}).get("state")} for ag in t["agents"]],
+        print(json.dumps([{**t, "agents": [{**ag, "state": states.get(ag["terminal"], {}).get("state"), "away": to_bring_back(ag)} for ag in t["agents"]],
                            "mark": mark(t), "doing": doing(t), "watched": live, "repo_name": Path(t["repo"]).name,
                            "space": herdr_id(Path(t["repo"]).name), "tab": herdr_id(t["id"])} for t in tasks], indent=2))
         return
@@ -2852,6 +2859,9 @@ def sweep(quiet=False):
     if live is None:  # hc is down or restarting: we know nothing, so change nothing
         return
     young = time.time() - 60  # a terminal that just started may not show as an agent yet
+    boot = 0
+    with contextlib.suppress(OSError, ValueError):  # no /proc on a Mac
+        boot = booted().timestamp()
     for task in all_tasks():
         lost = [x["role"] for x in task["agents"] if not x.get("ended") and x["terminal"] not in live and x["started"] < young]
         gone = not os.path.isdir(task["worktree"])
@@ -2861,7 +2871,11 @@ def sweep(quiet=False):
         def change(t):
             for x in t["agents"]:
                 if x["terminal"] not in live and x["started"] < young:
-                    x["ended"] = x.get("ended") or now()  # when it was found gone: a boot-time resume looks at that
+                    if not x.get("ended") and x["started"] < boot:
+                        x["lost"] = True  # to a reboot, not quit: resume brings it back. Noted now, while it can be told
+                    # When it was found gone: a boot-time resume looks at that. Ended by parking is True, as cmd_park
+                    # marks it: this look can come between its agents ending and it saying so.
+                    x["ended"] = x.get("ended") or (True if t.get("parked") else now())
             t["worktree_gone"] = gone
             if lost and not t.get("parked"):  # an agent that ends cannot say so; tell the person
                 prev = t.get("status") or {}
@@ -2881,6 +2895,12 @@ def cmd_sweep(a):
 
 
 HOUSEKEEPING, PRS, ORCHESTRATOR = "/sweep", "/prs", "/orchestrator"  # not possible task ids
+
+
+def booted():
+    """When this computer started, as the records write times."""
+    up = float(Path("/proc/uptime").read_text().split()[0])
+    return datetime.fromtimestamp(time.time() - up, timezone.utc)
 
 
 def resume_after_boot():
@@ -2907,8 +2927,7 @@ def resume_after_boot():
     if pending.get("boot") == now_boot:
         lost = [tuple(x) for x in pending["lost"]]
     else:
-        up = float(Path("/proc/uptime").read_text().split()[0])
-        booted = datetime.fromtimestamp(time.time() - up, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        boot_at = booted().strftime("%Y-%m-%dT%H:%M:%SZ")
         lost = []
         for task in all_tasks():
             finished = task.get("prs") and all(p["state"] in ("merged", "closed") for p in task["prs"])
@@ -2916,17 +2935,20 @@ def resume_after_boot():
                 continue
             # Still marked running, or found gone only since this boot (something swept first): lost to the reboot.
             lost += [(task["id"], x["role"]) for x in task["agents"] if x.get("log") and x["terminal"] not in live
-                     and (not x.get("ended") or isinstance(x["ended"], str) and x["ended"] >= booted)]
+                     and (not x.get("ended") or isinstance(x["ended"], str) and x["ended"] >= boot_at)]
     failed = []
     for task_id, role in dict.fromkeys(lost):  # one try per agent, though a role can have several old entries
         with contextlib.suppress(SystemExit):
-            if any(x["role"] == role and x["terminal"] in live and not x.get("ended") for x in load(task_id)["agents"]):
+            task = load(task_id)
+            if task.get("parked"):
+                continue  # parked since the boot: that is the later word
+            if any(x["role"] == role and x["terminal"] in live and not x.get("ended") for x in task["agents"]):
                 continue  # back already
         try:
             start_agent(load(task_id), role, None, resume=True)
             print(f"{task_id}: {role} resumed after the reboot", flush=True)
         except SystemExit as e:
-            failed.append((task_id, role))
+            failed.append((task_id, role))  # tried again later, unless it is parked by then
             print(e, file=sys.stderr, flush=True)
     tries = pending.get("tries", 0) + 1 if pending.get("boot") == now_boot else 1
     if failed and tries < 3:  # the watcher's next start tries these again
@@ -3041,7 +3063,10 @@ def cmd_park(a):
         t["parked"] = now()
         t.pop("error", None)
         if t.get("status"):
+            if ENDED in t["status"].get("ask", "") and t["status"].get("before"):  # what it really waits for
+                t["status"] = {**{k: v for k, v in t["status"].items() if k != "before"}, **t["status"]["before"]}
             t["status"].update(next="nobody", handed=False, flagged=False, updated=now())
+    sweep(quiet=True)  # an agent the person already quit is marked so before this ends the rest: it stays ended on resume
     task = load(a.task)
     update(a.task, change)
     stuck = end_agents(task)
@@ -3057,6 +3082,13 @@ def cmd_park(a):
     print(f"parked {a.task}")
 
 
+def to_bring_back(agent):
+    """Whether an agent ended only because its task was parked (marked True) or the computer went down under it (marked
+    lost, see sweep). One that ended any other way stays ended: the person quit it."""
+    return bool((agent.get("ended") is True or agent.get("ended") and agent.get("lost"))
+                and (agent.get("log") or agent.get("session")))  # and has a conversation to go back to
+
+
 def cmd_resume(a):
     if a.all and (a.task or a.prompt):
         sys.exit("drovr: --all takes no task or prompt")
@@ -3068,7 +3100,10 @@ def cmd_resume(a):
             for x in [] if skip else list(task["agents"]):
                 if x.get("ended") and x.get("log"):
                     try:
-                        start_agent(load(task["id"]), x["role"], None, resume=True)
+                        task = load(task["id"])
+                        if task.get("parked"):
+                            break  # parked while these were starting: that is the later word
+                        start_agent(task, x["role"], None, resume=True)
                         print(f"{task['id']}: {x['role']} resumed")
                         with contextlib.suppress(Exception):
                             refresh(task["id"], False)
@@ -3078,18 +3113,46 @@ def cmd_resume(a):
     if not a.task:
         sys.exit("drovr: name a task, or use --all")
     task = load(a.task)
+    was_parked = task.get("parked")
     if not os.path.isdir(task["worktree"]):
         sys.exit(f"drovr: cannot resume '{task['id']}': its worktree is gone")
-    if task.get("parked") and not a.prompt and any(x["role"] == a.role and not x.get("ended") for x in task["agents"]):
-        # Still running: parking could not end it, or it was parked when drovr left adopted sessions running.
+    role, running = a.role or "author", {x["role"] for x in task["agents"] if not x.get("ended")}
+    # Without a role: the author, and every other agent that parking or a reboot ended.
+    others = [] if a.role else [x["role"] for x in task["agents"] if x["role"] != role and to_bring_back(x)]
+    others = [r for r in dict.fromkeys(others) if r not in running]
+    back, failed = [], []
+    if role in running and not a.prompt and (task.get("parked") or others):
+        # Still running: parking could not end it, it was parked when drovr left adopted sessions running, or only
+        # the others are missing.
         update(a.task, lambda t: t.pop("parked", None))
+        back.append(role)
+    elif others and not a.prompt and all(x["role"] != role for x in task["agents"]):
+        pass  # a task with no author: its other agents are the ones to bring back
     else:
-        start_agent(task, a.role, a.prompt, a.model, resume=True)
-    print(f"{a.task}: {a.role} resumed")
+        try:
+            start_agent(task, role, a.prompt, a.model, resume=True)
+            back.append(role)
+        except SystemExit as e:
+            if a.prompt or not others:
+                raise
+            failed.append(str(e))
+    for r in others:  # one that cannot come back does not keep the rest away
+        try:
+            task = load(a.task)
+            if task.get("parked") not in (None, was_parked):  # parked while these were starting: that is the later word
+                sys.exit(f"drovr: {a.task} was parked meanwhile; not resuming its {r}")
+            start_agent(task, r, None, resume=True)
+            back.append(r)
+        except SystemExit as e:
+            failed.append(str(e))
+    if back:
+        print(f"{a.task}: {' and '.join(back)} resumed")
     # An interrupted turn is not running: say what the task really waits for. In the background: the agent is back, and
     # a click on Resume should not wait on the look (several seconds even with nothing new) or on a model.
     subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "status", a.task, "--settle"],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    if failed:
+        sys.exit("\n".join(failed))
 
 
 def cmd_merge(a):
@@ -3343,8 +3406,9 @@ def main():
     s.add_argument("--quiet", action="store_true")
     s = sub.add_parser("prs", help="look up every task's pull requests now"); s.set_defaults(fn=cmd_prs)
     s = sub.add_parser("park", help="put a task aside: agents end; worktree, record and pull requests stay"); s.add_argument("task"); s.set_defaults(fn=cmd_park)
-    s = sub.add_parser("resume", help="pick a parked task (or one whose agent ended) back up in its earlier session")
-    s.add_argument("task", nargs="?"); s.add_argument("prompt", nargs="?"); s.add_argument("--role", default="author"); s.add_argument("--model")
+    s = sub.add_parser("resume", help="pick a parked task (or one whose agent ended) back up, its agents in their earlier sessions")
+    s.add_argument("task", nargs="?"); s.add_argument("prompt", nargs="?"); s.add_argument("--model")
+    s.add_argument("--role", help="only this agent (default: the author and every other agent that parking or a reboot ended; a prompt goes to the author)")
     s.add_argument("--all", action="store_true", help="every ended agent of every task that is not parked, for example after a reboot"); s.set_defaults(fn=cmd_resume)
     s = sub.add_parser("merge", help="merge one of a task's pull requests the configured way, if the task allows it")
     s.add_argument("task"); s.add_argument("pr", help="its URL, or its number when unambiguous")
