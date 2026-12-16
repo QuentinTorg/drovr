@@ -467,8 +467,8 @@ function taskRow(t, showRepo) {
   const doneBtn = done.length ? `<button class="donebtn" data-act="showdone" data-task="${esc(t.id)}">${showDone ? "hide finished ▴"
     : `${[merged && `${merged} merged`, closed && `${closed} closed`].filter(Boolean).join(" · ")} ▸`}</button>` : "";
   const live = (t.agents ?? []).some((a) => !a.ended);
-  // Ended by parking (marked true) and not back, though others are: a resume that was cut short, or one it failed for.
-  const away = live && t.mark !== "parked" ? t.agents.filter((a) => a.ended === true && (a.log || a.session)) : [];
+  // Ended by parking or a reboot and not back, though others are: a resume that was cut short, or one it failed for.
+  const away = live && t.mark !== "parked" ? t.agents.filter((a) => a.away) : [];
   const allow = (k) => (t.allow ?? []).includes(k);
   let more = "";
   if (open) {

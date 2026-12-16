@@ -1626,8 +1626,8 @@ export default class Tasks extends View {
         // do on its own, as switches; then the rare and final, as small words at the end.
         .when(open, (el) => {
           const live = (t.agents ?? []).some((a) => !a.ended);
-          // Ended by parking (marked true) and not back, though others are: a resume that was cut short, or one it failed for.
-          const away = live && t.mark !== "parked" ? t.agents.filter((a) => a.ended === true && (a.log || a.session)) : [];
+          // Ended by parking or a reboot and not back, though others are: a resume that was cut short, or one it failed for.
+          const away = live && t.mark !== "parked" ? t.agents.filter((a) => a.away) : [];
           const checkin = !!s.flagged && / steps without you; continue\?/.test(s.ask ?? "");
           const doing = this.doing[t.key]?.verb;
           const step = checkin ? ["continue", "Continue"] : !live || t.mark === "parked" ? ["resume", "Resume"] : null;
