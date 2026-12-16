@@ -1994,17 +1994,19 @@ window.addEventListener("hashchange", () => { $("#viewer").hidden = true; }); //
   const v = $("#viewer");
   const pair = () => { const [a, b] = [...VZ.pts.values()]; return { d: Math.hypot(a.x - b.x, a.y - b.y), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }; };
   v.addEventListener("pointerdown", (ev) => {
-    if (ev.target.tagName === "BUTTON") return;
-    if (!VZ.pts.size) VZ.moved = false;
+    if (!VZ.pts.size) VZ.moved = false; // (× too: after a pinch no click came to clear it, and × would need two taps)
+    // Not ×, and only a mouse's main button: a right-click's menu takes its release, which would leave it "held".
+    if (ev.target.tagName === "BUTTON" || (ev.pointerType === "mouse" && ev.button !== 0)) return;
     VZ.pts.set(ev.pointerId, { x: ev.clientX, y: ev.clientY, x0: ev.clientX, y0: ev.clientY });
     VZ.last = VZ.pts.size === 2 ? pair() : null;
   });
   v.addEventListener("pointermove", (ev) => {
     const p = VZ.pts.get(ev.pointerId);
     if (!p) return;
+    if (ev.pointerType === "mouse" && !ev.buttons) { VZ.pts.delete(ev.pointerId); VZ.last = null; return; } // released unseen
     const dx = ev.clientX - p.x, dy = ev.clientY - p.y;
     p.x = ev.clientX; p.y = ev.clientY;
-    if (Math.hypot(p.x - p.x0, p.y - p.y0) > 6) VZ.moved = true;
+    if (Math.hypot(p.x - p.x0, p.y - p.y0) > 12) VZ.moved = true; // a tap's wobble, as phones allow one
     if (VZ.pts.size === 2) {
       const now = pair();
       if (VZ.last?.d) { VZ.x += now.x - VZ.last.x; VZ.y += now.y - VZ.last.y; zoomAt(now.x, now.y, VZ.s * (now.d / VZ.last.d)); }
@@ -2013,9 +2015,25 @@ window.addEventListener("hashchange", () => { $("#viewer").hidden = true; }); //
   });
   const up = (ev) => { VZ.pts.delete(ev.pointerId); VZ.last = VZ.pts.size === 2 ? pair() : null; };
   v.addEventListener("pointerup", up); v.addEventListener("pointercancel", up);
-  v.addEventListener("wheel", (ev) => { ev.preventDefault(); zoomAt(ev.clientX, ev.clientY, VZ.s * Math.exp(-ev.deltaY * 0.002)); }, { passive: false });
-  v.addEventListener("gesturestart", (ev) => ev.preventDefault()); // Safari's own pinch, on top of the pointers'
+  // A mouse's wheel (whole notches) zooms; a trackpad's two-finger scroll pans, and its pinch (Ctrl with the wheel,
+  // as browsers send it) zooms.
+  v.addEventListener("wheel", (ev) => {
+    ev.preventDefault();
+    const notch = ev.deltaMode !== 0 || (!ev.deltaX && Math.abs(ev.deltaY) >= 50 && Number.isInteger(ev.deltaY));
+    const dy = ev.deltaY * (ev.deltaMode === 1 ? 40 : 1);
+    if (ev.ctrlKey || ev.metaKey) zoomAt(ev.clientX, ev.clientY, VZ.s * Math.exp(-dy / 100));
+    else if (notch || VZ.s <= 1) zoomAt(ev.clientX, ev.clientY, VZ.s * Math.exp(-dy * 0.002));
+    else { VZ.x -= ev.deltaX; VZ.y -= ev.deltaY; zoomApply(); }
+  }, { passive: false });
+  // Safari's own pinch: on a phone the pointers carry it (two down), so it is only stopped; on a Mac's trackpad,
+  // where there are no pointers, it zooms.
+  let gs = 1;
+  v.addEventListener("gesturestart", (ev) => { ev.preventDefault(); gs = VZ.s; });
+  v.addEventListener("gesturechange", (ev) => { ev.preventDefault(); if (VZ.pts.size < 2) zoomAt(ev.clientX, ev.clientY, gs * ev.scale); });
+  // Turned, or the window resized: kept in its limits for the new size, not left off the screen.
+  window.addEventListener("resize", () => { if (!v.hidden) zoomApply(); });
   v.addEventListener("click", (ev) => {
+    if (ev.target.tagName === "BUTTON") { v.hidden = true; v.querySelector("img").removeAttribute("src"); return; }
     if (VZ.moved) { VZ.moved = false; return; } // the end of a drag or a pinch, not a tap
     if (ev.target.tagName === "IMG") { if (VZ.s > 1) { VZ.s = 1; zoomApply(); } else zoomAt(ev.clientX, ev.clientY, 2.5); }
     else { v.hidden = true; v.querySelector("img").removeAttribute("src"); }
