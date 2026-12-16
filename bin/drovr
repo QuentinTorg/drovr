@@ -2547,7 +2547,9 @@ def named_prs(task, known_urls, places, owned_urls):
                 failed = failed or None in logins.values()  # who you are is not known yet: ask next time
                 hits = {u: w for u, w in hits.items() if w and w == logins[u]}
             if failed:
-                continue  # ask next time
+                # Ask next time, keeping the last answer meanwhile: else a slow repo would take the PR off the task.
+                out += [known[x]["url"]] if x in known and known[x]["url"] else []
+                continue
             known[x] = {"url": next(iter(hits)) if len(hits) == 1 else None, "asked": where}
         if known[x]["url"]:
             out.append(known[x]["url"])
