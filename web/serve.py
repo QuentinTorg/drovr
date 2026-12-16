@@ -603,16 +603,28 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(200, {"pr": None, "known": known, "error": str(e)})
             if url.path == "/api/prfile":
                 # A file as the pull request has it, for the lines around its changes: only from the task's own pull
-                # requests (as /api/pr), at the commit the page showed, so the lines match the diff's numbers.
+                # requests (as /api/pr), at the commit the page asks for: the head it showed, so the lines match the
+                # diff's numbers. (Any commit of that repo could be named; the page is yours alone, behind its login.)
                 t = task(q.get("task", ""))
                 known = next((p for p in (t or {}).get("prs") or [] if f"{p['url'].split('/')[4]}:{p['number']}" == q.get("n")), None)
                 oid, path = q.get("oid", ""), q.get("path", "")
                 if not known or not re.fullmatch(r"[0-9a-f]{40}", oid) or not path or path.startswith("/") or ".." in path.split("/"):
                     return self.reply(404, {"error": "not a file of this task's pull requests"})
-                code, out, err = gh_api(known["url"], f"contents/{quote(path)}?ref={oid}", "-H", "Accept: application/vnd.github.raw", timeout=60)
-                if code:
-                    return self.reply(502, {"error": err.splitlines()[0] if err.strip() else "GitHub could not be reached"})
-                return self.reply(200, {"lines": out.split("\n")[:-1] if out.endswith("\n") else out.split("\n")})
+                host, owner, name = known["url"].split("/")[2:5]
+                # As bytes, split on \n alone: a file that isn't UTF-8 still shows (its odd letters replaced), and a
+                # stray \r doesn't count as a line, which would put every line after it one off the diff's numbers.
+                try:
+                    r = subprocess.run(["gh", "api", "--hostname", host, "-H", "Accept: application/vnd.github.raw",
+                                        f"repos/{owner}/{name}/contents/{quote(path)}?ref={oid}"], capture_output=True, timeout=60, stdin=subprocess.DEVNULL)
+                except (subprocess.TimeoutExpired, OSError):
+                    return self.reply(502, {"error": "GitHub could not be reached"})
+                if r.returncode:
+                    err = r.stderr.decode(errors="replace").strip()
+                    return self.reply(502, {"error": err.splitlines()[0] if err else "GitHub could not be reached"})
+                lines = r.stdout.split(b"\n")
+                if lines and lines[-1] == b"":
+                    lines.pop()
+                return self.reply(200, {"lines": [l.decode(errors="replace") for l in lines]})
             if url.path == "/api/issue":
                 # ref: a number, in the task's home repo, or an issue's full address in any of the task's repos.
                 ref, repos = q.get("ref", ""), task_repos(q.get("task", ""))
