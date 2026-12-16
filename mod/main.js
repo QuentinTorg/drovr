@@ -1499,6 +1499,14 @@ export default class Tasks extends View {
     // Whether the numbers fit on one line of the row: about 7 px a character at this size, 10 between, 16 indent.
     const label = (t, p) => `${new Set((t.prs ?? []).map(repoOf)).size > 1 ? repoOf(p) : ""}#${p.number}${OPEN(p) && p.review === "passed" ? "✓" : ""}`;
     const oneLine = (t, ps) => ps.reduce((w, p) => w + label(t, p).length * 7 + 10, 0) <= (this.width ?? 280) - 16 - 20;
+    // A pull request or issue, from its number or from a link in the summary: beside the task's chat when the task is
+    // open in this window; otherwise its own window. Any other link: the browser.
+    const beside = (t, url, cx) => {
+      if (!SHOWN_LINK(url) || !place(t)) { openLink(url, cx, t.on ?? null, t.prs); return; }
+      askPR(t, url);
+      this.openTask(t);
+      if (this.said) { setShared(`drovr-showpr-done:${t.on ?? ""}:${t.id}`, shared(`drovr-showpr:${t.on ?? ""}:${t.id}`)?.at); popPR(url.replace(/\/$/, ""), t.on ?? null, t.prs); }
+    };
     const pr = (t, p) => div().id(`pr-${t.key}-${p.url}`).flex_none().cursor_pointer().text_size(12)
       .text_color(prColor(p))
       .when(!OPEN(p), (el) => el.line_through())
@@ -1506,12 +1514,7 @@ export default class Tasks extends View {
       .tooltip([p.state, OPEN(p) && p.review === "passed" && "review passed", p.wait !== p.state && p.wait].filter(Boolean).join(", "))
       .on_click((_e, cx) => {
         this.linked = Date.now(); cx.stop_propagation();
-        // Beside the task's chat when the task is open in this window; otherwise its own window, as before.
-        if (PR_LINK.test(p.url) && place(t)) {
-          askPR(t, p.url);
-          this.openTask(t);
-          if (this.said) { setShared(`drovr-showpr-done:${t.on ?? ""}:${t.id}`, shared(`drovr-showpr:${t.on ?? ""}:${t.id}`)?.at); popPR(p.url.replace(/\/$/, ""), t.on ?? null, t.prs); }
-        } else openLink(p.url, cx, t.on ?? null, t.prs);
+        beside(t, p.url, cx);
       })
       .child(label(t, p));
     // The whole word is the target, not just its text: padding all round, and the press is kept from the row.
@@ -1600,7 +1603,7 @@ export default class Tasks extends View {
           .children(prs.map((p) => pr(t, p))).when(!!doneWord, (x) => x.child(doneWord))))
         .when(open && !!s.summary, (el) => el.child(div().pl(16).pt(3).text_size(12).text_color(c.muted)
           .child(TextView.markdown(`summary-${t.key}`, linked(s.summary, t.prs))
-            .on_link_click((url, cx) => { this.linked = Date.now(); cx.stop_propagation(); openLink(url, cx, t.on ?? null, t.prs); }))))
+            .on_link_click((url, cx) => { this.linked = Date.now(); cx.stop_propagation(); beside(t, url, cx); }))))
         // Its agents by role; a click on a running one goes to its terminal.
         .when(open, (el) => el.child(h_flex().pl(16).pt(3).gap(8).flex_wrap().text_size(11).text_color(c.dim)
           .when(!(t.agents ?? []).length, (x) => x.child("no agents"))
