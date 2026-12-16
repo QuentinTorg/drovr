@@ -267,7 +267,7 @@
 </div>
 <script>
 "use strict";
-// One page, two screens: the task list, and one task's chats (a tab per agent, the orchestrator, and + for another).
+// One page, two screens: the task list, and one task's chats (a tab per agent, and the orchestrator).
 // Where you are lives in the address (#t/<task>/<role>, #orchestrator) so back and reload keep it.
 const S = { models: {}, attach: [], outbox: [], boxes: {}, tasks: [], orch: {}, shells: [], held: {}, open: null, sort: localStorage.sort || "status", confirm: null, err: null,
             chat: [], chatKey: null, screen: "", notes: false, busy: false };
@@ -1617,7 +1617,7 @@ async function loadChat() {
   } catch (e) { S.err = e.message; }
 }
 
-// Not while typing in the box or the add form, so a redraw never eats what you wrote or your cursor.
+// Not while typing in the box, so a redraw never eats what you wrote or your cursor.
 const typing = () => document.activeElement?.id === "box";
 function render() { document.body.classList.toggle("chatting", !!route()); renderList(); fitPRs(); if (!typing()) renderChat(); }
 // A folded task's numbers when they fit on one line; when they would wrap, its dots instead.
