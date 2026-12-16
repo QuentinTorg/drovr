@@ -1155,6 +1155,33 @@ function blocks(add, del) {
   return `<span class="blocks">${"<i class=a></i>".repeat(a)}${"<i class=d></i>".repeat(d)}${"<i></i>".repeat(5 - a - d)}</span>`;
 }
 
+// A file's path in its part of a diff, as GitHub's file list names it: from the +++ line (--- for a deleted file),
+// else (a binary or mode-only change has neither) the rename's target, else the header's b/ half, which repeats a/.
+// Git quotes a path with a tab, quote, backslash or non-ASCII letter, its bytes in octal.
+function diffPath(f) {
+  const unq = (p) => {
+    if (!p.startsWith('"')) return p;
+    const bytes = [];
+    for (let i = 1; i < p.length - 1; i++) {
+      if (p[i] !== "\\") { bytes.push(...new TextEncoder().encode(p[i])); continue; }
+      const o = p.slice(i + 1, i + 4);
+      if (/^[0-7]{3}$/.test(o)) { bytes.push(parseInt(o, 8)); i += 3; continue; }
+      const c = p[++i];
+      bytes.push(...new TextEncoder().encode({ t: "\t", n: "\n", r: "\r", a: "\x07", b: "\b", f: "\f", v: "\v" }[c] ?? c));
+    }
+    return new TextDecoder().decode(new Uint8Array(bytes));
+  };
+  const side = (pre) => { const m = f.match(new RegExp(`^${pre} ("?)[ab]/(.*)$`, "m")); return m ? unq(m[1] + m[2]) : null; };
+  const plus = side("\\+\\+\\+"), minus = side("---"), to = f.match(/^rename to (.*)$/m)?.[1];
+  if (plus) return plus;
+  if (to) return unq(to);
+  if (minus) return minus;
+  const head = f.match(/^diff --git (.*)$/m)?.[1] ?? "", L = (head.length - 5) / 2;
+  if (head.startsWith("a/") && Number.isInteger(L) && head.slice(2, 2 + L) === head.slice(5 + L)) return head.slice(2, 2 + L);
+  const q = head.match(/^"a\/.*" ("b\/.*")$/);
+  return q ? unq(q[1]).slice(2) : "file";
+}
+
 // A path as GitHub shows it: its folder dim and the file's name bright, so the name is what the eye finds.
 function pathHtml(path) {
   const cut = path.lastIndexOf("/") + 1;
@@ -1165,7 +1192,7 @@ function pathHtml(path) {
 function diffHtml(diff) {
   // One fold per file, with old and new line numbers; big files start shut so the page stays quick to scroll.
   return diff.split(/^(?=diff --git )/m).filter((f) => f.startsWith("diff --git ")).map((f) => {
-    const path = f.match(/^diff --git a\/(.+?) b\/(.+)$/m)?.[2] ?? "file";
+    const path = diffPath(f);
     const lines = f.split("\n");
     const start = lines.findIndex((l) => l.startsWith("@@"));
     const body = start >= 0 ? lines.slice(start) : [];
@@ -1204,7 +1231,7 @@ function renderPR(r) {
   const drop = known ? `<button class="pill ${sure ? "on" : ""}" data-act="detach" data-url="${esc(known.url)}">${sure ? "Remove from task" : "Not this task's"}</button>` : "";
   const head = `<header><button class="pill back" data-act="tochat" data-task="${esc(r.task)}">‹ Chat</button>${viewTitle(r.pr.split(":")[0], known?.number ?? r.pr.split(":").pop(), t?.name ?? r.task)}${drop}</header>`;
   if (!d) { $("#chat").innerHTML = head + `<div class="empty">Fetching it…</div>`; return; }
-  // Drawn again only when it was fetched again, so folds you opened or shut stay as they are.
+  // Drawn again only when it was fetched again, and then the diffs are kept if unchanged (below).
   const drawn = `${r.task}/${r.pr}@${S.prAt}`;
   if (S.prDrawn === drawn && $("#chat .prview")) return;
   S.prDrawn = drawn;
@@ -1257,10 +1284,15 @@ function renderPR(r) {
       <div class="seclabel" id="prfiles">Files <span class="dim">${files.length}</span> <span class="da" style="font-size:13px">+${pr.additions}</span><span class="dd" style="font-size:13px">−${pr.deletions}</span></div>
       <div class="card"><div class="cb" style="padding:4px 12px">${files.map((f) => `<div class="fstat" data-act="tofile" data-path="${esc(f.path)}" data-url="${esc(`${pr.url}/files`)}">${pathHtml(f.path)}<span class="da">+${f.additions}</span><span class="dd">−${f.deletions}</span>${blocks(f.additions, f.deletions)}</div>`).join("") || `<span class="dim">none</span>`}</div></div>
       ${pr.diff_error ? `<div class="card"><div class="ch">${pr.diff_final ? "GitHub doesn't serve a diff this large" : "The diff could not be fetched"}</div><div class="cb dim">${esc(pr.diff_error)}</div></div>` : ""}
-      ${diffHtml(pr.diff ?? "")}${pr.diff_cut ? `<div class="dim">…</div>` : ""}`;
+      <div id="prdiffs" data-sig="${esc(`${r.task}/${r.pr}@${pr.headRefOid}:${(pr.diff ?? "").length}`)}">${diffHtml(pr.diff ?? "")}${pr.diff_cut ? `<div class="dim">…</div>` : ""}</div>`;
   }
   const sc = $("#chat .scroll"), top = sc && S.prShown === r.pr ? sc.scrollTop : 0;
+  // Fetched again (every minute or so), the diffs are kept as they were when they haven't changed, so folds you opened
+  // or shut and lines you showed stay, and the scroll put back below lands where it was.
+  const kept = $("#prdiffs");
   $("#chat").innerHTML = head + `<div class="scroll"><div class="prview">${html}</div></div>`;
+  const fresh = $("#prdiffs");
+  if (kept && fresh && kept.dataset.sig === fresh.dataset.sig) fresh.replaceWith(kept);
   $("#chat .scroll").scrollTop = top; // a redraw keeps your place
   S.prShown = r.pr;
   renderMerge(r);
