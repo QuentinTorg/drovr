@@ -156,8 +156,6 @@
   /* flex:none: in this column, flex:1 would size the box itself and undo the height it grows to as you type. */
   .compose form textarea { width:100%; box-sizing:border-box; flex:none; }
   .sendrow { position:relative; display:flex; gap:8px; align-items:center; justify-content:flex-end; }
-  .seg { display:inline-flex; align-items:center; gap:4px; padding:6px 12px; border:1px solid var(--line); border-radius:999px; color:var(--muted); font-size:14px; }
-  .seg:has(input:checked) { border-color:var(--accent); color:var(--fg); } .seg input { display:none; }
   .working { display:flex; align-items:center; gap:8px; padding:3px 12px; font-size:13px; color:var(--muted); border-top:1px solid var(--line); }
   .working[hidden] { display:none; }
   .working .who { margin:0; font-size:inherit; color:inherit; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; } /* not the chat's .who: its margins pushed this down */
@@ -200,7 +198,6 @@
   .send { padding:9px 16px; border-radius:12px; background:var(--accent); color:#0b1020; font-weight:600; }
   .err { color:var(--bad); font-size:13px; padding:6px 14px; }
   .empty { color:var(--dim); padding:20px 14px; }
-  .add { padding:14px; display:flex; flex-direction:column; gap:10px; max-width:640px; }
   /* The pull request, laid out the way GitHub does: a header, the description as a comment, a merge box, files. */
   .prview { padding:12px 12px 32px; max-width:980px; }
   .prh1 { font-size:20px; font-weight:600; line-height:1.3; margin:0 0 8px; } .prh1 .num { color:var(--dim); font-weight:400; }
@@ -270,7 +267,7 @@
 </div>
 <script>
 "use strict";
-// One page, two screens: the task list, and one task's chats (a tab per agent, the orchestrator, and + for another).
+// One page, two screens: the task list, and one task's chats (a tab per agent, and the orchestrator).
 // Where you are lives in the address (#t/<task>/<role>, #orchestrator) so back and reload keep it.
 const S = { models: {}, attach: [], outbox: [], boxes: {}, tasks: [], orch: {}, shells: [], held: {}, open: null, sort: localStorage.sort || "status", confirm: null, err: null,
             chat: [], chatKey: null, screen: "", notes: false, busy: false };
@@ -1020,7 +1017,6 @@ function renderChat() {
   const agents = chatAgents(r);
   const role = shownRole(r);
   const shells = r.task === ":shells";
-  const adding = !shells && role === "+";
   const agent = agents.find((a) => a.role === role);
   // Each agent's tab shows its own turns; the orchestrator's tab shows the orchestrator's chat.
   const items = [];
@@ -1054,25 +1050,15 @@ function renderChat() {
   const scroller = $("#chat .scroll");
   const atEnd = !scroller || scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 60;
   const draft = $("#box")?.value ?? "";
-  if (adding && S.defaultAgent === undefined) { // the add form starts on the person's default
-    S.defaultAgent = null; api("/api/settings").then((j) => { S.defaultAgent = j.agent ?? "codex"; renderChat(); }).catch(() => {});
-  }
   const html = `
     <header><button class="pill back" data-act="back">‹ Tasks</button><h1>${esc(shells ? `Shells · ${r.on ?? S.shells.find((m) => !m.on)?.name ?? "this computer"}` : r.task === "orchestrator" ? "Orchestrator" : t?.name ?? r.task)}</h1></header>
     <div class="tabs">
       ${agents.map((a) => `<button class="tab ${a.role === role ? "on" : ""}" data-act="tab" data-role="${esc(a.role)}">${esc(a.label ?? a.role)}<span class="st">${esc(a.state ?? "")}</span></button>`).join("")}
       ${shells ? `<button class="tab" data-act="newshell" data-on="${esc(r.on ?? "")}" title="a new shell"${S.opening ? " disabled" : ""}>+</button>`
-        : r.task !== "orchestrator" ? `<button class="tab ${adding ? "on" : ""}" data-act="tab" data-role="+" title="add an agent">+</button>` : ""}
+        : ""}
       <span style="flex:1"></span>${S.term ? "" : `<button class="tab ${S.notes ? "on" : ""}" data-act="notes" title="working notes">notes</button>`}
     </div>
-    ${adding ? `<div class="scroll"><form class="add" id="addform">
-        <input name="role" placeholder="role, e.g. reviewer or tester" autocomplete="off" required pattern="[a-z][a-z0-9-]{0,19}">
-        <textarea name="prompt" rows="4" placeholder="What it should do first"></textarea>
-        <div class="controls" style="align-items:center">${["codex", "claude"].map((k) => `<label class="seg"><input type="radio" name="agent" value="${k}" ${k === (S.defaultAgent ?? "codex") ? "checked" : ""}>${k}</label>`).join("")}
-          <span style="flex:1"></span><button class="send" type="submit">Start</button></div>
-        ${S.err ? `<div class="err" style="padding:0">${esc(S.err)}</div>` : ""}
-      </form></div>`
-    : shells && !agent ? `<div class="scroll"><div class="state" style="padding:24px 16px">No shells open here: + opens one.</div></div>${S.err ? `<div class="err">${esc(S.err)}</div>` : ""}`
+    ${shells && !agent ? `<div class="scroll"><div class="state" style="padding:24px 16px">No shells open here: + opens one.</div></div>${S.err ? `<div class="err">${esc(S.err)}</div>` : ""}`
     : S.term ? `<div id="termslot"></div>
     ${S.err ? `<div class="err">${esc(S.err)}</div>` : ""}
     <div class="keys">${TKEYS.map(([k, label]) => `<button class="${S.mod === k ? "on" : ""}" data-act="${k === "ctrl" || k === "alt" ? "mod" : "tkey"}" data-key="${esc(k)}">${esc(label)}</button>`).join("")}</div>
@@ -1631,8 +1617,8 @@ async function loadChat() {
   } catch (e) { S.err = e.message; }
 }
 
-// Not while typing in the box or the add form, so a redraw never eats what you wrote or your cursor.
-const typing = () => ["box", "addform"].some((id) => document.activeElement?.closest?.(`#${id}`) || document.activeElement?.id === id);
+// Not while typing in the box, so a redraw never eats what you wrote or your cursor.
+const typing = () => document.activeElement?.id === "box";
 function render() { document.body.classList.toggle("chatting", !!route()); renderList(); fitPRs(); if (!typing()) renderChat(); }
 // A folded task's numbers when they fit on one line; when they would wrap, its dots instead.
 function fitPRs() {
@@ -2087,13 +2073,6 @@ document.addEventListener("submit", async (ev) => {
     S.attach = S.attach.filter((a) => !atts.includes(a));
     S.err = null; S.jump = true; S.chatHtml = null; renderChat();
     pump();
-  }
-  if (ev.target.id === "addform") {
-    const f = new FormData(ev.target);
-    try {
-      await api("/api/add", { task: r.task, role: f.get("role"), prompt: f.get("prompt"), agent: f.get("agent") });
-      S.err = null; document.activeElement?.blur(); await loadTasks(); go(r.task, f.get("role"));
-    } catch (e) { S.err = e.message; renderChat(); }
   }
 });
 
