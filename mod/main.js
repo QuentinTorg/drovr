@@ -423,11 +423,21 @@ function prUrls(prs) {
   return Object.fromEntries(prs.filter((p) => n[p.number] === 1).map((p) => [String(p.number), p.url]));
 }
 
+// The task's pull request that "#599" or "repo#599" names: the only one with that number (in that repo). Null when there
+// is none, or no telling which.
+function namedPR(prs, repo, n) {
+  const ps = (prs ?? []).filter((p) => p.number === Number(n) && (!repo || repo === p.url.split("/pull/")[0].split("/").pop()));
+  return ps.length === 1 ? ps[0] : null;
+}
+
 // Plain text as Markdown with its links live: web addresses, and "#599" for the task's own pull requests.
 function linked(text, prs = []) {
-  const url = prUrls(prs);
+  const plain = (s) => s.replace(/[\\`*_[\]<>]/g, "\\$&");
   return (text ?? "").split(/(https?:\/\/[^\s)<>]*[^\s)<>.,;:!?'"])/).map((part, i) => i % 2 ? `<${part}>`
-    : part.replace(/[\\`*_[\]<>]/g, "\\$&").replace(/#(\d+)\b/g, (m, n) => (url[n] ? `[#${n}](${url[n]})` : m))).join("");
+    : part.split(/((?:[\w.-]+)?#\d+\b)/).map((x, j) => {
+      const [, repo, n] = j % 2 ? x.match(/^(.*)#(\d+)$/) : [], p = n && namedPR(prs, repo, n);
+      return p ? `[${plain(x)}](${p.url})` : plain(x);
+    }).join("")).join("");
 }
 
 // An agent's own Markdown, kept as it wrote it, with "#599" linked for the task's own pull requests.
@@ -1499,6 +1509,14 @@ export default class Tasks extends View {
     // Whether the numbers fit on one line of the row: about 7 px a character at this size, 10 between, 16 indent.
     const label = (t, p) => `${new Set((t.prs ?? []).map(repoOf)).size > 1 ? repoOf(p) : ""}#${p.number}${OPEN(p) && p.review === "passed" ? "✓" : ""}`;
     const oneLine = (t, ps) => ps.reduce((w, p) => w + label(t, p).length * 7 + 10, 0) <= (this.width ?? 280) - 16 - 20;
+    // A pull request or issue, from its number or from a link in the summary: beside the task's chat when the task is
+    // open in this window; otherwise its own window. Any other link: the browser.
+    const beside = (t, url, cx) => {
+      if (!SHOWN_LINK(url) || !place(t)) { openLink(url, cx, t.on ?? null, t.prs); return; }
+      askPR(t, url);
+      this.openTask(t);
+      if (this.said) { setShared(`drovr-showpr-done:${t.on ?? ""}:${t.id}`, shared(`drovr-showpr:${t.on ?? ""}:${t.id}`)?.at); popPR(url.replace(/\/$/, ""), t.on ?? null, t.prs); }
+    };
     const pr = (t, p) => div().id(`pr-${t.key}-${p.url}`).flex_none().cursor_pointer().text_size(12)
       .text_color(prColor(p))
       .when(!OPEN(p), (el) => el.line_through())
@@ -1506,12 +1524,7 @@ export default class Tasks extends View {
       .tooltip([p.state, OPEN(p) && p.review === "passed" && "review passed", p.wait !== p.state && p.wait].filter(Boolean).join(", "))
       .on_click((_e, cx) => {
         this.linked = Date.now(); cx.stop_propagation();
-        // Beside the task's chat when the task is open in this window; otherwise its own window, as before.
-        if (PR_LINK.test(p.url) && place(t)) {
-          askPR(t, p.url);
-          this.openTask(t);
-          if (this.said) { setShared(`drovr-showpr-done:${t.on ?? ""}:${t.id}`, shared(`drovr-showpr:${t.on ?? ""}:${t.id}`)?.at); popPR(p.url.replace(/\/$/, ""), t.on ?? null, t.prs); }
-        } else openLink(p.url, cx, t.on ?? null, t.prs);
+        beside(t, p.url, cx);
       })
       .child(label(t, p));
     // The whole word is the target, not just its text: padding all round, and the press is kept from the row.
@@ -1554,6 +1567,30 @@ export default class Tasks extends View {
       const seen = open ? "" : line.slice(0, Math.max(0, Math.floor(((this.width ?? 280) - 16 - 20) / 6.7) - 1));
       const said = [...seen.matchAll(/([\w.-]+)?#(\d+)/g)].map((m) => ({ repo: m[1], n: Number(m[2]) }));
       const named = (p) => said.some((x) => x.n === p.number && (!x.repo || x.repo === repoOf(p)));
+      // The line with the numbers in it as links, like the summary's. Folded it is cut at the row's width, which Markdown
+      // can't be: there it is laid out in pieces, linking only the numbers that show; what follows the last is cut.
+      // A number two of its repos share is left as text, as there is no telling which is meant.
+      const lineOf = () => {
+        if (open) return TextView.markdown(`line-${t.key}`, linked(line, t.prs)).on_link_click((url, cx) => { this.linked = Date.now(); cx.stop_propagation(); beside(t, url, cx); });
+        // Nearer to what really fits (5.8 px a character) than `seen`, which errs short so that no number goes missing.
+        const fits = line.slice(0, Math.max(0, Math.floor(((this.width ?? 280) - 16 - 20) / 5.8)));
+        const parts = [];
+        let at = 0;
+        for (const m of fits.matchAll(/([\w.-]+)?#(\d+)\b/g)) {
+          const p = namedPR(t.prs, m[1], m[2]);
+          if (!p || /\d/.test(line[m.index + m[0].length] ?? "")) continue; // or the cut is inside the number
+          if (m.index > at) parts.push(line.slice(at, m.index));
+          parts.push({ text: m[0], p, i: parts.length });
+          at = m.index + m[0].length;
+        }
+        if (!parts.length) return line;
+        const keep = (text) => text.replace(/^ | $/g, "\u00a0"); // a piece's own outer space would be dropped
+        return h_flex().w_full().overflow_hidden().whitespace_nowrap()
+          .children(parts.map((x) => (typeof x === "string" ? div().flex_none().child(keep(x))
+            : div().id(`line-${t.key}-${x.i}`).flex_none().cursor_pointer().text_color(c.accent).hover((el) => el.underline())
+              .on_click((_e, cx) => { this.linked = Date.now(); cx.stop_propagation(); beside(t, x.p.url, cx); }).child(x.text))))
+          .when(at < line.length, (el) => el.child(div().flex_1().min_w(0).truncate().child(keep(line.slice(at)))));
+      };
       // Open: its open PRs, and the merged and closed ones folded into one count (a long task had a hundred, struck
       // through) that opens them. Shut: only the open ones the line doesn't already name, or that are in trouble.
       const done = open ? (t.prs ?? []).filter((p) => !OPEN(p)) : [];
@@ -1594,13 +1631,13 @@ export default class Tasks extends View {
             .when(!!t.on && machinesShown, (el) => el.child(onMachine(t.on))))
         .child(div().id(`ask-${t.key}`).pl(16).text_size(11.5).text_color(c.dim).when(!open, (el) => el.truncate())
           .when(!t.error && !!s.ask && brief(s.ask) !== s.ask, (el) => el.tooltip(String(s.ask)))
-          .child(line))
+          .child(lineOf()))
         .when(!open && prs.length > 0 && !oneLine(t, prs), (el) => el.child(h_flex().pl(16).pt(2).child(dots(prs))))
         .when((prs.length > 0 && (open || oneLine(t, prs))) || !!doneWord, (el) => el.child(h_flex().pl(16).gap_x(10).gap_y(2).flex_wrap().items_center()
           .children(prs.map((p) => pr(t, p))).when(!!doneWord, (x) => x.child(doneWord))))
         .when(open && !!s.summary, (el) => el.child(div().pl(16).pt(3).text_size(12).text_color(c.muted)
           .child(TextView.markdown(`summary-${t.key}`, linked(s.summary, t.prs))
-            .on_link_click((url, cx) => { this.linked = Date.now(); cx.stop_propagation(); openLink(url, cx, t.on ?? null, t.prs); }))))
+            .on_link_click((url, cx) => { this.linked = Date.now(); cx.stop_propagation(); beside(t, url, cx); }))))
         // Its agents by role; a click on a running one goes to its terminal.
         .when(open, (el) => el.child(h_flex().pl(16).pt(3).gap(8).flex_wrap().text_size(11).text_color(c.dim)
           .when(!(t.agents ?? []).length, (x) => x.child("no agents"))
