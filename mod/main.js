@@ -313,8 +313,13 @@ const mergeMethod = async (on) => {
 // last file of a cut diff (its counts stopped partway).
 function diffRows(lines, cut) {
   const rows = [];
-  let file = null, o = 0, n = 0;
-  const end = (last) => { if (file?.hunks && file.status !== "added" && file.status !== "deleted" && !(cut && last)) rows.push({ kind: "gap", from: n, to: null, delta: o - n }); };
+  let file = null, o = 0, n = 0, tail = 0;
+  // A hunk shows 3 unchanged lines after its last change unless the file ends first: with fewer, or git's "\ No
+  // newline" note, it already reaches the end. A link or submodule (mode 120000 or 160000) isn't text to read on.
+  const end = (last) => {
+    if (file?.hunks && file.status !== "added" && file.status !== "deleted" && !file.link && tail >= 3 && !(cut && last))
+      rows.push({ kind: "gap", from: n, to: null, delta: o - n });
+  };
   for (const l of lines) {
     if (l.startsWith("diff --git ")) {
       end(false);
@@ -328,7 +333,7 @@ function diffRows(lines, cut) {
     if (h) {
       const from = file.hunks ? n : 1;
       if (file.status !== "deleted" && +h[2] > from) rows.push({ kind: "gap", from, to: +h[2] - 1, delta: +h[1] - +h[2] });
-      o = +h[1]; n = +h[2]; file.hunks = true; rows.push({ kind: "@", text: l }); continue;
+      o = +h[1]; n = +h[2]; tail = 0; file.hunks = true; rows.push({ kind: "@", text: l }); continue;
     }
     // The file's own header lines come before its first hunk; inside one, "---" is a removed "--" line.
     if (!file.hunks) {
@@ -336,12 +341,14 @@ function diffRows(lines, cut) {
       else if (l.startsWith("new file mode")) file.status = "added";
       else if (l.startsWith("deleted file mode")) file.status = "deleted";
       else if (l.startsWith("rename from ")) { file.status = "renamed"; file.from = l.slice(12); }
+      else if (/^(index \S+|new mode) 1[26]0000$/.test(l)) file.link = true;
       continue;
     }
-    if (l.startsWith("\\")) { rows.push({ kind: "note", text: l }); continue; }
+    if (l.startsWith("\\")) { rows.push({ kind: "note", text: l }); tail = 0; continue; }
     if (l === "") continue; // a diff's own lines all start with a mark: this is the end
     const kind = l[0] === "+" ? "+" : l[0] === "-" ? "-" : " ";
     rows.push({ kind, o: kind === "+" ? "" : o, n: kind === "-" ? "" : n, text: l.slice(1).replace(/\t/g, "    ") });
+    tail = kind === " " ? tail + 1 : 0;
     if (kind !== "+") o++;
     if (kind !== "-") n++;
     if (kind === "+") file.add++;
@@ -392,6 +399,8 @@ function splitRows(rows) {
   return out;
 }
 const GAP = 20; // lines a ↑ or ↓ shows around a change
+const ALL = 400; // the longest run of them shown at once
+const PR_STEP = 400; // a file's lines drawn at a time: a huge one (a lockfile) opened whole would stall the view
 const checkResult = (k) => k.__typename === "StatusContext" ? (k.state === "SUCCESS" ? "ok" : k.state === "FAILURE" || k.state === "ERROR" ? "bad" : "wait")
   : k.status !== "COMPLETED" ? "wait" : ["SUCCESS", "NEUTRAL", "SKIPPED"].includes(k.conclusion) ? "ok" : "bad";
 
@@ -884,11 +893,12 @@ export default class Tasks extends View {
     g.busy = true; g.err = null; cx.notify();
     cx.spawn(async (cx) => {
       try {
-        this.prLines ??= {};
+        if (this.prLinesOf !== `${url}@${d.headRefOid}`) { this.prLinesOf = `${url}@${d.headRefOid}`; this.prLines = {}; } // only this commit's
         this.prLines[key] ??= exec("gh", ["api", "--hostname", prRepo(url).host, "-H", "Accept: application/vnd.github.raw",
           `${prRepo(url).path}/contents/${f.path.split("/").map(encodeURIComponent).join("/")}?ref=${d.headRefOid}`], { on, timeout: 60000 })
           .then((r) => { if (r.code !== 0) throw new Error(r.stderr.trim().split("\n")[0] || "GitHub could not be reached"); const l = r.stdout.split("\n"); if (l.at(-1) === "") l.pop(); return l; });
-        const lines = await this.prLines[key];
+        var asked = this.prLines[key];
+        const lines = await asked;
         const to = g.to ?? lines.length;
         const a = dir === "up" ? Math.max(g.from, to - GAP + 1) : g.from, b = dir === "down" ? Math.min(to, g.from + GAP - 1) : to;
         const add = lines.slice(a - 1, b).map((t, i) => ({ kind: " ", o: a + i + g.delta, n: a + i, text: t.replace(/\t/g, "    "), file: f }));
@@ -902,10 +912,12 @@ export default class Tasks extends View {
             f.rows.splice(gi, 1);
           }
           f.split = null; // its side-by-side rows, made again
-          if (this.prShown[f.path] != null) this.prShown[f.path] += add.length; // what was drawn stays drawn
+          // What was drawn stays drawn, the change below the new lines too (the view draws a file's first lines only).
+          const upto = this.prShown[f.path] ?? PR_STEP;
+          if (at < upto) this.prShown[f.path] = upto + add.length;
         }
       } catch (e) {
-        delete this.prLines?.[key];
+        if (this.prLines?.[key] === asked) delete this.prLines[key]; // asked again next time, not a newer try dropped
         g.err = String(e?.message ?? e);
       }
       g.busy = false;
@@ -1204,10 +1216,12 @@ export default class Tasks extends View {
     // one, or any past the first thousand lines, starts folded so the view stays quick), then its lines with
     // old and new numbers, added and removed lines tinted and the words that changed marked.
     // Fetched again with the same diff (as on every look): kept as they are, with the lines you showed around changes.
-    const sig = `${url}@${d.headRefOid}:${(d.diff ?? []).length}:${(d.diff ?? []).at(-1)}:${!!d.diffCut}`;
-    if (this.prRowsOf !== d && this.prSig === sig) this.prRowsOf = d;
+    const same = (a, b) => a && b && a.length === b.length && a.every((l, i) => l === b[i]);
+    if (this.prRowsOf !== d && this.prRowsOf && this.prFoldsFor === url && this.prRowsOf.headRefOid === d.headRefOid
+      && !!this.prRowsOf.diffCut === !!d.diffCut && same(this.prRowsOf.diff, d.diff)) this.prRowsOf = d;
     if (this.prRowsOf !== d) {
-      this.prRowsOf = d; this.prSig = sig;
+      if (this.prRowsOf && this.prFoldsFor === url) this.prShown = {}; // a changed diff: its files paged afresh
+      this.prRowsOf = d;
       const rows = diffRows(d.diff ?? [], d.diffCut);
       this.prFiles = [];
       for (const r of rows) if (r.kind === "file") this.prFiles.push({ ...r, rows: [] }); else if (this.prFiles.length) { r.file = this.prFiles.at(-1); r.file.rows.push(r); }
@@ -1221,7 +1235,7 @@ export default class Tasks extends View {
       }
     }
     const folded = this.prFolded, dfiles = this.prFiles, shown = this.prShown;
-    const STEP = 400; // a file's lines drawn at a time: a huge one (a lockfile) opened whole would stall the view
+    const STEP = PR_STEP;
     // GitHub's diff colours (its dark theme's, as see-through tints so a light theme works too), in the terminal's font.
     const GD = { add: "#2ea04326", addNum: "#3fb9504d", addWord: "#2ea04380", addMark: "#3fb950",
       del: "#f8514926", delNum: "#f851494d", delWord: "#f8514980", delMark: "#f85149", hunk: "#388bfd1a", hunkNum: "#388bfd33", none: "#6e768114" };
@@ -1247,7 +1261,8 @@ export default class Tasks extends View {
       return h_flex().h(LH).items_center().bg(GD.hunk).text_color(c.accent).child(num("", GD.hunkNum)).child(num("", GD.hunkNum)).child(div().w(22).flex_none())
         .child(r.busy ? div().text_color(c.dim).child("…") : h_flex().gap(16)
           .children(n === null ? [pick("down", "↓ More")] : n <= GAP ? [pick("all", `↕ ${n} line${n > 1 ? "s" : ""}`)]
-            : [r.from > 1 ? pick("down", "↓") : null, pick("all", `↕ ${n} lines`), pick("up", "↑")].filter(Boolean)))
+            // All of a long run at once (a lockfile's thousands) would stall the view: 20 at a time, then.
+            : [r.from > 1 ? pick("down", "↓") : null, n <= ALL ? pick("all", `↕ ${n} lines`) : div().text_color(c.dim).child(`${n} lines`), pick("up", "↑")].filter(Boolean)))
         .when(!!r.err, (x) => x.child(div().pl(12).text_color(c.blocked).truncate().child(r.err)));
     };
     const line = (r) => {
