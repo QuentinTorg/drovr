@@ -555,6 +555,8 @@ def running_session(info, named=None):
         sys.exit(f"drovr: {where} runs {app}; drovr takes on Codex and Claude Code sessions")
 
     pid = process_in(info.get("pid"), is_codex)
+    if not pid:  # without its process, drovr could not end the agent alone, only the terminal
+        sys.exit(f"drovr: cannot find the Codex process in {where}")
     sid = named or resumed_id(pid)
     found = glob.glob(str(HOME / ".codex/sessions/*/*/*" / f"rollout-*-{sid}.jsonl")) if sid and UUID.fullmatch(sid) else []
     # The session's own folder: Codex hides its process's from other programs.
@@ -700,9 +702,10 @@ def start_agent(task, role, prompt, model=None, resume=False, kind=None, effort=
         if x["role"] == role and x["terminal"] in live and not in_own_shell(x):
             sh("hc", "kill", x["terminal"], check=False)
             sh("hc", "rm", x["terminal"], check=False)
-    # A terminal still open under this name is not drovr's to close (a shell the person ran the agent in): another name.
-    base, n, names = name, 2, {t.get("name") for t in here_terminals()}
-    while name in names:
+    # A shell the person ran an added agent in may still be open under this name, and is theirs: another name. One that
+    # drovr started keeps the name from being used again: that agent may be so new that it isn't on record yet.
+    base, n, named = name, 2, {t.get("name"): t.get("labels") or {} for t in here_terminals()}
+    while name in named and ("drovr.added" in named[name] or "drovr.task" not in named[name]):
         name, n = f"{base[:29]}-{n}", n + 1
     sid = None
     if kind == "claude" and (why := claude_trusts(task["worktree"])):
@@ -831,7 +834,7 @@ def cmd_adopt(a):
     # A session that another agent started shows under that agent, with no tab; one in a tab already stays there.
     tab = [] if (info.get("labels") or {}).get("herdr.space") else [
         f"herdr.space={herdr_id(Path(task['repo']).name)}", f"herdr.tab={herdr_id(task_id)}"]
-    sh("hc", "label", terminal, f"drovr.task={task_id}", f"drovr.role={a.role}", *tab, check=False)
+    sh("hc", "label", terminal, f"drovr.task={task_id}", f"drovr.role={a.role}", "drovr.added=1", *tab, check=False)
     sh("hc", "keep", terminal, check=False)
     print(task_id)
     if info.get("die_with_parent"):  # hc ties it to the terminal it was started from, for good
