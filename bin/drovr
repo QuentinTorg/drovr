@@ -2861,7 +2861,9 @@ def sweep(quiet=False):
         def change(t):
             for x in t["agents"]:
                 if x["terminal"] not in live and x["started"] < young:
-                    x["ended"] = x.get("ended") or now()  # when it was found gone: a boot-time resume looks at that
+                    # When it was found gone: a boot-time resume looks at that. Ended by parking is True, as cmd_park
+                    # marks it: this look can come between its agents ending and it saying so.
+                    x["ended"] = x.get("ended") or (True if t.get("parked") else now())
             t["worktree_gone"] = gone
             if lost and not t.get("parked"):  # an agent that ends cannot say so; tell the person
                 prev = t.get("status") or {}
@@ -3080,16 +3082,37 @@ def cmd_resume(a):
     task = load(a.task)
     if not os.path.isdir(task["worktree"]):
         sys.exit(f"drovr: cannot resume '{task['id']}': its worktree is gone")
-    if task.get("parked") and not a.prompt and any(x["role"] == a.role and not x.get("ended") for x in task["agents"]):
-        # Still running: parking could not end it, or it was parked when drovr left adopted sessions running.
+    role, running = a.role or "author", {x["role"] for x in task["agents"] if not x.get("ended")}
+    # Without a role: the author, and every other agent that parking ended (marked True). One that ended any other way
+    # (marked with the time) stays ended: the person quit it, or it was replaced.
+    others = [] if a.role else [x["role"] for x in task["agents"] if x.get("ended") is True and x["role"] != role
+                                 and (x.get("log") or x.get("session"))]  # with a conversation to go back to
+    others = [r for r in dict.fromkeys(others) if r not in running]
+    back, failed = [], []
+    if role in running and not a.prompt and (task.get("parked") or others):
+        # Still running: parking could not end it, it was parked when drovr left adopted sessions running, or only
+        # the others are missing.
         update(a.task, lambda t: t.pop("parked", None))
+        back.append(role)
+    elif others and not a.prompt and all(x["role"] != role for x in task["agents"]):
+        pass  # a task with no author: its other agents are the ones to bring back
     else:
-        start_agent(task, a.role, a.prompt, a.model, resume=True)
-    print(f"{a.task}: {a.role} resumed")
+        start_agent(task, role, a.prompt, a.model, resume=True)
+        back.append(role)
+    for r in others:  # one that cannot come back does not keep the rest away
+        try:
+            start_agent(load(a.task), r, None, resume=True)
+            back.append(r)
+        except SystemExit as e:
+            failed.append(str(e))
+    if back:
+        print(f"{a.task}: {' and '.join(back)} resumed")
     # An interrupted turn is not running: say what the task really waits for. In the background: the agent is back, and
     # a click on Resume should not wait on the look (several seconds even with nothing new) or on a model.
     subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "status", a.task, "--settle"],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    if failed:
+        sys.exit("\n".join(failed))
 
 
 def cmd_merge(a):
@@ -3343,8 +3366,9 @@ def main():
     s.add_argument("--quiet", action="store_true")
     s = sub.add_parser("prs", help="look up every task's pull requests now"); s.set_defaults(fn=cmd_prs)
     s = sub.add_parser("park", help="put a task aside: agents end; worktree, record and pull requests stay"); s.add_argument("task"); s.set_defaults(fn=cmd_park)
-    s = sub.add_parser("resume", help="pick a parked task (or one whose agent ended) back up in its earlier session")
-    s.add_argument("task", nargs="?"); s.add_argument("prompt", nargs="?"); s.add_argument("--role", default="author"); s.add_argument("--model")
+    s = sub.add_parser("resume", help="pick a parked task (or one whose agent ended) back up, its agents in their earlier sessions")
+    s.add_argument("task", nargs="?"); s.add_argument("prompt", nargs="?"); s.add_argument("--model")
+    s.add_argument("--role", help="only this agent (default: the author and every other agent parking ended; a prompt goes to the author)")
     s.add_argument("--all", action="store_true", help="every ended agent of every task that is not parked, for example after a reboot"); s.set_defaults(fn=cmd_resume)
     s = sub.add_parser("merge", help="merge one of a task's pull requests the configured way, if the task allows it")
     s.add_argument("task"); s.add_argument("pr", help="its URL, or its number when unambiguous")

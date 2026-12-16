@@ -14,7 +14,7 @@ drovr ls             # tasks by repo, with what each needs
 drovr show <task>    # the summary
 drovr catchup <task> # longer reminder after time away
 drovr park <task>    # agents end; worktree, record and pull requests stay
-drovr resume <task>  # back in the same session, also after a reboot
+drovr resume <task>  # its agents back in their sessions, also after a reboot
 drovr close <task>   # agents, worktree, record; refuses if work would be lost
 ```
 
