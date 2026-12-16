@@ -35,6 +35,7 @@
   /* A chat's history slides sideways under the thumb to the next agent (see the swipe): the browser keeps the up and
      down scrolling and leaves sideways moves to the page; a code block that scrolls sideways still does, being its own scroller. */
   #chat { overflow-x:clip; } #chat .scroll:has(> .msgs) { touch-action:pan-y pinch-zoom; will-change:transform; }
+  .swipepane { z-index:1; overflow:hidden; background:var(--bg); pointer-events:none; will-change:transform; }
   .pill { padding:4px 10px; border-radius:999px; font-size:13px; color:var(--accent); }
   .pill:hover, .pill:active { background:var(--hover); }
   .pill.on { background:var(--sel); color:var(--fg); }
@@ -273,7 +274,7 @@
 "use strict";
 // One page, two screens: the task list, and one task's chats (a tab per agent, and the orchestrator).
 // Where you are lives in the address (#t/<task>/<role>, #orchestrator) so back and reload keep it.
-const S = { models: {}, attach: [], outbox: [], boxes: {}, tasks: [], orch: {}, shells: [], held: {}, open: null, sort: localStorage.sort || "status", confirm: null, err: null,
+const S = { chats: {}, chatsAt: {}, models: {}, attach: [], outbox: [], boxes: {}, tasks: [], orch: {}, shells: [], held: {}, open: null, sort: localStorage.sort || "status", confirm: null, err: null,
             chat: [], chatKey: null, screen: "", notes: false, busy: false };
 const $ = (sel) => document.querySelector(sel);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -1006,27 +1007,13 @@ function tickElapsed() {
   }
 }
 setInterval(tickElapsed, 1000);
-let swipe = null, swiped = 0; // a sideways swipe on the chat under way (see the pointer handlers at the end)
-function renderChat() {
-  if (swipe?.on) return; // not from under the thumb: the next look draws it
-  // The picker shuts once its agent can't switch, or once the chat shows another: a choice goes to the one it was opened for.
-  if (S.pick) {
-    const r = route(), a = r && chatAgents(r).find((x) => x.role === shownRole(r)), m = a && S.models[modelKey(r, a)];
-    if (!a || modelKey(r, a) !== S.pick || m?.busy || !["idle", "done", "working"].includes(a.state)) closePick();
-  }
-  const r = route();
-  if (!r) { $("#chat").innerHTML = ""; S.chatHtml = null; return; }
-  if (r.pr) return renderPR(r);
-  if (r.file) return renderFile(r);
-  if (r.issue) return renderIssue(r);
-  const t = S.tasks.find((x) => x.id === r.task);
-  const agents = chatAgents(r);
-  const role = shownRole(r);
-  const shells = r.task === ":shells";
-  const agent = agents.find((a) => a.role === role);
+// One agent's chat as its bubbles: its turns out of the task's (or the orchestrator's) chat, then what waits and what
+// is on its way to it. Its own function, as the chat beside the shown one is drawn with it too (see the swipe).
+function historyHtml(r, role, turns) {
+  const t = S.tasks.find((x) => x.id === r.task), agent = chatAgents(r).find((a) => a.role === role);
   // Each agent's tab shows its own turns; the orchestrator's tab shows the orchestrator's chat.
   const items = [];
-  for (const turn of S.chat) {
+  for (const turn of turns) {
     if (turn.role !== role) continue;
     // With notes hidden, a turn still running keeps its newest one: what it is up to now. Once done, only the answer.
     const now = turn.done ? null : [...turn.msgs].reverse().find((m) => m.kind === "note"); // not findLast: older phones
@@ -1053,6 +1040,27 @@ function renderChat() {
   // the ways on from there.
   // In any chat that shows that terminal: the orchestrator's is reached from every task.
   const going = S.outbox.filter((o) => agent && o.to === agent.terminal && (o.task === r.task || agent.role === "orchestrator")).map(outHtml).join("");
+  return bubbles + held + going;
+}
+let swipe = null, swiped = 0; // a sideways swipe on the chat under way (see the pointer handlers at the end)
+function renderChat() {
+  if (swipe?.on) return; // not from under the thumb: the next look draws it
+  // The picker shuts once its agent can't switch, or once the chat shows another: a choice goes to the one it was opened for.
+  if (S.pick) {
+    const r = route(), a = r && chatAgents(r).find((x) => x.role === shownRole(r)), m = a && S.models[modelKey(r, a)];
+    if (!a || modelKey(r, a) !== S.pick || m?.busy || !["idle", "done", "working"].includes(a.state)) closePick();
+  }
+  const r = route();
+  if (!r) { $("#chat").innerHTML = ""; S.chatHtml = null; return; }
+  if (r.pr) return renderPR(r);
+  if (r.file) return renderFile(r);
+  if (r.issue) return renderIssue(r);
+  const t = S.tasks.find((x) => x.id === r.task);
+  const agents = chatAgents(r);
+  const role = shownRole(r);
+  const shells = r.task === ":shells";
+  const agent = agents.find((a) => a.role === role);
+  const history = historyHtml(r, role, S.chat);
   const scroller = $("#chat .scroll");
   const atEnd = !scroller || scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 60;
   const draft = $("#box")?.value ?? "";
@@ -1072,7 +1080,7 @@ function renderChat() {
       <div class="sendrow"><div class="mode"><button type="button" class="${S.direct ? "" : "on"}" data-act="direct" data-on="">line</button><button type="button" class="${S.direct ? "on" : ""}" data-act="direct" data-on="1">keys</button></div>
         ${S.direct ? `<button type="button" class="kbd" data-act="kbd" title="keyboard" ${agent ? "" : "disabled"}><svg width="18" height="12" viewBox="0 0 18 12" fill="none" stroke="currentColor" stroke-width="1.4"><rect x=".7" y=".7" width="16.6" height="10.6" rx="2"/><path d="M4 4h1M7 4h1M10 4h1M13 4h1M5 8h8"/></svg></button>`
           : `<button class="send" type="submit" ${agent ? "" : "disabled"}>Send</button>`}</div></form></div>`
-    : `<div class="scroll"><div class="msgs">${bubbles}${held}${going}</div></div>
+    : `<div class="scroll"><div class="msgs">${history}</div></div>
     ${agent?.state === "blocked" ? askCard(S.screen) : ""}
     ${S.err ? `<div class="err">${esc(S.err)}</div>` : ""}
     ${agent && S.models[modelKey(r, agent)]?.said ? `<div class="err">${esc(S.models[modelKey(r, agent)].said)}</div>` : ""}
@@ -1106,16 +1114,6 @@ function renderChat() {
     const termTop = S.termEl?.scrollTop;
     $("#chat").innerHTML = html;
     S.chatHtml = html;
-    // Swiped to: it comes in from the side it was pulled from.
-    // With its messages, once they have loaded (kept out of sight until then, for up to a moment: it may have none).
-    if (S.slideIn && !S.chat.length && Date.now() - S.slideAt < 700) {
-      const sc = $("#chat .scroll"); if (sc) sc.style.visibility = "hidden"; // (shown by swipeEnd's timer if none come)
-    }
-    else if (S.slideIn) {
-      const sc = $("#chat .scroll"), from = S.slideIn;
-      S.slideIn = 0;
-      if (sc) { sc.style.transform = `translateX(${from * 100}%)`; sc.getBoundingClientRect(); sc.style.transition = "transform .18s ease-out"; sc.style.transform = ""; }
-    }
     tickElapsed();
     // The same terminal element as before, where it was scrolled to.
     const slot = $("#termslot");
@@ -1624,6 +1622,14 @@ async function loadChat() {
   const key = chatKey(r); // the orchestrator's tab reads its own chat
   try {
     const turns = await api(`/api/chat?task=${encodeURIComponent(key)}`);
+    S.chats[key] = turns; S.chatsAt[key] = Date.now();
+    // The chat a swipe or a tab would show next, when it is another one (a task's agents share theirs; the
+    // orchestrator has its own): kept at hand, a little behind, so it is there at once.
+    const other = key === "orchestrator" ? (r.task !== "orchestrator" ? r.task : null) : "orchestrator";
+    if (other && Date.now() - (S.chatsAt[other] ?? 0) > 12000) {
+      S.chatsAt[other] = Date.now();
+      api(`/api/chat?task=${encodeURIComponent(other)}`).then((x) => { S.chats[other] = x; }).catch(() => {});
+    }
     const now = route();
     if (!now || key !== chatKey(now)) return;
     if (S.chatKey !== key) S.jump = true;
@@ -2227,6 +2233,14 @@ document.addEventListener("paste", (ev) => {
 
 // Arriving anywhere draws it afresh, from the top: the pull request, issue and file views share a container, and each
 // one's "already drawn" and "keep your place" checks would otherwise take what another view left there for its own.
+// The chat arrived at, if it is at hand (see loadChat): shown at once, and brought up to date by the look that follows.
+function arrived() {
+  const r = route(), key = r && inChat(r) && r.task !== ":shells" ? chatKey(r) : null;
+  if (!key || !S.chats[key]) return [];
+  if (S.chatKey !== key) S.jump = true;
+  S.chatKey = key;
+  return S.chats[key];
+}
 function routed() {
   // The box's text carries over to where you go, but its images don't: their markers stay behind with them. Not
   // between a chat and a shell: a message half-written to an agent would run as a command, and a command (a password,
@@ -2235,7 +2249,7 @@ function routed() {
   for (const a of S.attach) { if (box) box.value = unmark(box.value, a.mark); if (S.boxes.chat) S.boxes.chat = unmark(S.boxes.chat, a.mark); }
   const kind = route() ? (route().task === ":shells" ? "shell" : "chat") : null, was = S.term ? "shell" : "chat"; // S.term: still the view left
   if (box && kind && kind !== was) { S.boxes[was] = box.value.replaceAll(ZW, ""); box.value = S.boxes[kind] ?? ""; delete S.boxes[kind]; }
-  S.prDrawn = S.issueDrawn = S.fileDrawn = S.prShown = S.issueShown = null; if (route()?.task && route().task !== ":shells") markSeen(route().task); S.attach.forEach((a) => URL.revokeObjectURL(a.url)); S.attach = []; S.chat = []; S.screen = ""; S.err = null; S.chatHtml = null; S.term = route()?.task === ":shells"; render();
+  S.prDrawn = S.issueDrawn = S.fileDrawn = S.prShown = S.issueShown = null; if (route()?.task && route().task !== ":shells") markSeen(route().task); S.attach.forEach((a) => URL.revokeObjectURL(a.url)); S.attach = []; S.chat = arrived(); S.screen = ""; S.err = null; S.chatHtml = null; S.term = route()?.task === ":shells"; render();
   // Somewhere else now: drawn even while the box has the keyboard, which only holds off the polls' redraws (a tap on
   // Shells, a task or a tab doesn't take the keyboard away on a phone). The box's text goes with it (see above).
   if (typing()) renderChat();
@@ -2247,19 +2261,41 @@ document.addEventListener("click", (ev) => {
   if (!a || ev.metaKey || ev.ctrlKey || ev.shiftKey) return;
   ev.preventDefault(); nav(a.getAttribute("href"), false);
 }, true);
-// A sideways swipe on a chat's history goes to the next agent's chat, or the one before, as its tabs are ordered: the
-// history follows the thumb, and past a third of the way (or flicked) it slides off and the other slides in; let go
-// sooner and it comes back. Only on the history, not the box or the buttons, not in a terminal, and not from inside
-// something that scrolls sideways itself (a wide code block or table). At either end it only gives a little.
+// A sideways swipe on a chat's history goes to the next agent's chat, or the one before, as its tabs are ordered. The
+// chats sit side by side: the next one is drawn beside the shown one as the swipe starts, and both follow the thumb.
+// Let go past half way, or with a flick that would carry it there, and they glide on until the next is in place, which
+// is then the chat shown; let go sooner and they glide back. Only on the history, not the box or the buttons, not in
+// a terminal, and not from inside something that scrolls sideways itself (a wide code block or table). At either end
+// it only gives a little.
+const SWIPE_GAP = 20, SWIPE_EASE = "cubic-bezier(.2,.85,.25,1)"; // between the chats; a quick start easing to a stop
 function swipeTo(sw, dx) {
   const r = route(), agents = r ? chatAgents(r) : [], i = agents.findIndex((a) => a.role === shownRole(r));
   return i < 0 ? null : agents[i + (dx < 0 ? 1 : -1)] ?? null;
 }
-const swipeBack = (sw) => { sw.sc.style.transition = "transform .18s ease-out"; sw.sc.style.transform = ""; };
+// The chat on one side (1: the next, to the right; -1: the one before), over the same place as the shown one and
+// moved with it. From what is at hand (see loadChat); its newest messages in view, as it will open.
+function swipePane(sw, side) {
+  const r = route(), to = swipeTo(sw, -side);
+  if (!to) return null;
+  const turns = S.chats[r.task === "orchestrator" || to.role === "orchestrator" ? "orchestrator" : r.task];
+  const at = sw.sc.getBoundingClientRect(), el = document.createElement("div");
+  el.className = "scroll swipepane";
+  el.style.cssText = `position:fixed;left:${at.left}px;top:${at.top}px;width:${at.width}px;height:${at.height}px;transform:translateX(${side * (at.width + SWIPE_GAP)}px)`;
+  el.innerHTML = `<div class="msgs">${turns ? historyHtml(r, to.role, turns) : `<div class="state">${esc(to.role)}</div>`}</div>`;
+  $("#chat").append(el);
+  el.scrollTop = el.scrollHeight;
+  return el;
+}
+function swipeMove(sw, dx, how) {
+  const w = sw.sc.clientWidth + SWIPE_GAP;
+  for (const [el, at] of [[sw.sc, 0], [sw.before, -w], [sw.after, w]]) if (el) { el.style.transition = how; el.style.transform = `translateX(${dx + at}px)`; }
+}
+const swipeDrop = (sw) => { sw.before?.remove(); sw.after?.remove(); sw.sc.style.transition = ""; sw.sc.style.transform = ""; };
 document.addEventListener("pointerdown", (ev) => {
-  // Another finger (a pinch), or a touch iOS never ended: the one under way is let go of, back where it was.
+  // While one glides to its place, or with another finger down (a pinch), or after a touch iOS never ended: nothing
+  // new, and one under the thumb is let go of, back where it was.
   if (swipe?.leaving) return;
-  if (swipe?.on) { swipeBack(swipe); swipe = null; renderChat(); return; }
+  if (swipe?.on) { const sw = swipe; swipe = null; swipeDrop(sw); renderChat(); return; }
   swipe = null;
   const sc = ev.pointerType === "touch" && !S.term && ev.target.closest?.("#chat .scroll");
   const r = route();
@@ -2267,21 +2303,23 @@ document.addEventListener("pointerdown", (ev) => {
   if (!sc || !sc.querySelector(":scope > .msgs") || !r || chatAgents(r).length < 2 || S.attach.length || String(getSelection() ?? "")) return;
   for (let el = ev.target; el && el !== sc; el = el.parentElement)
     if (el.scrollWidth > el.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(el).overflowX)) return;
-  swipe = { id: ev.pointerId, x: ev.clientX, y: ev.clientY, at: performance.now(), sc, on: false, dx: 0 };
+  swipe = { id: ev.pointerId, x: ev.clientX, y: ev.clientY, sc, on: false, dx: 0, trail: [] };
 });
 document.addEventListener("pointermove", (ev) => {
   const sw = swipe;
-  if (!sw || ev.pointerId !== sw.id) return;
+  if (!sw || ev.pointerId !== sw.id || sw.leaving) return;
   const dx = ev.clientX - sw.x, dy = ev.clientY - sw.y;
-  if (sw.leaving) return;
   if (!sw.on) {
     if (String(getSelection() ?? "")) { swipe = null; return; } // a press that became a selection
     if (Math.abs(dx) < 12) { if (Math.abs(dy) > 12) swipe = null; return; } // up or down: a scroll
     if (Math.abs(dx) < 1.5 * Math.abs(dy)) { swipe = null; return; }
-    sw.on = true; sw.sc.style.transition = "none";
+    sw.on = true; sw.x0 = dx; // from where it took hold, so the chat doesn't jump the 12 px to the thumb
+    sw.before = swipePane(sw, -1); sw.after = swipePane(sw, 1);
   }
-  sw.dx = swipeTo(sw, dx) ? dx : dx * 0.2;
-  sw.sc.style.transform = `translateX(${sw.dx}px)`;
+  const d = dx - sw.x0;
+  sw.dx = (d < 0 ? sw.after : sw.before) ? d : d * 0.2;
+  sw.trail.push([performance.now(), d]); if (sw.trail.length > 6) sw.trail.shift();
+  swipeMove(sw, sw.dx, "none");
 });
 function swipeEnd(ev, cancelled) {
   const sw = swipe;
@@ -2289,25 +2327,24 @@ function swipeEnd(ev, cancelled) {
   swipe = null;
   if (!sw.on) return;
   swiped = Date.now();
-  // A flick counts from 80 px: less is too easily a slip while scrolling.
-  const dx = ev.clientX - sw.x, w = sw.sc.clientWidth, fast = Math.abs(dx) / Math.max(1, performance.now() - sw.at) > 0.5 && Math.abs(dx) > 80;
-  const to = cancelled ? null : swipeTo(sw, dx), r = route();
-  // Back where it was, and drawn again: a redraw asked for while it was under the thumb was skipped.
-  if (!to || !r || !(Math.abs(dx) > w / 3 || fast)) { swipeBack(sw); renderChat(); return; }
-  const side = dx < 0 ? -1 : 1;
-  sw.sc.style.transition = "transform .14s ease-in"; sw.sc.style.transform = `translateX(${side * w}px)`;
-  swipe = { ...sw, leaving: true }; // still not drawn again, until it is off the screen
+  // How fast the thumb was going as it left (over its last moves, px a ms), and where that would carry the chat.
+  const [t0, d0] = sw.trail[0] ?? [0, 0], [t1, d1] = sw.trail.at(-1) ?? [0, 0];
+  const v = t1 - t0 > 0 && performance.now() - t1 < 80 ? (d1 - d0) / (t1 - t0) : 0;
+  const w = sw.sc.clientWidth + SWIPE_GAP, carried = sw.dx + v * 180;
+  const side = carried < 0 ? -1 : 1, pane = side < 0 ? sw.after : sw.before, r = route();
+  const to = !cancelled && pane && r && Math.abs(carried) > w / 2 ? swipeTo(sw, side) : null;
+  // The rest of the way at about the speed it had, within what still reads as one movement.
+  const left = to ? w - Math.abs(sw.dx) : Math.abs(sw.dx), ms = Math.round(Math.min(420, Math.max(200, left / Math.max(Math.abs(v), 0.9) * 1.6)));
+  swipe = { ...sw, leaving: true }; // not drawn again, and no new swipe, until it is in place
+  swipeMove(sw, to ? side * w : 0, `transform ${ms}ms ${SWIPE_EASE}`);
   setTimeout(() => {
     swipe = null;
-    S.slideIn = -side; S.slideAt = Date.now();
-    // The keyboard goes: the chat isn't drawn again under it (see render), so the other would never slide in.
-    document.activeElement?.blur?.();
-    go(r.task, to.role);
-    // One with no messages slides in empty after a moment; and the slide never waits for a later chat, should this
-    // one not be drawn at all (you went on to the list, or a pull request).
-    clearTimeout(S.slideTimer);
-    S.slideTimer = setTimeout(() => { if (S.slideIn) { S.chatHtml = null; renderChat(); S.slideIn = 0; } }, 720);
-  }, 140);
+    // In place: the chat shown is now that one, drawn where its copy was (from what is at hand, so nothing blinks),
+    // at its newest messages as the copy was. The copies go with the redraw, or here when the chat came back.
+    if (to) { S.jump = true; go(r.task, to.role); }
+    else { swipeDrop(sw); renderChat(); }
+    document.querySelectorAll(".swipepane").forEach((el) => el.remove());
+  }, ms + 20);
 }
 document.addEventListener("pointerup", (ev) => swipeEnd(ev, false));
 document.addEventListener("pointercancel", (ev) => swipeEnd(ev, true));
