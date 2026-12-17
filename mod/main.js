@@ -2222,8 +2222,12 @@ export default class Tasks extends View {
     const pick = shared(`drovr-pick:${this.view.on ?? ""}:${this.view.id}`);
     if (pick && Date.now() - pick.at < 3000) return;
     const to = (this.agents.find((a) => a.role === "author") ?? this.agents[0])?.terminal ?? this.to;
-    if (to !== this.to) { this.to = to; this.screen = ""; cx.notify(); }
+    if (to !== this.to) { this.to = to; this.screen = ""; this.loadView(cx); cx.notify(); }
   }
+
+  // The turns of one of the two chats here, the agents' or the orchestrator's, as last loaded. Both are kept, so
+  // switching between them shows the other at once, not an empty chat until it loads again.
+  turnsFor(orch) { return (!!this.turnsOrch === orch ? this.turns : this.otherTurns) ?? []; }
 
   // Its tab is the focused one and nothing else fills it.
   inSight() {
@@ -2470,7 +2474,7 @@ export default class Tasks extends View {
             && asked.some((m) => String(m.ts ?? "") > x.after && flat(m.text).includes(flat(x.typed).slice(0, 120))))
             && Date.now() - x.at < 600000);
           if (left.length !== this.sent.length) { this.sent = left; cx.notify(); }
-          if (this.turnsOrch !== orchChat) { this.turns = []; this.turnsOrch = orchChat; } // the other chat, from its end
+          if (!!this.turnsOrch !== orchChat) { [this.turns, this.otherTurns] = [this.otherTurns ?? [], this.turns]; this.turnsOrch = orchChat; } // the other chat
           if (JSON.stringify(turns) !== JSON.stringify(this.turns)) {
             // Follow new messages only if you were at the end (or this is the first look); reading back stays put.
             if (!this.turns.length) this.toEnd(3);
@@ -2577,7 +2581,7 @@ export default class Tasks extends View {
     // agent's screen and a paste, on its machine, which can take a moment (more while the agent's own box holds a
     // draft, which hc waits out), and a full box that didn't change read as Enter not taken.
     // Messages go out one at a time, in order: Enter again while one is still going adds the next behind it.
-    const shown = this.turnsOrch === (this.to === "drovr-orchestrator" || this.view.kind === "orchestrator") ? this.turns : [];
+    const shown = this.turnsFor(this.to === "drovr-orchestrator" || this.view.kind === "orchestrator");
     const after = shown.flatMap((t) => t.msgs).filter((m) => m.kind === "to").map((m) => String(m.ts ?? "")).sort().pop() ?? "";
     // typed: what to find in the agent's log once it lands, which has the paths, not the markers, so the first stretch
     // of text between them; raw: the box as it was, to put back if it fails.
@@ -2916,13 +2920,14 @@ export default class Tasks extends View {
     const workers = this.agents.filter((a) => a.terminal !== "drovr-orchestrator");
     const picked = workers.find((a) => a.terminal === this.to);
     if (picked) this.shownRole = picked.role;
-    // Counted from the turns too, not only the live agents: an ended reviewer's turns would otherwise mix in unnamed.
-    const roles = [...new Set([...workers.map((a) => a.role), ...this.turns.map((t) => t.role)])].filter((r) => r !== "orchestrator");
     // The orchestrator's chat, from a task: its turns are all its own (see loadView).
     const orchShown = this.view.kind === "task" && this.to === "drovr-orchestrator";
-    const turns = !!this.turnsOrch === (orchShown || this.view.kind === "orchestrator") ? this.turns : []; // until it loads
+    const turns = this.turnsFor(orchShown || this.view.kind === "orchestrator");
+    // Counted from the turns too, not only the live agents: an ended reviewer's turns would otherwise mix in unnamed.
+    const roles = [...new Set([...workers.map((a) => a.role), ...turns.map((t) => t.role)])].filter((r) => r !== "orchestrator");
     const shown = orchShown ? null : roles.length > 1 ? [this.shownRole, "author", workers[0]?.role, roles[0]].find((r) => r && roles.includes(r)) : null;
-    if (shown !== this.lastShown) { if (this.lastShown !== undefined) this.toEnd(3); this.lastShown = shown; }
+    const which = orchShown ? "orchestrator" : shown; // another chat: from its end
+    if (which !== this.lastShown) { if (this.lastShown !== undefined) this.toEnd(3); this.lastShown = which; }
     const items = [];
     for (const t of turns) {
       if (shown && t.role !== shown) continue;
@@ -3065,7 +3070,7 @@ export default class Tasks extends View {
       .when(this.termView(), (el) => el.child(v_flex().id("view-term").flex_1().min_h(0).px(sz(12)).pb(sz(8)).justify_end().overflow_hidden()
         .text_size(sz(12)).text_color(c.foreground)
         .children((this.mirror?.to === this.to ? this.mirror.lines : ["…"]).map((l, i) => div().id(`term-${i}`).flex_none().whitespace_nowrap().child(l || " ")))))
-      .when(!this.termView(), (el) => el.child(div().id("view-body").flex_1().min_h(0).px(sz(12)).pb(sz(10)).overflow_y_scrollbar().text_size(sz(13))
+      .when(!this.termView(), (el) => el.child(div().id("view-body").flex_1().min_h(0).px(sz(12)).overflow_y_scrollbar().text_size(sz(13))
         .track_scroll(this.scroll)
         // Each message keyed by what it is, not where it sits: the chat is the last 30 turns, so a new turn shifts
         // every position, and position keys made every message lay out again, jumping the scroll up.
@@ -3093,7 +3098,9 @@ export default class Tasks extends View {
             .when(!g.gone, (x) => x.child(div().text_size(sz(11)).child("sending…")))
             .when(g.to === "drovr-orchestrator" && this.view.kind === "task", (x) => x.child(div().text_size(sz(11)).text_color(c.accent).child(`▸ ${this.view.name}`)))
             .child(g.text))))
-        .child(div().id("view-end").h(1))
+        // What scrolling to the end reveals. It is the space under the last message too: as padding, the scroll stopped
+        // short of it, and the chat twitched by that much whenever it went to the end again.
+        .child(div().id("view-end").h(sz(10)))
         ))
       // The question an agent is stuck on, as a card: what it asks, and its options to click (by number, as the agent
       // takes them). Holding the keyboard, it sends the arrows, Enter, Esc and digits to the agent; other typing goes on
