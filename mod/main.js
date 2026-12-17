@@ -2179,11 +2179,6 @@ export default class Tasks extends View {
         }
       }
       if (this.settle > 0) { this.settle--; this.atEnd = false; cx.notify(); }
-      else try { // dragging the scrollbar tells the chat nothing, so where it is now is looked at here
-        // A place kept through a resize (see keepBottom): again, now the messages have their full heights.
-        if (this.hold?.times > 0) { this.hold.times--; this.scroll.scroll_to_item(this.hold.at); cx.notify(); }
-        else this.redrawNear(cx);
-      } catch {} // what follows must run whatever this does
       // The card never takes the keyboard by itself: whatever had it (this box, the orchestrator's window over the tab,
       // another pane) can't be told apart reliably, and a key meant for it would answer a question you may not see.
       // Click the card to answer by keys. Answered, the keyboard goes back to the box if the card had it.
@@ -2238,56 +2233,8 @@ export default class Tasks extends View {
     return !!me && (me.zoomed || !panes().some((p) => p.tab === this.view.tab && p.zoomed));
   }
 
-  // Which messages to draw in full: those within a screen and a half of what you see, and the newest ones, where a
-  // message sent or a reply takes you. Herdr lays the whole chat out again for every character typed, so with all of a
-  // long chat in it dictation crawled. The others are left as empty boxes of the height they had, so nothing moves.
-  // All of them are drawn while their heights are being measured, and one not measured yet always is.
-  near(keys) {
-    const p = this.scroll, y = p.offset().y, vh = p.viewport_size().height, hs = this.itemH ?? new Map();
-    if (!(vh > 0) || this.measuring) return keys.map(() => true);
-    const room = vh * 1.5, total = keys.reduce((n, k) => n + (hs.get(k) ?? 0), 0);
-    let at = 0;
-    return keys.map((k) => {
-      const h = hs.get(k), top = at, end = at + (h ?? 0);
-      at = end;
-      return h == null || (end >= y - room && top <= y + vh + room) || end >= total - vh - room;
-    });
-  }
-
-  // The chat's width or text size changed, so every height did: measure them again. It lasts until the whole chat has
-  // been on screen in full for a moment, however long that takes: it may be behind a terminal or a pull request now.
-  // redrawNear ends it, and forgets the heights of messages not in the list then (another agent's, hidden notes).
-  measure() { this.measuring = true; this.fullAt = 0; }
-
-  // Draw again when what is near has changed enough: an empty box is within half a screen of being seen, or far more
-  // is drawn than needed (just opened, or just measured). Only for a chat on screen: no other draws its messages, and
-  // it would ask again and again.
-  redrawNear(cx) {
-    const { keys, on } = this.drawn ?? {};
-    if (!keys?.length || !this.messagesShow() || !this.inSight()) return;
-    if (this.measuring) {
-      if (!this.fullAt) { cx.notify(); return; }
-      if (Date.now() - this.fullAt < 400) return; // long messages reach their full height a moment after the first frame
-      this.measuring = false;
-      const now = new Set(keys); // only these were measured: you may have picked another agent since it began
-      for (const k of this.itemH?.keys() ?? []) if (!now.has(k)) this.itemH.delete(k);
-    }
-    const now = this.near(keys), p = this.scroll, y = p.offset().y, vh = p.viewport_size().height;
-    let at = 0, soon = false, spare = 0;
-    keys.forEach((k, i) => {
-      const top = at;
-      at += this.itemH?.get(k) ?? 0;
-      if (!on[i] && at >= y - vh / 2 && top <= y + vh * 1.5) soon = true;
-      if (on[i] && !now[i]) spare += at - top;
-    });
-    if (soon || spare > vh * 3) cx.notify();
-  }
-
-  // The messages are in the pane: not the agent's screen in their place, nor a pull request over all of it.
-  messagesShow() { return !this.termView() && !(this.pr && this.prWide); }
-
   // Scroll to the newest message now and on the next few checks.
-  toEnd(times) { this.hold = null; this.atEnd = false; this.settle = times; }
+  toEnd(times) { this.atEnd = false; this.settle = times; }
 
   // The bar's Terminal view (./header), as against Chat: the box stays, so a message still goes in whole, images and
   // all, while you watch the agent's own screen. Typing straight into the terminal is the bar's "direct" instead.
@@ -2854,7 +2801,6 @@ export default class Tasks extends View {
     // long messages finish laying out after the first frame.
     if (seen && this.wasAway && !this.atEnd) this.settle = Math.max(this.settle ?? 0, 3);
     this.wasAway = !seen;
-    if (!seen) this.mounted = null;
     if (!seen) return div().size_full().bg(theme().background);
     // Measured so a change of its width keeps the bottom of the chat where it was (see keepBottom).
     const chat = div().id("chat-col").size_full().on_size_change(({ width }, cx) => this.keepBottom(width, cx)).child(this.renderChatView(cx));
@@ -2926,7 +2872,6 @@ export default class Tasks extends View {
     if (width === this.chatW) return;
     const narrower = width < this.chatW, first = this.chatW == null;
     this.chatW = width;
-    this.measure();
     const a = this.anchor;
     if (first || !a) return;
     this.resizedAt = Date.now();
@@ -2936,10 +2881,7 @@ export default class Tasks extends View {
     // One message filling the window (a long reply being read): left alone, as revealing it would jump to one of its
     // ends; the view stays inside it.
     if (a.pinned) this.toEnd(3);
-    else if (a.top !== a.bot) {
-      this.hold = { at: narrower ? a.bot : a.top, times: 2 };
-      this.scroll.scroll_to_item(this.hold.at);
-    }
+    else if (a.top !== a.bot) this.scroll.scroll_to_item(narrower ? a.bot : a.top);
     if (!this.drag) cx.notify(); // a drag redraws on every move already
   }
 
@@ -3049,16 +2991,6 @@ export default class Tasks extends View {
       this.anchor = { pinned: this.atBottom(), top: Math.min(top, Math.max(0, items.length - 1)), bot };
       if (hs.size > 2 * items.length + 50) { const now = new Set(itemKeys); for (const k of hs.keys()) if (!now.has(k)) hs.delete(k); } // gone from the chat
     }
-    // Text of another size makes every message another height, as a new width does; so does the first time.
-    const look = `${k}|${settings()?.font_family}|${settings()?.zoom}`;
-    if (look !== this.look) { this.look = look; this.measure(); }
-    const drawn = this.near(itemKeys), was = (this.messagesShow() && this.mounted) || new Map(), at = Date.now();
-    this.drawn = { keys: itemKeys, on: drawn };
-    if (this.measuring && this.messagesShow()) this.fullAt ||= at;
-    // When each message was put back in full. For its first moment it keeps at least the height it had as an empty box,
-    // since a long one gets its full height only after the first frame, and what you read would jump.
-    this.mounted = !this.messagesShow() ? null : new Map(itemKeys.flatMap((key, i) => (drawn[i] ? [[key, was.get(key) ?? at]] : [])));
-    const least = (key) => (this.mounted && !this.measuring && at - this.mounted.get(key) < 500 ? this.itemH.get(key) : null);
     const bubble = (m, i) => {
       // drovr's own note in a turn, such as "author's turn was interrupted": said as it is, not taken for a Working line.
       if (m.kind === "state" && m.text) return h_flex().pt(sz(12)).text_color(c.dim)
@@ -3135,13 +3067,11 @@ export default class Tasks extends View {
         .children((this.mirror?.to === this.to ? this.mirror.lines : ["…"]).map((l, i) => div().id(`term-${i}`).flex_none().whitespace_nowrap().child(l || " ")))))
       .when(!this.termView(), (el) => el.child(div().id("view-body").flex_1().min_h(0).px(sz(12)).pb(sz(10)).overflow_y_scrollbar().text_size(sz(13))
         .track_scroll(this.scroll)
-        .on_scroll_wheel((_e, cx) => { this.hold = null; this.redrawNear(cx); })
         // Each message keyed by what it is, not where it sits: the chat is the last 30 turns, so a new turn shifts
         // every position, and position keys made every message lay out again, jumping the scroll up.
         // Each in a box that notes its height, for keepBottom.
         // (an ask's space above is padding on that box, not a margin on the ask, so the box's height includes it).
-        .children(items.map((m, i) => { const k = itemKeys[i], h = least(k); return !drawn[i] ? div().id(`mh-${k}`).h(this.itemH.get(k))
-          : div().id(`mh-${k}`).when(m.kind === "to", (x) => x.pt(sz(14))).when(h > 0, (x) => x.min_h(h))
+        .children(items.map((m, i) => { const k = itemKeys[i]; return div().id(`mh-${k}`).when(m.kind === "to", (x) => x.pt(sz(14)))
           .on_size_change(({ height }) => { (this.itemH ??= new Map()).set(k, height / (Number(settings()?.zoom) || 1)); }).child(bubble(m, k)); }))
         // Held messages where they will land, at the end: shaped like what was asked but hollow and muted, since they
         // have not gone yet. Over each, who it waits for and "send now"; click the text to take it back and change it.
