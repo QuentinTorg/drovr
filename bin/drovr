@@ -2906,7 +2906,8 @@ def booted():
 def resume_after_boot():
     """Once per boot, from the service's watcher: bring back each agent the computer lost when it went down, in its
     own session. Only agents that were still running (not ones that had already ended or were stopped on purpose),
-    on tasks that are not parked or finished."""
+    on tasks that are not parked. A task whose pull requests are all merged counts too: until it is closed, its agents
+    may still be in use."""
     boot = Path("/proc/sys/kernel/random/boot_id")
     if not boot.exists():
         return
@@ -2930,8 +2931,7 @@ def resume_after_boot():
         boot_at = booted().strftime("%Y-%m-%dT%H:%M:%SZ")
         lost = []
         for task in all_tasks():
-            finished = task.get("prs") and all(p["state"] in ("merged", "closed") for p in task["prs"])
-            if task.get("parked") or finished or not os.path.isdir(task["worktree"]):
+            if task.get("parked") or not os.path.isdir(task["worktree"]):
                 continue
             # Still marked running, or found gone only since this boot (something swept first): lost to the reboot.
             lost += [(task["id"], x["role"]) for x in task["agents"] if x.get("log") and x["terminal"] not in live
@@ -3096,9 +3096,10 @@ def cmd_resume(a):
     if a.all:  # after a reboot: every agent that ended on a task that is not parked, back in its session
         for task in all_tasks():
             finished = task.get("prs") and all(p["state"] in ("merged", "closed") for p in task["prs"])
-            skip = task.get("parked") or finished or not os.path.isdir(task["worktree"])
+            skip = task.get("parked") or not os.path.isdir(task["worktree"])
             for x in [] if skip else list(task["agents"]):
-                if x.get("ended") and x.get("log"):
+                # With every pull request merged, only the ones lost to the reboot: others were likely quit as done.
+                if x.get("ended") and x.get("log") and (not finished or to_bring_back(x)):
                     try:
                         task = load(task["id"])
                         if task.get("parked"):
