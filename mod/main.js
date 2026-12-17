@@ -808,6 +808,7 @@ export default class Tasks extends View {
     // Closing the task you're looking at leaves the blank page, not whichever tab Herdr picks next.
     const at = verb === "close" && place(t);
     const looking = !!at && focused()?.tab === at.tab;
+    const ended = verb === "resume" && (t.agents ?? []).every((x) => x.ended), was = tabOnScreen();
     cx.spawn(async (cx) => {
       try {
         const r = await exec("drovr", [verb, t.id, ...more], { on: t.on, timeout: 60000 });
@@ -834,7 +835,20 @@ export default class Tasks extends View {
       if (!mine.done) delete this.doing[t.key];
       this.refresh(cx, true);
       cx.notify();
+      if (ended && mine.done) await this.openResumed(t, was, cx);
     });
+  }
+
+  // A task whose agents had all ended is back: show its chat once its tab is here, a moment after they start. Without
+  // that its row only moved to another group (Done, when its pull requests are merged), as if it had been put away.
+  // Not if you have gone to another task or tab meanwhile.
+  async openResumed(t, was, cx) {
+    for (let i = 0; i < 60 && this.open === t.key && tabOnScreen() === was; i++) {
+      const now = this.tasks.find((x) => x.id === t.id && (x.on ?? null) === (t.on ?? null)), pre = t.on ? `${t.on}/` : "";
+      const up = new Set((now?.agents ?? []).filter((a) => !a.ended).map((a) => pre + a.terminal));
+      if (up.size && place(now) && panes().some((p) => up.has(p.terminal))) { this.openTask({ ...now, key: t.key }); cx.notify(); return; }
+      await cx.sleep(250);
+    }
   }
 
   // Put the phone page on this machine's tailnet, or take it off.
