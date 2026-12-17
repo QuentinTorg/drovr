@@ -779,6 +779,9 @@ export default class Tasks extends View {
   openTask(t) {
     markSeen(t.on, t.id);
     const at = place(t);
+    // Its agents have all ended (a restart, say), and its tab went with them: nothing to open and nothing wrong. The
+    // row unfolds and has Resume.
+    if (!at && (t.agents ?? []).every((x) => x.ended)) { this.said = null; return; }
     const ok = at ? openChat(at.space, at.tab, { kind: "task", id: t.id, on: t.on ?? null, name: t.name }) : null;
     this.said = ok === true ? null : `${t.name}: ${ok ?? `its terminal (${t.on ? `${t.on}/` : ""}${(t.agents ?? []).map((a) => a.terminal).join(", ")}) isn't open in this window`}`;
   }
