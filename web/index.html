@@ -1040,7 +1040,14 @@ function historyHtml(r, role, turns) {
     const now = turn.done ? null : [...turn.msgs].reverse().find((m) => m.kind === "note"); // not findLast: older phones
     for (const m of turn.msgs) if (S.notes || m.kind !== "note" || m === now) items.push(m);
   }
-  const time = (ts) => (ts ?? "").slice(11, 16);
+  // On the reader's own clock; with the day once that time of day has come round again. Each format is made once a
+  // draw, not once a message: making one is slow on a phone.
+  const hm = { hour: "numeric", minute: "2-digit" };
+  const today = new Intl.DateTimeFormat(undefined, hm), older = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", ...hm });
+  const time = (ts) => {
+    const d = new Date(ts ?? "");
+    return isNaN(d) ? "" : (Date.now() - d >= 864e5 ? older : today).format(d);
+  };
   const bubbles = items.map((m) => {
     if (m.kind === "state") return `<div class="state">${esc(m.text)}</div>`;
     if (m.kind === "note") return `<div class="note">${esc(m.from)}, working: ${esc(m.text)}</div>`;

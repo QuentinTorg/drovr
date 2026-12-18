@@ -3018,11 +3018,12 @@ export default class Tasks extends View {
     // The message on its way, or gone but not yet read back (see send), in the chat it was for.
     const going = [...this.sent.map((g) => ({ ...g, gone: true })), ...this.outbox].filter((g) => g.to === this.to);
     if (!this.atEnd && items.length) { this.scroll.scroll_to_item(items.length + this.held.length + going.length); this.atEnd = true; }
-    const clock = (ts) => { // local time, as the terminal shows it
+    const clock = (ts) => { // local time, as the terminal shows it; with the day once that time has come round again
       const d = new Date(ts ?? "");
       if (isNaN(d)) return "";
       const h = d.getHours();
-      return `${h % 12 || 12}:${String(d.getMinutes()).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`;
+      const day = Date.now() - d >= 864e5 ? `${"Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ")[d.getMonth()]} ${d.getDate()}, ` : "";
+      return `${day}${h % 12 || 12}:${String(d.getMinutes()).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`;
     };
     const took = (a, b) => {
       const s = Math.max(0, Math.round((new Date(b ?? Date.now()) - new Date(a ?? "")) / 1000));
