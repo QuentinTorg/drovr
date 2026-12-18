@@ -411,6 +411,8 @@ function splitRows(rows) {
 }
 const GAP = 20; // lines a ↑ or ↓ shows around a change
 const ALL = 400; // the longest run of them shown at once
+// A file in the pull request view: the space above its card, and the height of its header.
+const FILE_GAP = 16, FILE_HEAD = 40;
 const PR_STEP = 400; // a file's lines drawn at a time: a huge one (a lockfile) opened whole would stall the view
 const checkResult = (k) => k.__typename === "StatusContext" ? (k.state === "SUCCESS" ? "ok" : k.state === "FAILURE" || k.state === "ERROR" ? "bad" : "wait")
   : k.status !== "COMPLETED" ? "wait" : ["SUCCESS", "NEUTRAL", "SKIPPED"].includes(k.conclusion) ? "ok" : "bad";
@@ -1184,6 +1186,28 @@ export default class Tasks extends View {
       }).child(done ? "copied" : "copy");
   }
 
+  // Which file's diff the top of the pull request view is inside, by its place in the list: its name is drawn over the
+  // view's top, where the file's own header has scrolled off (see overview). None once less of the file is left than the
+  // name would cover. From the last layout: the height of the part above the diffs, and of each file's card.
+  pinnedFile() {
+    const y = this.prOverScroll?.offset().y ?? 0, hs = this.prCardH;
+    if (!(y > 0) || !this.prAboveH || !hs) return null;
+    let top = this.prAboveH;
+    for (let i = 0; i < (this.prFiles ?? []).length; i++) {
+      const h = hs.get(i);
+      if (h == null) return null; // not laid out yet
+      top += FILE_GAP;
+      if (y <= top) return null;
+      if (y < top + h - FILE_HEAD) return this.prFolded.has(this.prFiles[i].path) ? null : i;
+      top += h;
+    }
+    return null;
+  }
+
+  // Scrolling doesn't draw this view again by itself, and a whole redraw each time would make it slow: only when the
+  // name to show has changed.
+  lookPinned(cx) { if (this.pinnedFile() !== this.prPinned) cx.notify(); }
+
   renderPR() {
     if (ISSUE_LINK.test(this.pr.url)) return this.renderIssue();
     const c = theme(), d = this.prData, { url, on, prs } = this.pr;
@@ -1372,6 +1396,25 @@ export default class Tasks extends View {
       .child(half(p.l, true, w)).child(div().w(1).h_full().flex_none().bg(c.border)).child(half(p.r, false, w)));
     // A line's width in columns: CJK, emoji and the like take two in a terminal font.
     const cols = (t) => { let n = 0; for (const ch of t ?? "") n += ch.codePointAt(0) >= 0x1100 ? 2 : 1; return n; };
+    // A file's header: its name, and what it adds and removes; a click folds the file. pinned: the one at the view's top.
+    const fileHead = (f, i, shut, pinned = false) => {
+      const parts = (f.status === "renamed" && f.from ? `${f.from} → ${f.path}` : f.path).split("/"), name = parts.pop();
+      return h_flex().id(`pr-fh-${i}${pinned ? "-top" : ""}`).h(FILE_HEAD).px(12).gap(10).items_center().bg(c.chrome).cursor_pointer().hover((x) => x.bg(c.hover))
+        .when(!shut, (x) => x.border_b_1().border_color(c.border))
+        .on_click((_e, cx) => {
+          if (shut) folded.delete(f.path); else folded.add(f.path);
+          cx.notify();
+          // Folded from the name at the top: to the file's card, now far above, not to whatever came up from below.
+          if (pinned) cx.spawn(async (cx) => { await cx.sleep(30); this.prOverScroll?.scroll_to_item(1 + i); cx.notify(); });
+        })
+        .child(div().flex_none().w(12).text_size(11).text_color(c.dim).child(shut ? "▶" : "▼"))
+        .child(h_flex().flex_1().min_w(0).font_family(mono).text_size(fs)
+          .child(div().min_w(0).truncate().text_color(c.dim).child(parts.length ? `${parts.join("/")}/` : ""))
+          .child(div().flex_none().font_semibold().text_color(c.foreground).child(name)))
+        .when(!!STATUS[f.status], (x) => x.child(div().flex_none().px(7).py(1).rounded_full().text_size(11).font_semibold().text_color("#ffffff").bg(STATUS[f.status][1]).child(STATUS[f.status][0])))
+        .child(h_flex().flex_none().gap(6).items_center().text_size(12).font_semibold()
+          .child(div().text_color(GD.addMark).child(`+${f.add}`)).child(div().text_color(GD.delMark).child(`−${f.del}`)).child(blocks(f.add, f.del)));
+    };
     const fileDiff = (f, i) => {
       const all = split ? (f.split ??= splitRows(f.rows)) : f.rows; // (made once per fetch: prFiles is made anew)
       const shut = folded.has(f.path), upto = shown[f.path] ?? STEP, part = all.slice(0, upto);
@@ -1380,18 +1423,9 @@ export default class Tasks extends View {
       // together and pairs stay side by side.
       const sideW = Math.round(Math.max(300, longest * fs * 0.62 * 1.15 + 110));
       const wide = split ? 2 * sideW + 1 : Math.max(300, longest * fs * 0.62 + 140);
-      const parts = (f.status === "renamed" && f.from ? `${f.from} → ${f.path}` : f.path).split("/"), name = parts.pop();
-      return v_flex().id(`pr-fd-${i}`).mx(16).mt(16).rounded(8).border_1().border_color(c.border).overflow_hidden().bg(c.background)
-        .child(h_flex().id(`pr-fh-${i}`).h(40).px(12).gap(10).items_center().bg(c.chrome).cursor_pointer().hover((x) => x.bg(c.hover))
-          .when(!shut, (x) => x.border_b_1().border_color(c.border))
-          .on_click((_e, cx) => { if (shut) folded.delete(f.path); else folded.add(f.path); cx.notify(); })
-          .child(div().flex_none().w(12).text_size(11).text_color(c.dim).child(shut ? "▶" : "▼"))
-          .child(h_flex().flex_1().min_w(0).font_family(mono).text_size(fs)
-            .child(div().min_w(0).truncate().text_color(c.dim).child(parts.length ? `${parts.join("/")}/` : ""))
-            .child(div().flex_none().font_semibold().text_color(c.foreground).child(name)))
-          .when(!!STATUS[f.status], (x) => x.child(div().flex_none().px(7).py(1).rounded_full().text_size(11).font_semibold().text_color("#ffffff").bg(STATUS[f.status][1]).child(STATUS[f.status][0])))
-          .child(h_flex().flex_none().gap(6).items_center().text_size(12).font_semibold()
-            .child(div().text_color(GD.addMark).child(`+${f.add}`)).child(div().text_color(GD.delMark).child(`−${f.del}`)).child(blocks(f.add, f.del))))
+      return v_flex().id(`pr-fd-${i}`).mx(16).mt(FILE_GAP).rounded(8).border_1().border_color(c.border).overflow_hidden().bg(c.background)
+        .on_size_change(({ height }, cx) => { (this.prCardH ??= new Map()).set(i, height / (Number(settings()?.zoom) || 1)); this.lookPinned(cx); })
+        .child(fileHead(f, i, shut))
         .when(!shut, (x) => x.child(div().id(`pr-fx-${i}`).w_full().overflow_x_scrollbar()
             .child(v_flex().min_w(wide).py(4).font_family(mono).text_size(fs).whitespace_nowrap()
               .children(f.rows.length ? part.map(split ? pairLine(sideW) : line) : [line({ kind: "note", text: "No text changes" })])))
@@ -1409,19 +1443,21 @@ export default class Tasks extends View {
     // A file picked in the Files list opens and its card's top comes into view. The scroll can only reveal a child with
     // the least movement, which for a card taller than the screen below it shows the card's end; from the bottom, though,
     // revealing it scrolls up to its top. So: to the last card, then to this one. (Each card is a direct child of the
-    // overview's scroll, after the parts above it.) One past the diff's cut: on GitHub.
+    // overview's scroll, after the one box above them.) One past the diff's cut: on GitHub.
     const goFile = (path, cx) => {
       const at = dfiles.findIndex((f) => f.path === path);
       if (at < 0) { openUrl(`${d.url ?? url}/files`, cx); return; }
       folded.delete(path);
-      const above = 1 + (d.body ? 1 : 0) + (d.state === "OPEN" ? 1 : 0) + 2;
+      const above = 1; // the box of everything above the diffs
       cx.notify();
       cx.spawn(async (cx) => {
         await cx.sleep(30); this.prOverScroll?.scroll_to_item(above + dfiles.length - 1); cx.notify();
         await cx.sleep(60); this.prOverScroll?.scroll_to_item(above + at); cx.notify();
       });
     };
-    const overview = () => v_flex().id("pr-overview").flex_1().min_h(0).overflow_y_scrollbar().pb(16).when(!!this.prOverScroll, (x) => x.track_scroll(this.prOverScroll))
+    // The part above the diffs, in one box so that its height is known (see pinnedFile).
+    const above = () => v_flex().id("pr-above").flex_none()
+      .on_size_change(({ height }, cx) => { this.prAboveH = height / (Number(settings()?.zoom) || 1); this.lookPinned(cx); })
       .child(v_flex().px(16).pt(14).gap(8)
         .child(div().text_size(19).font_semibold().text_color(c.foreground).child(`${d.title}  `).child(div().text_color(c.dim).child(`#${d.number}`)))
         .child(h_flex().gap(6).flex_wrap().items_center().text_size(12.5).text_color(c.muted)
@@ -1469,8 +1505,16 @@ export default class Tasks extends View {
           .child(h_flex().flex_1().min_w(0).child(div().min_w(0).truncate().text_color(c.dim).child(parts.length ? `${parts.join("/")}/` : "")).child(div().flex_none().text_color(c.foreground).child(name)))
           .child(div().flex_none().text_color(c.done).child(`+${f.additions}`)).child(div().flex_none().text_color(c.blocked).child(`−${f.deletions}`))
           .child(blocks(f.additions, f.deletions));
-      })).when(!files.length, (x) => x.child(div().px(12).py(6).text_color(c.dim).child("none")))))
-      .children(fileDiffs());
+      })).when(!files.length, (x) => x.child(div().px(12).py(6).text_color(c.dim).child("none")))));
+    const overview = () => {
+      const at = this.prPinned = this.pinnedFile();
+      const look = (cx) => cx.timer.after(20, (cx) => this.lookPinned(cx)); // after the scroll has been laid out
+      return v_flex().relative().flex_1().min_h(0)
+        .on_scroll_wheel((_e, cx) => look(cx)).on_window_mouse_move((_e, cx) => this.lookPinned(cx)) // (the second: the scrollbar dragged)
+        .child(v_flex().id("pr-overview").flex_1().min_h(0).overflow_y_scrollbar().pb(16).when(!!this.prOverScroll, (x) => x.track_scroll(this.prOverScroll))
+          .child(above()).children(fileDiffs()))
+        .when(at !== null, (x) => x.child(div().absolute().top(0).left(16).right(16).border_x(1).border_color(c.border).child(fileHead(dfiles[at], at, false, true))));
+    };
     return v_flex().size_full().bg(c.background).child(bar).child(overview());
   }
 
