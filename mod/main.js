@@ -20,6 +20,7 @@ const tabOnScreen = () => {
 const tabHidden = (tab) => !!tab && !!tabOnScreen() && tabOnScreen() !== tab;
 
 const DOING = { resume: "Resuming…", continue: "Continuing…", park: "parking…", close: "closing…" }; // a button under way
+const CHAT_LINES = 100; // of a chat drawn at first, about a screen and a half (see chatStart)
 const EVERY = 4000; // ms between looks; reading the records costs no model call
 // The first sentence: what a glance shows. The whole ask is on hover and in `drovr show`.
 const brief = (text) => (text ?? "").match(/^(.+?[.?!])(\s|$)/s)?.[1] ?? (text ?? "");
@@ -2311,7 +2312,33 @@ export default class Tasks extends View {
   }
 
   // Scroll to the newest message now and on the next few checks.
-  toEnd(times) { this.atEnd = false; this.settle = times; }
+  toEnd(times) { this.atEnd = false; this.settle = times; this.earlier = false; }
+
+  // Where the part of the chat that is drawn begins. Herdr lays the whole window out again for each key, so everything
+  // in the chat costs on every character typed, seen or not: 30 long turns made a key cost about twice what it does in a short chat. So only the end is drawn,
+  // whole turns of it, at least CHAT_LINES long, until "show earlier" is clicked. It moves only when the chat goes to its
+  // end (opened, sent, or new messages while you are there), so what you are reading isn't taken away above you.
+  chatStart(items) {
+    if (this.earlier) return 0;
+    const key = (m) => `${m.ts}|${m.from}|${m.role ?? ""}`;
+    const kept = this.atEnd ? items.findIndex((m) => m.kind === "to" && key(m) === this.startKey) : -1;
+    if (kept >= 0) return kept;
+    let at = 0;
+    for (let i = items.length - 1, lines = 0; i > 0; i--) {
+      for (const l of String(items[i].text ?? "").split("\n")) lines += Math.ceil((l.length + 1) / 160);
+      if (items[i].kind === "to" && lines >= CHAT_LINES) { at = i; break; }
+    }
+    this.startKey = items[at]?.kind === "to" ? key(items[at]) : null;
+    return at;
+  }
+
+  // The rest of the chat, above what you were reading: that stays in sight, at the bottom. Asked again as long messages
+  // reach their full height a frame late.
+  showEarlier(cx, n) {
+    this.earlier = true;
+    cx.notify();
+    for (const ms of [0, 60, 150]) cx.timer.after(ms, () => { if (this.earlier) this.scroll.scroll_to_item(n); });
+  }
 
   // The bar's Terminal view (./header), as against Chat: the box stays, so a message still goes in whole, images and
   // all, while you watch the agent's own screen. Typing straight into the terminal is the bar's "direct" instead.
@@ -3022,6 +3049,8 @@ export default class Tasks extends View {
     const chatTerm = this.agents.find((a) => a.role === chatRole)?.terminal;
     if (chatTerm && this.state(chatTerm) === "working" && !items.some((m) => m.kind === "state" && m.role === chatRole))
       items.push({ kind: "state", role: chatRole });
+    const hidden = this.chatStart(items);
+    items.splice(0, hidden);
     // Scroll to a marker after the last message: revealing a tall last message would stop at its top.
     // The message on its way, or gone but not yet read back (see send), in the chat it was for.
     const going = [...this.sent.map((g) => ({ ...g, gone: true })), ...this.outbox].filter((g) => g.to === this.to);
@@ -3154,7 +3183,10 @@ export default class Tasks extends View {
         // Each in a box that notes its height, for keepBottom.
         // (an ask's space above is padding on that box, not a margin on the ask, so the box's height includes it).
         .children(items.map((m, i) => { const k = itemKeys[i]; return div().id(`mh-${k}`).when(m.kind === "to", (x) => x.pt(sz(14)))
-          .on_size_change(({ height }) => { (this.itemH ??= new Map()).set(k, height / (Number(settings()?.zoom) || 1)); }).child(bubble(m, k)); }))
+          .on_size_change(({ height }) => { (this.itemH ??= new Map()).set(k, height / (Number(settings()?.zoom) || 1)); })
+          // In the first message's box, not one of its own, so that a message's place in the list is its place in the scroll.
+          .when(i === 0 && hidden > 0, (x) => x.child(h_flex().pb(sz(14)).justify_center().child(btn("view-earlier", "show earlier messages", (cx) => this.showEarlier(cx, hidden)))))
+          .child(bubble(m, k)); }))
         // Held messages where they will land, at the end: shaped like what was asked but hollow and muted, since they
         // have not gone yet. Over each, who it waits for and "send now"; click the text to take it back and change it.
         .children(this.held.map((h, n) => v_flex().id(`held-${n}`).mt(sz(14)).px(sz(8)).py(sz(6)).gap(sz(4)).rounded(4)
