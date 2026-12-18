@@ -31,6 +31,7 @@ const tabOnScreen = () => {
 };
 const tabHidden = (tab) => !!tab && !!tabOnScreen() && tabOnScreen() !== tab;
 
+const SETTLE = 400; // ms a chat message is drawn before its measured height is trusted (see heightsNow)
 const DOING = { resume: "Resuming…", continue: "Continuing…", park: "parking…", close: "closing…" }; // a button under way
 const EVERY = 4000; // ms between looks; reading the records costs no model call
 // The first sentence: what a glance shows. The whole ask is on hover and in `drovr show`.
@@ -2265,12 +2266,8 @@ export default class Tasks extends View {
         }
       }
       if (this.settle > 0) { this.settle--; this.atEnd = false; cx.notify(); }
-      // What is drawn of the chat follows the scroll, and what was measured since the last drawing (see drawnNow).
-      if (this.inSight() && (this.bandNow() !== this.band || this.measured || (this.fullUntil && Date.now() >= this.fullUntil))) {
-        this.measured = false;
-        if (Date.now() >= (this.fullUntil ?? 0)) this.fullUntil = 0;
-        cx.notify();
-      }
+      // What is drawn of the chat follows the scroll, and what has been measured since the last drawing (see heightsNow).
+      if (this.inSight() && (this.bandNow() !== this.band || (this.settleAt && Date.now() >= this.settleAt))) { this.settleAt = 0; cx.notify(); }
       // The card never takes the keyboard by itself: whatever had it (this box, the orchestrator's window over the tab,
       // another pane) can't be told apart reliably, and a key meant for it would answer a question you may not see.
       // Click the card to answer by keys. Answered, the keyboard goes back to the box if the card had it.
@@ -2336,13 +2333,11 @@ export default class Tasks extends View {
   // Herdr lays the whole window out again for each key, so everything in the chat costs on every character typed, seen
   // or not: 30 long turns made a key cost about twice what it does in a short chat. So only what is near the window is
   // drawn: three screens either side of it, and the end, where the chat goes when a message comes or is sent. A message
-  // never measured is drawn, which is how it gets measured; and all of them for a moment after the chat's width or
-  // text size changed, since every height may have. The scroll's length stays the same throughout, so nothing moves
-  // under you and the whole chat can be scrolled through.
+  // whose height isn't known is drawn, which is how it gets measured (see heightsNow). The scroll's length stays the
+  // same throughout, so nothing moves under you and the whole chat can be scrolled through.
   drawnNow(heights) {
     const p = this.scroll, y = p.offset().y, vh = p.viewport_size().height, pad = 3 * Math.max(vh, 300);
     this.band = this.bandNow();
-    if (Date.now() < (this.fullUntil ?? 0)) return heights.map(() => true);
     const total = heights.reduce((a, h) => a + (h ?? 0), 0);
     let at = 0;
     return heights.map((h) => {
@@ -2351,6 +2346,22 @@ export default class Tasks extends View {
       return h == null || (at >= y - pad && top <= y + vh + pad) || at >= total - pad;
     });
   }
+
+  // Each message's height, where it is known: measured at the chat's width and text size as they are now (wrapChanged
+  // forgets them all, for every chat kept here, not only the one shown), and drawn for a moment first, since a long
+  // message is laid out a few frames after it is first drawn and is next to nothing until then.
+  heightsNow(keys) {
+    const seen = (this.itemSeen ??= new Map()), wrap = this.wrap ?? 0, now = Date.now();
+    if (seen.size > 2 * keys.length + 50) { const here = new Set(keys); for (const k of seen.keys()) if (!here.has(k)) seen.delete(k); } // gone from the chat
+    return keys.map((k) => {
+      const s = seen.get(k);
+      if (s?.wrap !== wrap) { seen.set(k, { wrap, at: now }); this.settleAt = now + SETTLE; return undefined; }
+      return now - s.at >= SETTLE ? this.itemH.get(k) : undefined;
+    });
+  }
+
+  // The chat's width or text size changed: every message may wrap differently, so no height is known.
+  wrapChanged() { this.wrap = (this.wrap ?? 0) + 1; this.backAt?.clear(); }
 
   // Where the window is in the chat, in steps of a screen: what is drawn follows it (see the check in init).
   bandNow() { const p = this.scroll; return Math.floor(p.offset().y / Math.max(p.viewport_size().height, 300)); }
@@ -3000,7 +3011,7 @@ export default class Tasks extends View {
     // message (with the least movement, so one above lands at the top), so the one that was at the top stays there.
     // One message filling the window (a long reply being read): left alone, as revealing it would jump to one of its
     // ends; the view stays inside it.
-    this.fullUntil = Date.now() + 600; // every message wraps anew: all drawn until they are measured again (see drawnNow)
+    this.wrapChanged();
     if (a.pinned) this.toEnd(3);
     else if (a.top !== a.bot) this.scroll.scroll_to_item(narrower ? a.bot : a.top);
     if (!this.drag) cx.notify(); // a drag redraws on every move already
@@ -3115,8 +3126,17 @@ export default class Tasks extends View {
       if (hs.size > 2 * items.length + 50) { const now = new Set(itemKeys); for (const k of hs.keys()) if (!now.has(k)) hs.delete(k); } // gone from the chat
     }
     const font = `${settings()?.font_size}|${settings()?.font_family}`; // another text size: other heights
-    if (font !== this.fontWas) { if (this.fontWas) this.fullUntil = Date.now() + 600; this.fontWas = font; }
-    const drawn = this.drawnNow(itemKeys.map((k) => (this.itemH ??= new Map()).get(k)));
+    if (font !== this.fontWas) { if (this.fontWas) this.wrapChanged(); this.fontWas = font; }
+    this.itemH ??= new Map();
+    const known = this.heightsNow(itemKeys), drawn = this.drawnNow(known);
+    // A message drawn again after being an empty box keeps that height at least, for a moment: its text is laid out
+    // anew, a long one a few frames late, and the box would shrink to nothing and grow back, moving what you read.
+    // Only a height known for this width: after a change of width the old one would be kept as if measured.
+    const back = (this.backAt ??= new Map()), was = this.drawnWas ?? new Set(), nowAt = Date.now();
+    itemKeys.forEach((k, i) => { if (!drawn[i]) back.delete(k); else if (this.drawnWas && !was.has(k) && known[i] != null && !back.has(k)) { back.set(k, nowAt); this.settleAt ||= nowAt + SETTLE; } });
+    if (back.size > 2 * items.length + 50) back.clear();
+    this.drawnWas = new Set(itemKeys.filter((_k, i) => drawn[i]));
+    const floor = (k) => (nowAt - (back.get(k) ?? -Infinity) < SETTLE ? this.itemH.get(k) : null);
     const bubble = (m, i) => {
       // drovr's own note in a turn, such as "author's turn was interrupted": said as it is, not taken for a Working line.
       if (m.kind === "state" && m.text) return h_flex().pt(sz(12)).text_color(c.dim)
@@ -3202,8 +3222,8 @@ export default class Tasks extends View {
         // Each in a box that notes its height, for keepBottom and for the boxes of those not drawn (see drawnNow).
         // (an ask's space above is padding on that box, not a margin on the ask, so the box's height includes it).
         .children(items.map((m, i) => { const k = itemKeys[i]; return div().id(`mh-${k}`).when(m.kind === "to", (x) => x.pt(sz(14)))
-          .on_size_change(({ height }) => { if (!drawn[i]) return; if (!this.itemH.has(k)) this.measured = true; this.itemH.set(k, height / (Number(settings()?.zoom) || 1)); })
-          .when(!drawn[i], (x) => x.h(this.itemH.get(k))).when(drawn[i], (x) => x.child(bubble(m, k))); }))
+          .on_size_change(({ height }) => { if (drawn[i] && floor(k) == null) this.itemH.set(k, height / (Number(settings()?.zoom) || 1)); })
+          .when(!drawn[i], (x) => x.h(this.itemH.get(k))).when(drawn[i], (x) => x.when(floor(k) != null, (y) => y.min_h(floor(k))).child(bubble(m, k))); }))
         // Held messages where they will land, at the end: shaped like what was asked but hollow and muted, since they
         // have not gone yet. Over each, who it waits for and "send now"; click the text to take it back and change it.
         .children(this.held.map((h, n) => v_flex().id(`held-${n}`).mt(sz(14)).px(sz(8)).py(sz(6)).gap(sz(4)).rounded(4)
