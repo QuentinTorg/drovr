@@ -88,16 +88,19 @@
   .quiet { display:flex; gap:6px; } .quiet button { color:var(--muted); font-size:12px; padding:4px 10px; border-radius:6px; background:var(--hover); } .quiet button.bad { color:color-mix(in srgb, var(--bad) 70%, var(--dim)); }
   .confirm { margin-top:8px; padding:8px; border-radius:8px; background:var(--hover); color:var(--fg); }
   /* Tabs on the chat's top edge. The line along it is the strip's background, so it stays put when the tabs scroll. */
-  .tabs { --below:var(--bg); display:flex; flex:none; align-items:flex-end; gap:3px; padding:2px 14px 0; overflow-x:auto; scrollbar-width:none;
+  .tabs { --below:var(--bg); position:relative; isolation:isolate; display:flex; flex:none; align-items:flex-end; gap:3px; padding:2px 14px 0; overflow-x:auto; scrollbar-width:none;
           background:linear-gradient(var(--line), var(--line)) bottom / 100% 1px no-repeat var(--panel); }
   .tabs::-webkit-scrollbar { display:none; }
   .tab { flex:none; padding:7px 14px; border:1px solid var(--line); border-radius:10px 10px 0 0; background:var(--hover); font-size:14px; color:var(--muted); white-space:nowrap; }
+  .tab > span { position:relative; z-index:2; transition:color .15s; } /* over the shape below */
   .tab:hover { color:var(--fg); }
-  /* The chosen one is part of the chat below: its colour, no line between them, and curving out into it at the foot. */
-  .tab.on { position:relative; z-index:1; padding:9px 14px 8px; border-bottom:0; background:var(--below); color:var(--fg); font-weight:600; }
-  .tab.on::before, .tab.on::after { content:""; position:absolute; bottom:0; width:10px; height:10px; pointer-events:none; }
-  .tab.on::before { right:100%; background:radial-gradient(circle at 0 0, transparent 9px, var(--line) 9.5px 10px, var(--below) 10.5px); }
-  .tab.on::after { left:100%; background:radial-gradient(circle at 100% 0, transparent 9px, var(--line) 9.5px 10px, var(--below) 10.5px); }
+  .tab.on { color:var(--fg); -webkit-text-stroke:.35px currentColor; } /* heavier without getting wider: the tabs keep their places */
+  /* The chosen tab's shape, a piece of its own that slides from tab to tab (see placeLid, swipeTabs). It is part of the
+     chat below: its colour, no line between them, and curving out into it at the foot. */
+  .lid { position:absolute; z-index:1; top:0; bottom:0; box-sizing:border-box; border:1px solid var(--line); border-bottom:0; border-radius:10px 10px 0 0; background:var(--below); pointer-events:none; }
+  .lid::before, .lid::after { content:""; position:absolute; bottom:0; width:10px; height:10px; }
+  .lid::before { right:100%; background:radial-gradient(circle at 0 0, transparent 9px, var(--line) 9.5px 10px, var(--below) 10.5px); }
+  .lid::after { left:100%; background:radial-gradient(circle at 100% 0, transparent 9px, var(--line) 9.5px 10px, var(--below) 10.5px); }
   #chat:has(> .term) .tabs { --below:#0b0d10; } /* a shell's own background */
   .tab .tabspin { display:inline-block; width:9px; height:9px; margin-left:6px; vertical-align:-1px; } /* the working strip's spinner, by the agent's name */
   .tab .st { margin-left:5px; font-size:12px; font-weight:700; } .tab .st.stuck { color:var(--accent); } .tab .st.failed { color:var(--bad); }
@@ -1064,6 +1067,25 @@ function historyHtml(r, role, turns) {
 const tabMark = (state) => (state === "working" ? `<span class="spin tabspin"></span>`
   : state === "blocked" ? `<span class="st stuck" title="asks something" aria-label="asks something">?</span>`
   : state === "error" ? `<span class="st failed" title="its turn failed" aria-label="its turn failed">!</span>` : "");
+// Where the strip of tabs is to be scrolled for a tab, and some of the one beside it, to be in view.
+const tabInView = (strip, tab) => Math.max(0, Math.min(Math.max(strip.scrollLeft, tab.offsetLeft + tab.offsetWidth + 24 - strip.clientWidth), tab.offsetLeft - 24));
+// The chosen tab's shape put under its name, sliding there from where it was seen last (from: on screen) if that is given.
+// A redraw on the way (the chat that was asked for coming in) takes it on from where it has got to.
+const LID_MS = 220;
+function placeLid(strip, tab, from) {
+  const lid = strip?.querySelector(".lid");
+  if (!lid || !tab) return;
+  const to = () => { lid.style.left = tab.offsetLeft + "px"; lid.style.width = tab.offsetWidth + "px"; };
+  lid.style.transition = "none";
+  if (!from) { to(); return; }
+  lid.style.left = from.x - strip.getBoundingClientRect().x + strip.scrollLeft + "px"; lid.style.width = from.w + "px";
+  if (Math.abs(parseFloat(lid.style.left) - tab.offsetLeft) < 1) { to(); return; } // there already, as after a swipe
+  if (!(Date.now() < S.lidUntil)) S.lidUntil = Date.now() + LID_MS;
+  lid.offsetWidth; // laid out there first, or there would be nothing to slide from
+  const ms = Math.max(60, S.lidUntil - Date.now());
+  lid.style.transition = `left ${ms}ms ease-out, width ${ms}ms ease-out`;
+  to();
+}
 let swipe = null, swiped = 0; // a sideways swipe on the chat under way (see the pointer handlers at the end)
 function renderChat() {
   if (swipe?.on) return; // not from under the thumb: the next look draws it
@@ -1089,7 +1111,7 @@ function renderChat() {
   const html = `
     <header><button class="pill back" data-act="back">‹ Tasks</button><h1>${esc(shells ? `Shells · ${r.on ?? S.shells.find((m) => !m.on)?.name ?? "this computer"}` : r.task === "orchestrator" ? "Orchestrator" : t?.name ?? r.task)}</h1>${S.term ? "" : `<button class="pill ${S.notes ? "on" : ""}" data-act="notes" aria-pressed="${S.notes}" title="working notes">notes</button>`}</header>
     <div class="tabs">
-      ${agents.map((a) => `<button class="tab ${a.role === role ? "on" : ""}" data-act="tab" data-role="${esc(a.role)}">${esc(a.label ?? a.role)}${tabMark(a.state)}</button>`).join("")}
+      ${agents.map((a) => `<button class="tab ${a.role === role ? "on" : ""}" data-act="tab" data-role="${esc(a.role)}"><span>${esc(a.label ?? a.role)}${tabMark(a.state)}</span></button>`).join("")}${agent ? `<i class="lid"></i>` : ""}
       ${shells ? `<button class="tab" data-act="newshell" data-on="${esc(r.on ?? "")}" title="a new shell"${S.opening ? " disabled" : ""}>+</button>`
         : ""}
     </div>
@@ -1133,13 +1155,17 @@ function renderChat() {
     // agent's highlighted option instead of yours.
     const onKey = onAsk && document.activeElement?.matches?.('[data-act="key"]') ? document.activeElement.dataset.key : null;
     const termTop = S.termEl?.scrollTop;
-    const tabsAt = $("#chat .tabs")?.scrollLeft ?? 0, tabWas = $("#chat .tab.on")?.dataset.role;
+    const tabsAt = $("#chat .tabs")?.scrollLeft ?? 0, lidWas = $("#chat .lid"), lidAt = lidWas && { x: lidWas.getBoundingClientRect().x, w: lidWas.offsetWidth };
     $("#chat").innerHTML = html;
     S.chatHtml = html;
-    // The tabs stay scrolled where they were; another one chosen (a swipe, say) comes into view.
-    const strip = $("#chat .tabs"), tabOn = strip?.querySelector(".tab.on");
+    // The tabs stay scrolled where they were; another one chosen comes into view.
+    const strip = $("#chat .tabs"), here = `${r.task}/${r.on ?? ""}`, moved = S.tabShown?.role !== role;
+    const same = S.tabShown?.in === here; // the same tabs, so the shape can slide from where it was
     if (strip) strip.scrollLeft = tabsAt;
-    if (tabOn && tabOn.dataset.role !== tabWas) strip.scrollLeft = Math.min(Math.max(tabsAt, tabOn.offsetLeft + tabOn.offsetWidth + 24 - strip.clientWidth), tabOn.offsetLeft - 24);
+    const tabOn = strip?.querySelector(".tab.on");
+    if (tabOn && (moved || !same)) strip.scrollLeft = tabInView(strip, tabOn);
+    placeLid(strip, tabOn, same && (moved || Date.now() < S.lidUntil) ? lidAt : null);
+    S.tabShown = { in: here, role };
     tickElapsed();
     // The same terminal element as before, where it was scrolled to.
     const slot = $("#termslot");
@@ -2339,11 +2365,24 @@ function swipePane(sw, side) {
   el.scrollTop = el.scrollHeight;
   return el;
 }
+// The tabs above go along: the chosen one's shape as far towards the next tab as the chats are, and from half way that
+// tab's name is the lit one.
+function swipeTabs(sw, dx, w, how) {
+  const { strip, lid, tab } = sw.tabs ?? {}, next = dx < 0 ? sw.tabs?.after : sw.tabs?.before;
+  if (!lid || !tab) return;
+  const p = next ? Math.min(1, Math.abs(dx) / w) : 0, mix = (a, b) => a + (b - a) * p;
+  lid.style.transition = how === "none" ? how : `${how.replace("transform", "left")}, ${how.replace("transform", "width")}`;
+  lid.style.left = mix(tab.offsetLeft, next?.offsetLeft ?? 0) + "px"; lid.style.width = mix(tab.offsetWidth, next?.offsetWidth ?? 0) + "px";
+  for (const x of [tab, sw.tabs.before, sw.tabs.after]) x?.classList.toggle("on", x === (p > 0.5 ? next : tab));
+  const at = next ? mix(sw.tabs.at, sw.tabs[dx < 0 ? "afterAt" : "beforeAt"]) : sw.tabs.at;
+  if (how === "none") strip.scrollLeft = at; else strip.scrollTo({ left: at, behavior: "smooth" });
+}
 function swipeMove(sw, dx, how) {
   const w = sw.sc.clientWidth + SWIPE_GAP;
+  swipeTabs(sw, dx, w, how);
   for (const [el, at] of [[sw.sc, 0], [sw.before, -w], [sw.after, w]]) if (el) { el.style.transition = how; el.style.transform = `translateX(${dx + at}px)`; }
 }
-const swipeDrop = (sw) => { sw.before?.remove(); sw.after?.remove(); sw.sc.style.transition = ""; sw.sc.style.transform = ""; };
+const swipeDrop = (sw) => { swipeTabs(sw, 0, 1, "none"); sw.before?.remove(); sw.after?.remove(); sw.sc.style.transition = ""; sw.sc.style.transform = ""; };
 document.addEventListener("pointerdown", (ev) => {
   // While one glides to its place, or with another finger down (a pinch), or after a touch iOS never ended: nothing
   // new, and one under the thumb is let go of, back where it was.
@@ -2368,6 +2407,11 @@ document.addEventListener("pointermove", (ev) => {
     if (Math.abs(dx) < 1.5 * Math.abs(dy)) { swipe = null; return; }
     sw.on = true; sw.x0 = dx; // from where it took hold, so the chat doesn't jump the 12 px to the thumb
     sw.before = swipePane(sw, -1); sw.after = swipePane(sw, 1);
+    const strip = $("#chat .tabs"), tab = strip?.querySelector(".tab.on"), by = (a) => a && [...strip.querySelectorAll(".tab")].find((x) => x.dataset.role === a.role);
+    if (tab) {
+      const before = by(swipeTo(sw, 1)), after = by(swipeTo(sw, -1)), view = (x) => (x ? tabInView(strip, x) : 0);
+      sw.tabs = { strip, lid: strip.querySelector(".lid"), tab, before, after, at: strip.scrollLeft, beforeAt: view(before), afterAt: view(after) };
+    }
   }
   const d = dx - sw.x0;
   sw.dx = (d < 0 ? sw.after : sw.before) ? d : d * 0.2;
