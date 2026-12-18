@@ -2000,6 +2000,11 @@ def model_target(a):
     return ag, ag.get("kind", "codex"), ag["terminal"], ag.get("log")
 
 
+# When an agent's model can be switched. "error" too: a turn that failed, back at its prompt; the usual reason is the
+# model's usage limit, when another model is what gets it going again.
+CAN_SWITCH = ("idle", "done", "working", "error")
+
+
 def claude_switch(terminal, pick, want):
     """Switch Claude Code in place through its /model picker, for this session only (the picker's `s`). Enter on a
     model row would save it as the person's default for every new session, so Enter is pressed only on the "More
@@ -2040,7 +2045,7 @@ def claude_switch(terminal, pick, want):
     kept = settings.read_bytes() if settings.exists() else None
     try:
         # Looked at again just before typing: keys pressed on a question (a permission prompt) would answer it.
-        if (terminals().get(terminal) or {}).get("state") not in ("idle", "done", "working") or asking(terminal):
+        if (terminals().get(terminal) or {}).get("state") not in CAN_SWITCH or asking(terminal):
             sys.exit("drovr: it is asking something; it needs an answer in its terminal first; nothing was switched")
         # Typed, then looked at before Enter: text already in its box would make "draft/model", sent as a message.
         # The box is the last line starting with the prompt; earlier ones are what was asked before.
@@ -2160,7 +2165,7 @@ def cmd_model(a):
         sys.exit(f"drovr: {pick['name']} takes effort {', '.join(pick['efforts'])}, not {want!r}")
     # Mid-turn too: both tools take the switch in place and carry on with the turn on the new model. Not while it is
     # asking something, where the keys would answer it.
-    if state not in ("idle", "done", "working"):
+    if state not in CAN_SWITCH:
         sys.exit(f"drovr: it is {state or 'not answering'}; switch once it has an answer")
     if kind == "claude" and asking(terminal):
         sys.exit("drovr: it is showing a question; it needs an answer in its terminal first")
