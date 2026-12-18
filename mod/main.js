@@ -7,7 +7,19 @@
 
 import { View, div, image, svg, list } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, ScrollHandle, Popover } from "gpui-base";
-import { exec, spaces, machines, focused, run, theme, window, checking, props, panes, terminals, terminalRows, shared, setShared, settings, layout, openOverlay, closeOverlay, home, appHome, notify } from "herdr";
+import { exec, spaces, machines, focused, run as herdrRun, theme, window, checking, props, panes as herdrPanes, terminals as herdrTerminals, terminalRows, shared, setShared, settings, layout, openOverlay, closeOverlay, home, appHome, notify } from "herdr";
+
+// Herdr's panes and terminals, asked at most ten times a second for all of drovr's views here together: each answer
+// lists every one there is, made on the thread that takes the keys, and the chats' and the task list's timers and
+// drawing ask many times a second. Asked afresh after a command, which may change them, and once for each drawing: Herdr
+// draws a view again when they change, and an older answer would show the old state.
+let asked = {};
+const recent = (name, ask) => () => {
+  const now = Date.now(), was = asked[name];
+  return was && now >= was.at && now - was.at <= 100 ? was.is : (asked[name] = { at: now, is: ask() }).is;
+};
+const panes = recent("panes", herdrPanes), terminals = recent("terminals", herdrTerminals);
+const run = (...args) => { try { return herdrRun(...args); } finally { asked = {}; } };
 
 // The tab on screen (null if Herdr doesn't say), asked at most ten times a second for all the chat panes together:
 // each has its own timers, and Herdr answers on the thread that takes the keys.
@@ -1547,6 +1559,7 @@ export default class Tasks extends View {
   }
 
   render(cx) {
+    asked = {};
     if (this.view) return this.renderView(cx);
     if (this.footer) return this.renderFooter();
     if (this.home) return div().size_full().bg(theme().background);
