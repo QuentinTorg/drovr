@@ -237,7 +237,7 @@
   .blocks { display:inline-flex; gap:1px; } .blocks i { width:8px; height:8px; border-radius:1px; background:#30363d; }
   .blocks i.a { background:#238636; } .blocks i.d { background:#da3633; }
   .dpath { font-family:ui-monospace, monospace; font-size:12.5px; } .da { color:#3fb950; } .dd { color:#f85149; }
-  .dfile { border:1px solid #3a404b; border-radius:10px; margin:18px 0; overflow:hidden; scroll-margin-top:8px; }
+  .dfile { border:1px solid #3a404b; border-radius:10px; margin:18px 0; overflow:clip; scroll-margin-top:8px; } /* clip, not hidden: that would hold the name below to the card, not the screen */
   .dfile > summary { position:sticky; top:0; z-index:1; display:flex; gap:8px; align-items:center; padding:10px 12px; background:#1f242c; cursor:pointer; list-style:none; }
   .dfile[open] > summary { border-bottom:1px solid #3a404b; }
   .tofiles { color:var(--dim); padding:0 4px; } .tofiles:hover { color:var(--fg); }
@@ -2285,6 +2285,12 @@ function routed() {
   tick(); if (S.term) loadScreen(); }
 window.addEventListener("popstate", routed);
 // In-page links (pull requests, files) go through nav too, so they record what is behind them.
+// A file folded from its name held at the top of the screen: to that file, not to whatever comes up from below.
+document.addEventListener("click", (ev) => {
+  const head = ev.target.closest?.(".dfile > summary"), f = head?.parentElement;
+  if (!f?.open || ev.target.closest("[data-act]") || head.getBoundingClientRect().top - f.getBoundingClientRect().top < 4) return;
+  setTimeout(() => { if (!f.open) f.scrollIntoView({ block: "start" }); }, 0); // once the click has folded it
+});
 document.addEventListener("click", (ev) => {
   const a = ev.target.closest?.('a[href^="#"]');
   if (!a || ev.metaKey || ev.ctrlKey || ev.shiftKey) return;
