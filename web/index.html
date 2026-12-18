@@ -91,7 +91,7 @@
   .tab { padding:6px 12px; border-radius:8px; font-size:14px; color:var(--muted); white-space:nowrap; }
   .tab.on { background:var(--sel); color:var(--fg); }
   .tab .tabspin { display:inline-block; width:9px; height:9px; margin-left:6px; vertical-align:-1px; } /* the working strip's spinner, by the agent's name */
-  .tab .st { font-size:11px; color:var(--dim); margin-left:4px; }
+  .tab .st { margin-left:5px; font-size:12px; font-weight:700; } .tab .st.stuck { color:var(--accent); } .tab .st.failed { color:var(--bad); }
   .msgs { padding:8px 12px 12px; display:flex; flex-direction:column; }
   /* Every row at most the chat's width, breaking a long path, hash or link where it must: a working note or a status
      line with one ran past the screen, and the whole chat scrolled sideways. Code blocks scroll on their own. */
@@ -1051,6 +1051,10 @@ function historyHtml(r, role, turns) {
   const going = S.outbox.filter((o) => agent && o.to === agent.terminal && (o.task === r.task || agent.role === "orchestrator")).map(outHtml).join("");
   return bubbles + held + going;
 }
+// Beside an agent's name: a spinner while it works, a mark when it is stuck, nothing once it is done or idle.
+const tabMark = (state) => (state === "working" ? `<span class="spin tabspin"></span>`
+  : state === "blocked" ? `<span class="st stuck" title="asks something" aria-label="asks something">?</span>`
+  : state === "error" ? `<span class="st failed" title="its turn failed" aria-label="its turn failed">!</span>` : "");
 let swipe = null, swiped = 0; // a sideways swipe on the chat under way (see the pointer handlers at the end)
 function renderChat() {
   if (swipe?.on) return; // not from under the thumb: the next look draws it
@@ -1074,12 +1078,11 @@ function renderChat() {
   const atEnd = !scroller || scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 60;
   const draft = $("#box")?.value ?? "";
   const html = `
-    <header><button class="pill back" data-act="back">‹ Tasks</button><h1>${esc(shells ? `Shells · ${r.on ?? S.shells.find((m) => !m.on)?.name ?? "this computer"}` : r.task === "orchestrator" ? "Orchestrator" : t?.name ?? r.task)}</h1></header>
+    <header><button class="pill back" data-act="back">‹ Tasks</button><h1>${esc(shells ? `Shells · ${r.on ?? S.shells.find((m) => !m.on)?.name ?? "this computer"}` : r.task === "orchestrator" ? "Orchestrator" : t?.name ?? r.task)}</h1>${S.term ? "" : `<button class="pill ${S.notes ? "on" : ""}" data-act="notes" aria-pressed="${S.notes}" title="working notes">notes</button>`}</header>
     <div class="tabs">
-      ${agents.map((a) => `<button class="tab ${a.role === role ? "on" : ""}" data-act="tab" data-role="${esc(a.role)}">${esc(a.label ?? a.role)}${a.state === "working" ? `<span class="spin tabspin"></span>` : `<span class="st">${esc(a.state ?? "")}</span>`}</button>`).join("")}
+      ${agents.map((a) => `<button class="tab ${a.role === role ? "on" : ""}" data-act="tab" data-role="${esc(a.role)}">${esc(a.label ?? a.role)}${tabMark(a.state)}</button>`).join("")}
       ${shells ? `<button class="tab" data-act="newshell" data-on="${esc(r.on ?? "")}" title="a new shell"${S.opening ? " disabled" : ""}>+</button>`
         : ""}
-      <span style="flex:1"></span>${S.term ? "" : `<button class="tab ${S.notes ? "on" : ""}" data-act="notes" title="working notes">notes</button>`}
     </div>
     ${shells && !agent ? `<div class="scroll"><div class="state" style="padding:24px 16px">No shells open here: + opens one.</div></div>${S.err ? `<div class="err">${esc(S.err)}</div>` : ""}`
     : S.term ? `<div id="termslot"></div>
