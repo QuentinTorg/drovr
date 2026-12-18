@@ -2744,7 +2744,7 @@ export default class Tasks extends View {
     const m = this.models[this.to] ?? {}, d = m.data;
     const cur = d?.models?.find((x) => x.id === d.model);
     const label = m.busy ? "switching…" : cur ? `${cur.name}${d.effort ? ` ${d.effort}` : ""}` : shownModel ?? d?.model ?? "";
-    const can = !!d?.models?.length && !m.busy && ["idle", "done", "working"].includes(state);
+    const can = !!d?.models?.length && !m.busy && ["idle", "done", "working", "error"].includes(state); // error: a turn that failed, often on the model's usage limit
     // A button while it can switch; plain text while it asks something or is switching, when a click would do nothing.
     const trigger = (can ? look(div().id("model-trigger")) : div().id("model-trigger").text_color(m.busy ? c.accent : c.muted))
       .child(label + (can ? " ▾" : ""));
