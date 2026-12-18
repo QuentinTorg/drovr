@@ -2267,7 +2267,10 @@ export default class Tasks extends View {
       }
       if (this.settle > 0) { this.settle--; this.atEnd = false; cx.notify(); }
       // What is drawn of the chat follows the scroll, and what has been measured since the last drawing (see heightsNow).
-      if (this.inSight() && (this.bandNow() !== this.band || (this.settleAt && Date.now() >= this.settleAt))) { this.settleAt = 0; cx.notify(); }
+      if (this.inSight() && (this.bandNow() !== this.band || (this.settleAt && Date.now() >= this.settleAt))) {
+        if (Date.now() >= this.settleAt) this.settleAt = 0; // not if only the scroll moved: the settling is still to come
+        cx.notify();
+      }
       // The card never takes the keyboard by itself: whatever had it (this box, the orchestrator's window over the tab,
       // another pane) can't be told apart reliably, and a key meant for it would answer a question you may not see.
       // Click the card to answer by keys. Answered, the keyboard goes back to the box if the card had it.
@@ -3128,14 +3131,16 @@ export default class Tasks extends View {
     const font = `${settings()?.font_size}|${settings()?.font_family}`; // another text size: other heights
     if (font !== this.fontWas) { if (this.fontWas) this.wrapChanged(); this.fontWas = font; }
     this.itemH ??= new Map();
-    const known = this.heightsNow(itemKeys), drawn = this.drawnNow(known);
+    // Not while the terminal view is up: no message is drawn then, so none would be measured.
+    const known = this.termView() ? itemKeys.map(() => undefined) : this.heightsNow(itemKeys), drawn = this.drawnNow(known);
     // A message drawn again after being an empty box keeps that height at least, for a moment: its text is laid out
     // anew, a long one a few frames late, and the box would shrink to nothing and grow back, moving what you read.
-    // Only a height known for this width: after a change of width the old one would be kept as if measured.
+    // Only a height known for this width: after a change of width the old one would be kept as if measured. What the
+    // box reports meanwhile is kept: it is never under that height, and Herdr reports a size once, when it changes.
     const back = (this.backAt ??= new Map()), was = this.drawnWas ?? new Set(), nowAt = Date.now();
-    itemKeys.forEach((k, i) => { if (!drawn[i]) back.delete(k); else if (this.drawnWas && !was.has(k) && known[i] != null && !back.has(k)) { back.set(k, nowAt); this.settleAt ||= nowAt + SETTLE; } });
-    if (back.size > 2 * items.length + 50) back.clear();
-    this.drawnWas = new Set(itemKeys.filter((_k, i) => drawn[i]));
+    for (const [k, at] of back) if (nowAt - at >= SETTLE) back.delete(k); // lifted
+    itemKeys.forEach((k, i) => { if (!drawn[i]) back.delete(k); else if (this.drawnWas && !was.has(k) && known[i] != null) { back.set(k, nowAt); this.settleAt = Math.max(this.settleAt ?? 0, nowAt + SETTLE); } });
+    if (!this.termView()) this.drawnWas = new Set(itemKeys.filter((_k, i) => drawn[i]));
     const floor = (k) => (nowAt - (back.get(k) ?? -Infinity) < SETTLE ? this.itemH.get(k) : null);
     const bubble = (m, i) => {
       // drovr's own note in a turn, such as "author's turn was interrupted": said as it is, not taken for a Working line.
@@ -3222,7 +3227,7 @@ export default class Tasks extends View {
         // Each in a box that notes its height, for keepBottom and for the boxes of those not drawn (see drawnNow).
         // (an ask's space above is padding on that box, not a margin on the ask, so the box's height includes it).
         .children(items.map((m, i) => { const k = itemKeys[i]; return div().id(`mh-${k}`).when(m.kind === "to", (x) => x.pt(sz(14)))
-          .on_size_change(({ height }) => { if (drawn[i] && floor(k) == null) this.itemH.set(k, height / (Number(settings()?.zoom) || 1)); })
+          .on_size_change(({ height }) => { if (drawn[i]) this.itemH.set(k, height / (Number(settings()?.zoom) || 1)); })
           .when(!drawn[i], (x) => x.h(this.itemH.get(k))).when(drawn[i], (x) => x.when(floor(k) != null, (y) => y.min_h(floor(k))).child(bubble(m, k))); }))
         // Held messages where they will land, at the end: shaped like what was asked but hollow and muted, since they
         // have not gone yet. Over each, who it waits for and "send now"; click the text to take it back and change it.
