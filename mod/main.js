@@ -3073,7 +3073,9 @@ export default class Tasks extends View {
         const stopping = !!term && this.stopping === term;
         return h_flex().pt(sz(12)).gap(sz(8)).items_center().text_color(c.dim)
           .child(gutter("•", c.dim)).child(div().child(stopping ? "Stopping…" : `Working${running(m.from)}…`))
-          .when(!!term && !stopping && this.state(term) === "working", (el) => el.child(small(`stop-${term}`, "stop", (cx) => this.stop(cx, term))));
+          .when(!!term && !stopping && this.state(term) === "working", (el) => el.child(btn(`stop-${term}`,
+            h_flex().gap(sz(5)).items_center().text_size(sz(12)).child(div().flex_none().w(sz(8)).h(sz(8)).rounded(1).bg(c.blocked)).child("Stop"),
+            (cx) => this.stop(cx, term))));
       }
       if (m.kind === "worked") return h_flex().pt(sz(12)).text_color(c.dim)
         .child(gutter("•", c.dim)).child(div().child(`Worked${m.from ? ` for ${took(m.from, m.ts)}` : ""} · ${clock(m.ts)}`));
