@@ -87,9 +87,18 @@
   .switch.on { color:var(--fg); } .switch.on i { background:var(--accent); } .switch.on i::after { left:13px; background:#0b1020; }
   .quiet { display:flex; gap:6px; } .quiet button { color:var(--muted); font-size:12px; padding:4px 10px; border-radius:6px; background:var(--hover); } .quiet button.bad { color:color-mix(in srgb, var(--bad) 70%, var(--dim)); }
   .confirm { margin-top:8px; padding:8px; border-radius:8px; background:var(--hover); color:var(--fg); }
-  .tabs { display:flex; gap:4px; padding:0 10px 8px; background:var(--panel); overflow-x:auto; border-bottom:1px solid var(--line); }
-  .tab { padding:6px 12px; border-radius:8px; font-size:14px; color:var(--muted); white-space:nowrap; }
-  .tab.on { background:var(--sel); color:var(--fg); }
+  /* Tabs on the chat's top edge. The line along it is the strip's background, so it stays put when the tabs scroll. */
+  .tabs { --below:var(--bg); display:flex; flex:none; align-items:flex-end; gap:3px; padding:2px 14px 0; overflow-x:auto; scrollbar-width:none;
+          background:linear-gradient(var(--line), var(--line)) bottom / 100% 1px no-repeat var(--panel); }
+  .tabs::-webkit-scrollbar { display:none; }
+  .tab { flex:none; padding:7px 14px; border:1px solid var(--line); border-radius:10px 10px 0 0; background:var(--hover); font-size:14px; color:var(--muted); white-space:nowrap; }
+  .tab:hover { color:var(--fg); }
+  /* The chosen one is part of the chat below: its colour, no line between them, and curving out into it at the foot. */
+  .tab.on { position:relative; z-index:1; padding:9px 14px 8px; border-bottom:0; background:var(--below); color:var(--fg); font-weight:600; }
+  .tab.on::before, .tab.on::after { content:""; position:absolute; bottom:0; width:10px; height:10px; pointer-events:none; }
+  .tab.on::before { right:100%; background:radial-gradient(circle at 0 0, transparent 9px, var(--line) 9.5px 10px, var(--below) 10.5px); }
+  .tab.on::after { left:100%; background:radial-gradient(circle at 100% 0, transparent 9px, var(--line) 9.5px 10px, var(--below) 10.5px); }
+  #chat:has(> .term) .tabs { --below:#0b0d10; } /* a shell's own background */
   .tab .tabspin { display:inline-block; width:9px; height:9px; margin-left:6px; vertical-align:-1px; } /* the working strip's spinner, by the agent's name */
   .tab .st { margin-left:5px; font-size:12px; font-weight:700; } .tab .st.stuck { color:var(--accent); } .tab .st.failed { color:var(--bad); }
   .msgs { padding:8px 12px 12px; display:flex; flex-direction:column; }
@@ -1124,8 +1133,13 @@ function renderChat() {
     // agent's highlighted option instead of yours.
     const onKey = onAsk && document.activeElement?.matches?.('[data-act="key"]') ? document.activeElement.dataset.key : null;
     const termTop = S.termEl?.scrollTop;
+    const tabsAt = $("#chat .tabs")?.scrollLeft ?? 0, tabWas = $("#chat .tab.on")?.dataset.role;
     $("#chat").innerHTML = html;
     S.chatHtml = html;
+    // The tabs stay scrolled where they were; another one chosen (a swipe, say) comes into view.
+    const strip = $("#chat .tabs"), tabOn = strip?.querySelector(".tab.on");
+    if (strip) strip.scrollLeft = tabsAt;
+    if (tabOn && tabOn.dataset.role !== tabWas) strip.scrollLeft = Math.min(Math.max(tabsAt, tabOn.offsetLeft + tabOn.offsetWidth + 24 - strip.clientWidth), tabOn.offsetLeft - 24);
     tickElapsed();
     // The same terminal element as before, where it was scrolled to.
     const slot = $("#termslot");
