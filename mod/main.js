@@ -267,6 +267,7 @@ function place(t) {
 // Through Herdr when there's a context: it asks the desktop properly, so the browser comes to the front. A browser
 // started by xdg-open as a program of its own is kept behind the window you are in (GNOME's focus guard).
 const openUrl = (url, cx) => /^https?:\/\//i.test(url) && (cx?.open_url ? cx.open_url(url) : exec(opener(), [url]).catch(() => {}));
+const withCtrl = (e) => !!(e?.modifiers?.control || e?.modifiers?.platform); // Cmd on a Mac
 // A pull request's link opens drovr's own view of it (see popPR), fetched on `on`, the machine whose gh knows that
 // server; anything else, and a pull request that can't be shown, the browser.
 const PR_LINK = /^https?:\/\/[^/]+\/[^/]+\/[^/]+\/pull\/\d+\/?$/i;
@@ -1600,15 +1601,20 @@ export default class Tasks extends View {
       this.openTask(t);
       if (this.said) { setShared(`drovr-showpr-done:${t.on ?? ""}:${t.id}`, shared(`drovr-showpr:${t.on ?? ""}:${t.id}`)?.at); popPR(url.replace(/\/$/, ""), t.on ?? null, t.prs); }
     };
+    // A click on one of those: there, or to the browser when Ctrl was held or it was a middle click, which leaves the
+    // row as it is (see the row's own click).
+    const follow = (t, url, cx, browser = false) => {
+      this.linked = Date.now(); cx.stop_propagation();
+      if (browser) { this.awayAt = Date.now(); openUrl(url, cx); } else beside(t, url, cx);
+    };
+    const links = (t, view) => this.ctrlLinks(view, (url, cx) => follow(t, url, cx), (url, cx) => follow(t, url, cx, true));
     const pr = (t, p) => div().id(`pr-${t.key}-${p.url}`).flex_none().cursor_pointer().text_size(12)
       .text_color(prColor(p))
       .when(!OPEN(p), (el) => el.line_through())
       .hover((el) => el.underline())
       .tooltip([p.state, OPEN(p) && p.review === "passed" && "review passed", p.wait !== p.state && p.wait].filter(Boolean).join(", "))
-      .on_click((_e, cx) => {
-        this.linked = Date.now(); cx.stop_propagation();
-        beside(t, p.url, cx);
-      })
+      .on_click((e, cx) => follow(t, p.url, cx, withCtrl(e)))
+      .on_mouse_up("middle", (_e, cx) => follow(t, p.url, cx, true))
       .child(label(t, p));
     // The whole word is the target, not just its text: padding all round, and the press is kept from the row.
     // A small, plain button for what is rarely done.
@@ -1654,7 +1660,7 @@ export default class Tasks extends View {
       // can't be: there it is laid out in pieces, linking only the numbers that show; what follows the last is cut.
       // A number two of its repos share is left as text, as there is no telling which is meant.
       const lineOf = () => {
-        if (open) return TextView.markdown(`line-${t.key}`, linked(line, t.prs)).on_link_click((url, cx) => { this.linked = Date.now(); cx.stop_propagation(); beside(t, url, cx); });
+        if (open) return links(t, TextView.markdown(`line-${t.key}`, linked(line, t.prs)));
         // Nearer to what really fits (5.8 px a character) than `seen`, which errs short so that no number goes missing.
         const fits = line.slice(0, Math.max(0, Math.floor(((this.width ?? 280) - 16 - 20) / 5.8)));
         const parts = [];
@@ -1671,7 +1677,8 @@ export default class Tasks extends View {
         return h_flex().w_full().overflow_hidden().whitespace_nowrap()
           .children(parts.map((x) => (typeof x === "string" ? div().flex_none().child(keep(x))
             : div().id(`line-${t.key}-${x.i}`).flex_none().cursor_pointer().text_color(c.accent).hover((el) => el.underline())
-              .on_click((_e, cx) => { this.linked = Date.now(); cx.stop_propagation(); beside(t, x.p.url, cx); }).child(x.text))))
+              .on_click((e, cx) => follow(t, x.p.url, cx, withCtrl(e)))
+              .on_mouse_up("middle", (_e, cx) => follow(t, x.p.url, cx, true)).child(x.text))))
           .when(at < line.length, (el) => el.child(div().flex_1().min_w(0).truncate().child(keep(line.slice(at)))));
       };
       // Open: its open PRs, and the merged and closed ones folded into one count (a long task had a hundred, struck
@@ -1694,6 +1701,7 @@ export default class Tasks extends View {
         // A click on a link inside the row also reaches the row. Decide a moment later, once the link has
         // said so: a link or button in the open task's row leaves the tab as it is (its terminal, say).
         .on_click((_e, cx) => cx.timer.after(40, (cx) => {
+          if (Date.now() - (this.awayAt ?? 0) < 400) return; // its link went to the browser
           const link = Date.now() - (this.linked ?? 0) < 400;
           if (!link || this.open !== t.key) this.show(t);
           cx.notify();
@@ -1719,8 +1727,7 @@ export default class Tasks extends View {
         .when((prs.length > 0 && (open || oneLine(t, prs))) || !!doneWord, (el) => el.child(h_flex().pl(16).gap_x(10).gap_y(2).flex_wrap().items_center()
           .children(prs.map((p) => pr(t, p))).when(!!doneWord, (x) => x.child(doneWord))))
         .when(open && !!s.summary, (el) => el.child(div().pl(16).pt(3).text_size(12).text_color(c.muted)
-          .child(TextView.markdown(`summary-${t.key}`, linked(s.summary, t.prs))
-            .on_link_click((url, cx) => { this.linked = Date.now(); cx.stop_propagation(); beside(t, url, cx); }))))
+          .child(links(t, TextView.markdown(`summary-${t.key}`, linked(s.summary, t.prs))))))
         // Its agents by role; a click on a running one goes to its terminal.
         .when(open, (el) => el.child(h_flex().pl(16).pt(3).gap(8).flex_wrap().text_size(11).text_color(c.dim)
           .when(!(t.agents ?? []).length, (x) => x.child("no agents"))
@@ -2838,12 +2845,13 @@ export default class Tasks extends View {
       .trigger(trigger).content(content);
   }
 
-  // A link in Markdown, opened by `open`; Ctrl-clicked (Cmd on a Mac), in the browser. The click on a link says nothing
-  // of the keys held, so the press before it is read.
-  ctrlLinks(view, open) {
-    return div().on_mouse_down("left", (e) => { this.ctrlAt = e.modifiers?.control || e.modifiers?.platform ? Date.now() : 0; })
+  // A link in Markdown, opened by `open`; Ctrl-clicked (Cmd on a Mac) or middle-clicked, in the browser. A link reports
+  // a click of any button, but not which, nor the keys held, so the press before it is read.
+  ctrlLinks(view, open, browser = openUrl) {
+    return div().on_mouse_down("left", (e) => { this.ctrlAt = withCtrl(e) ? Date.now() : 0; })
+      .on_mouse_down("middle", () => { this.ctrlAt = Date.now(); })
       .child(view.on_link_click((url, cx) => {
-        if (Date.now() - (this.ctrlAt ?? 0) < 2000) { this.ctrlAt = 0; openUrl(url, cx); } else open(url, cx);
+        if (Date.now() - (this.ctrlAt ?? 0) < 2000) { this.ctrlAt = 0; browser(url, cx); } else open(url, cx);
       }));
   }
 
@@ -3033,7 +3041,7 @@ export default class Tasks extends View {
     // A turn still running counts in whole minutes, as it is only redrawn once a minute.
     const running = (a) => { const t = took(a); return !t || t.endsWith("s") && !t.includes("m") ? "" : ` for ${t.replace(/ \d+s$/, "")}`; };
     const gutter = (mark, color) => div().flex_none().w(sz(16)).text_color(color).child(mark);
-    // A pull request's or issue's link opens beside the chat; with Ctrl held, any link goes to the browser.
+    // A pull request's or issue's link opens beside the chat; with Ctrl held or a middle click, any link goes to the browser.
     const mdOne = (id, text) => this.ctrlLinks(TextView.markdown(id, mdLinked(text, this.task?.prs)).selectable(true),
       (url, cx) => (SHOWN_LINK(url) ? this.showPR(url.replace(/\/$/, ""), cx) : openLink(url, cx, this.view.on ?? null, this.task?.prs)));
     // A Mermaid diagram (a ```mermaid block) drawn as a picture between the text around it (see diagram). Code blocks
