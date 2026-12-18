@@ -1120,7 +1120,7 @@ export default class Tasks extends View {
       .child(div().flex_1().min_w(0).truncate().text_color(c.muted).child(d ? d.repo : url))
       .child(btn("pr-reload", this.prBusy ? "…" : "↻", (cx) => { if (!this.prBusy) cx.spawn(async (cx) => this.loadPR(cx)); }, "fetch again"))
       .when(!!this.view, (el) => el.child(btn("pr-wide", this.prWide ? "⤡" : "⤢", (cx) => { this.prWide = !this.prWide; cx.notify(); }, this.prWide ? "the chat beside it again" : "the whole pane")))
-      .child(this.copyLink(url))
+      .when(!d, (el) => el.child(this.copyLink(url))) // once fetched, it is beside the address under the title
       .child(btn("pr-browser", "↗", (cx) => openUrl(url, cx), "open in the browser"))
       .child(div().id("pr-close").flex_none().ml(4).px(8).py(2).rounded(5).border_1().border_color(c.border).cursor_pointer()
         .text_color(c.muted).hover((el) => el.bg(c.hover).text_color(c.foreground)).on_click((_e, cx) => close(cx)).child("Close"));
@@ -1155,10 +1155,19 @@ export default class Tasks extends View {
           .when(d.pull, (x) => x.child(div().flex_none().text_color(c.dim).child("⇅ a pull request")))
           .children(d.labels.map(chip)))
         .when(meta.length > 0, (x) => x.child(div().px(16).pt(6).text_size(12.5).text_color(c.dim).child(meta.join(" · "))))
+        .child(div().px(16).pt(8).child(this.address(url)))
         .child(comment("issue-body", d.author, d.created, d.body))
         .children(d.comments.map((k, i) => comment(`issue-c-${i}`, k.author, k.at, k.body)))
         .when(!!d.lost, (x) => x.child(note(`Its comments could not be fetched: ${d.lost}`, c.blocked)))
         .when(!d.lost && d.count > d.comments.length, (x) => x.child(note(`${d.count - d.comments.length} more on GitHub`))));
+  }
+
+  // The address of the pull request or issue shown, as a real link (GitHub in the browser), with its copy button.
+  address(url) {
+    return h_flex().gap(6).items_center()
+      .child(div().id("pr-url").min_w(0).text_size(12).text_color(theme().accent).cursor_pointer().truncate().hover((x) => x.underline())
+        .on_click((_e, cx) => openUrl(url, cx)).child(`${url.replace(/^https?:\/\//, "")} ↗`))
+      .child(this.copyLink(url));
   }
 
   // Puts the address of the pull request or issue shown on the clipboard, and says so for a moment.
@@ -1421,11 +1430,7 @@ export default class Tasks extends View {
           .child(div().flex_none().px(6).py(1).rounded(6).bg(c.raised).font_family("monospace").text_size(12).text_color(c.accent).child(d.baseRefName))
           .child("←")
           .child(div().flex_none().px(6).py(1).rounded(6).bg(c.raised).font_family("monospace").text_size(12).text_color(c.accent).child(d.headRefName)))
-        // Its address, as a real link: GitHub in the browser.
-        .child(h_flex().gap(6).items_center()
-          .child(div().id("pr-url").min_w(0).text_size(12).text_color(c.accent).cursor_pointer().truncate().hover((x) => x.underline())
-            .on_click((_e, cx) => openUrl(d.url ?? url, cx)).child(`${(d.url ?? url).replace(/^https?:\/\//, "")} ↗`))
-          .child(this.copyLink(d.url ?? url))))
+        .child(this.address(d.url ?? url)))
       .when(!!d.body, (el) => el.child(card("pr-desc", div().px(14).py(10)
         .child(this.ctrlLinks(TextView.markdown("pr-desc-md", mdLinked(d.body, prs ?? [])).selectable(true), (u, cx) => openLink(u, cx, on, prs))),
         div().font_semibold().text_color(c.foreground).child(d.author?.login ?? ""))))

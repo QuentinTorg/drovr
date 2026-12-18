@@ -208,6 +208,9 @@
   .prh1 { font-size:20px; font-weight:600; line-height:1.3; margin:0 0 8px; } .prh1 .num { color:var(--dim); font-weight:400; }
   .badge { display:inline-flex; align-items:center; gap:5px; padding:3px 10px; border-radius:999px; font-size:13px; font-weight:600; color:#fff; }
   .b-open { background:#238636; } .b-draft { background:#6e7681; } .b-merged { background:#8957e5; } .b-closed { background:#da3633; }
+  .addr { display:flex; align-items:center; gap:8px; margin:-6px 0 12px; font-size:13px; }
+  .addr a { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--accent); }
+  .addr button { flex:none; padding:6px 10px; border-radius:6px; background:var(--hover); color:var(--fg); font-size:13px; }
   .prmeta { display:flex; flex-wrap:wrap; align-items:center; gap:6px; color:var(--muted); font-size:13.5px; margin-bottom:14px; }
   .ref { font-family:ui-monospace, monospace; font-size:12px; color:var(--accent); background:#1f2a3d; padding:1px 6px; border-radius:6px; }
   .card { border:1px solid var(--line); border-radius:10px; margin:12px 0; overflow:hidden; background:var(--bg); }
@@ -1291,6 +1294,8 @@ function checkResult(c) {
   return ["SUCCESS", "NEUTRAL", "SKIPPED"].includes(c.conclusion) ? "ok" : "bad";
 }
 
+// The address of the pull request or issue shown: a link to GitHub, and a button that copies it.
+const address = (url) => (!url ? "" : `<div class="addr"><a href="${esc(url)}" target="_blank" rel="noopener">${esc(url.replace(/^https?:\/\//, ""))}</a><button type="button" data-act="copylink" data-url="${esc(url)}">Copy link</button></div>`);
 function renderPR(r) {
   const t = S.tasks.find((x) => x.id === r.task);
   const d = S.prKey === `${r.task}/${r.pr}` ? S.prData : null;
@@ -1307,7 +1312,7 @@ function renderPR(r) {
   let html;
   if (!pr) {
     html = `<div class="card"><div class="ch">GitHub could not be reached: ${esc(d.error ?? "")}</div><div class="cb">What drovr last saw: ${known
-      ? `${esc(known.state)} · checks ${esc(known.checks ?? "?")} · review ${esc(known.review ?? "?")}${known.conflicts ? " · conflicts" : ""}${known.wait ? ` · waits for ${esc(known.wait)}` : ""}` : "nothing"}</div></div>`;
+      ? `${esc(known.state)} · checks ${esc(known.checks ?? "?")} · review ${esc(known.review ?? "?")}${known.conflicts ? " · conflicts" : ""}${known.wait ? ` · waits for ${esc(known.wait)}` : ""}` : "nothing"}</div></div>${address(known?.url)}`;
   } else {
     const [label, cls, icon] = pr.state === "MERGED" ? ["Merged", "b-merged", "⮌"] : pr.state === "CLOSED" ? ["Closed", "b-closed", "✕"]
       : pr.isDraft ? ["Draft", "b-draft", "◌"] : ["Open", "b-open", "⬤"];
@@ -1342,6 +1347,7 @@ function renderPR(r) {
     html = `<h2 class="prh1">${esc(pr.title)} <span class="num">#${pr.number}</span></h2>
       <div class="prmeta"><span class="badge ${cls}">${icon} ${label}</span>
         <span class="ref">${esc(pr.baseRefName)}</span> ← <span class="ref">${esc(pr.headRefName)}</span></div>
+      ${address(pr.url)}
       ${pr.body ? `<div class="card"><div class="ch"><b style="color:var(--fg)">${esc(pr.author?.login ?? "")}</b></div>
         <div class="cb">${md(pr.body, t?.prs, r.task, repoOf(pr.url))}</div></div>` : ""}
       ${pr.state === "OPEN" ? `<div class="card">
@@ -1461,7 +1467,7 @@ function renderIssue(r) {
   if (S.issueDrawn === drawn && $("#chat .prview")) return;
   S.issueDrawn = drawn;
   let html;
-  if (!i) html = `<div class="card"><div class="ch">${d.repo ? "GitHub could not be reached" : "Not found"}</div><div class="cb">${esc(d.error ?? "")}</div></div>`;
+  if (!i) html = `<div class="card"><div class="ch">${d.repo ? "GitHub could not be reached" : "Not found"}</div><div class="cb">${esc(d.error ?? "")}</div></div>${d.repo ? address(`https://${d.repo}/issues/${n}`) : ""}`;
   else {
     // As GitHub shows it: green while open, purple once done, grey when closed as not planned.
     const [word, cls, icon] = i.state === "open" ? ["Open", "b-open", "◉"] : i.reason === "not_planned" ? ["Closed", "b-draft", "⊘"] : ["Closed", "b-merged", "✓"];
@@ -1472,6 +1478,7 @@ function renderIssue(r) {
     html = `<h2 class="prh1">${esc(i.title)} <span class="num">#${i.number}</span></h2>
       <div class="prmeta"><span class="badge ${cls}">${icon} ${word}</span>${i.pull ? `<span class="badge b-draft">⇅ PR</span>` : ""}
         <span class="dim">${esc(i.repo.split("/").slice(1).join("/"))}</span>${i.labels.map(labelChip).join("")}</div>
+      ${address(i.url)}
       ${meta.length ? `<div class="dim" style="font-size:13px">${meta.join(" · ")}</div>` : ""}
       ${comment(i.author, i.created, i.body)}
       ${i.comments.map((c) => comment(c.author, c.at, c.body)).join("")}
@@ -1784,6 +1791,12 @@ document.addEventListener("click", async (ev) => {
     }
     case "tofiles": // inside a file's header, which would fold it too
       ev.preventDefault(); $("#prfiles")?.scrollIntoView({ block: "start", behavior: "smooth" }); break;
+    case "copylink": {
+      let said = "Copied";
+      try { await navigator.clipboard.writeText(d.url); } catch { said = "Couldn't copy"; } // no clipboard, or not allowed
+      b.textContent = said; setTimeout(() => { b.textContent = "Copy link"; }, 1500);
+      break;
+    }
     case "detach":
       if (S.detach !== `${r.task}/${r.pr}`) { S.detach = `${r.task}/${r.pr}`; S.prDrawn = null; render(); break; }
       act({ verb: "attach", task: r.task, pr: d.url, drop: true }, () => { S.detach = null; nav(chatHash(r.task), true); });
