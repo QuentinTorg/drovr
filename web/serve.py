@@ -230,6 +230,9 @@ def task(tid):
 
 
 # Messages written while their agent works wait here until it is idle, so they do not land mid-turn.
+# Per terminal, each as {"text", "tried"}. Tried: it was typed and hc then said it failed, so it may have gone in (hc
+# can give up after the text is in). Such a message is not sent again by itself; it waits, marked, for the person to
+# send or drop it. The mark is the message's own: others for the same terminal still go when their turn comes.
 held, held_lock = {}, threading.Lock()
 
 
@@ -245,7 +248,8 @@ def codex(to):
         return False
 
 
-def send(to, text):
+def refused(to):
+    """Why a message can't be typed to this terminal now, or None. Nothing has been typed when this says no."""
     # Claude shows some questions without hc counting it as blocked; typed text and Enter would answer them.
     code, screen, _ = hc_read(to)
     if code == 0 and "enter to confirm" in screen[-800:].lower() and not codex(to):  # any case: "Switch model?" says it lower
@@ -254,8 +258,17 @@ def send(to, text):
     last = next((x for x in reversed(screen.splitlines()) if x.strip()), "")
     if code == 0 and "to navigate" in last and "esc to cancel" in last and "Select model" in "\n".join(screen.splitlines()[-30:]):
         return "its model picker is open; close it in its terminal first"
+    return None
+
+
+def typed(to, text):
+    """Types the message; an error here may come after the text went in."""
     code, _, err = run("hc", "send", to, "--", text, timeout=120)
     return None if code == 0 else (err or "hc send failed")
+
+
+def send(to, text):
+    return refused(to) or typed(to, text)
 
 
 # A pull request as the page draws it, fetched by this computer (which can reach GitHub) and kept a minute.
@@ -500,21 +513,41 @@ def task_file(t, path):
     raise ValueError("only files in the task's worktree, or images its chat mentions")
 
 
+def send_held(to, msgs):
+    """Sends messages taken off the held list as one. Puts them back if they did not go: as they were if nothing was
+    typed (a question on its screen), marked as tried if it failed after typing. Returns the error, or None."""
+    why = refused(to)
+    err = why or typed(to, "\n\n".join(m["text"] for m in msgs))
+    if err:
+        with held_lock:
+            if not why:
+                for m in msgs:
+                    m["tried"] = True
+            held[to] = msgs + held.get(to, [])
+    return err
+
+
+def release_once():
+    with held_lock:
+        waiting = [to for to, msgs in held.items() if any(not m["tried"] for m in msgs)]
+    if not waiting:
+        return
+    states = terminals()
+    for to in waiting:
+        if states.get(to) in ("idle", "done"):
+            with held_lock:
+                mine = held.pop(to, [])
+                go = [m for m in mine if not m["tried"]]
+                if len(go) < len(mine):
+                    held[to] = [m for m in mine if m["tried"]]
+            if go:
+                send_held(to, go)
+
+
 def release_held():
     while True:
         time.sleep(3)
-        with held_lock:
-            waiting = list(held)
-        if not waiting:
-            continue
-        states = terminals()
-        for to in waiting:
-            if states.get(to) in ("idle", "done"):
-                with held_lock:
-                    texts = held.pop(to, [])
-                if texts and send(to, "\n\n".join(texts)):
-                    with held_lock:
-                        held[to] = texts + held.get(to, [])
+        release_once()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -581,8 +614,9 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/api/tasks":
                 states = terminals()
                 with held_lock:
-                    hold = {k: list(v) for k, v in held.items() if v}  # the texts, shown in the chat until they go
-                return self.reply(200, {"tasks": tasks(), "orchestrator": {"state": states.get(ORCH), "live": ORCH in states}, "held": hold})
+                    hold = {k: [m["text"] for m in v] for k, v in held.items() if v}  # shown in the chat until they go
+                    stuck = {k: [m["tried"] for m in v] for k, v in held.items() if any(m["tried"] for m in v)}
+                return self.reply(200, {"tasks": tasks(), "orchestrator": {"state": states.get(ORCH), "live": ORCH in states}, "held": hold, "unsent": stuck})
             if url.path == "/api/shells":
                 return self.reply(200, {"machines": shells()})
             if url.path == "/api/chat":
@@ -726,7 +760,7 @@ class Handler(BaseHTTPRequestHandler):
                     text = f"About task {t['id']} ({t['name']}): {text}"
                 if body.get("hold") and terminals().get(to) == "working":
                     with held_lock:
-                        held.setdefault(to, []).append(text)
+                        held.setdefault(to, []).append({"text": text, "tried": False})
                     return self.reply(200, {"held": True})
                 err = send(to, text)
                 return self.reply(200, {"ok": True}) if not err else self.reply(400, {"error": err})
@@ -737,15 +771,16 @@ class Handler(BaseHTTPRequestHandler):
                         # The phone names it by its place in a list up to a poll old, and says what it was: if that
                         # place holds something else now (it was sent, others moved up), look for the text instead.
                         mine, n = held.get(to, []), body["n"]
-                        if "text" in body and not (0 <= n < len(mine) and mine[n] == body["text"]):
-                            n = mine.index(body["text"]) if body["text"] in mine else -1
-                        texts = [mine.pop(n)] if 0 <= n < len(mine) else []
+                        if "text" in body and not (0 <= n < len(mine) and mine[n]["text"] == body["text"]):
+                            n = next((i for i, m in enumerate(mine) if m["text"] == body["text"]), -1)
+                        msgs = [mine.pop(n)] if 0 <= n < len(mine) else []
+                        if not mine:
+                            held.pop(to, None)
                     else:
-                        texts = held.pop(to, [])
-                err = send(to, "\n\n".join(texts)) if texts and body.get("send") else None
-                if err:  # put them back, as release_held does, rather than lose them
-                    with held_lock:
-                        held[to] = texts + held.get(to, [])
+                        msgs = held.pop(to, [])
+                texts = [m["text"] for m in msgs]
+                # Not sent: they are put back rather than lost, marked if they may have gone in (see send_held).
+                err = send_held(to, msgs) if msgs and body.get("send") else None
                 # What was taken, so the phone puts back into the box only a message that had not gone yet.
                 return self.reply(200, {"ok": True, "taken": texts}) if not err else self.reply(400, {"error": err})
             if path == "/api/shells/new":
