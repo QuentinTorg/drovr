@@ -729,6 +729,8 @@ def start_agent(task, role, prompt, model=None, resume=False, kind=None, effort=
 
     def change(t):
         t["agents"] = [x for x in t["agents"] if x["role"] != role] + [agent]
+        if prompt:  # when it was given a brief to start or carry on with (see person_said)
+            t.setdefault("briefs", {})[role] = (t.get("briefs", {}).get(role) or [])[-19:] + [started]
         if t.get("parked") and t["parked"] != task.get("parked"):  # parked while this one was starting: the later word
             agent["ended"] = True
             return
@@ -849,14 +851,26 @@ def cmd_adopt(a):
               f"`drovr resume {task_id}{'' if a.role == 'author' else ' --role ' + a.role}` give it a terminal of its own")
 
 
+HEARD = "What the person asked of the "  # how person_said's text starts
+
+
 def person_said(task, role, since=0, limit=8000):
     """What the person themselves wrote to one of the task's agents after `since` (epoch seconds), word for word, as
     text to hand to another agent; "" if nothing. For a reviewer above all: what the person asked of the author along
     the way (less of this, not that, good enough) is the goal the work is to be judged against, and a brief written
-    once at the start doesn't have it. The newest are kept when there is more than `limit` characters."""
-    said = [m["text"].strip() for t in chat_turns(task) for m in t["msgs"]
-            if m["kind"] == "to" and m.get("from") == "person" and m.get("to") == role and (m.get("text") or "").strip()
-            and _epoch(m.get("ts") or "") > since]
+    once at the start doesn't have it. The newest are kept when there is more than `limit` characters.
+
+    Not what an agent was started or resumed with: that is its brief, whoever's name the chat puts on it (a start's
+    prompt isn't sent through hc, so the chat can only go by who ran the command), and a reviewer's holds this text
+    itself. Nor anything that holds this text: it is drovr's, quoting, and is never quoted again."""
+    to = [m for t in chat_turns(task) for m in t["msgs"] if m["kind"] == "to" and m.get("to") == role]
+    briefs = {id(to[0])} if to else set()
+    for at in (task.get("briefs") or {}).get(role) or []:
+        first = next((m for m in to if at - 5 <= _epoch(m.get("ts") or "") <= at + 900), None)
+        if first:
+            briefs.add(id(first))
+    said = [m["text"].strip() for m in to if m.get("from") == "person" and (m.get("text") or "").strip() and id(m) not in briefs
+            and HEARD not in m["text"] and _epoch(m.get("ts") or "") > since]
     kept, size = [], 0
     for text in reversed(said):
         if kept and size + len(text) > limit:
@@ -864,16 +878,32 @@ def person_said(task, role, since=0, limit=8000):
         kept.insert(0, _clip(text, limit)); size += len(text)
     if not kept:
         return ""
-    head = f"What the person asked of the {role} in their own words{', most recently' if len(kept) < len(said) else ''} (go by these where they differ from earlier instructions):"
+    head = f"{HEARD}{role} in their own words{', most recently' if len(kept) < len(said) else ''} (go by these where they differ from earlier instructions):"
     return head + "\n\n" + "\n\n".join("\n".join("> " + line for line in text.splitlines()) for text in kept)
+
+
+def heard_from(task, to, src):
+    """person_said for a hand-off from one of the task's agents (src) to another (to): what the person told src since
+    the last such hand-off, and a function to call once this one has gone out, which notes its time on the task.
+    Reading the chat must not stop the hand-off: if it can't be read, nothing is quoted or noted, and the next
+    hand-off covers the same time again."""
+    now, key = time.time(), f"{to}<{src}"
+    try:
+        said = person_said(task, src, (task.get("heard") or {}).get(key, 0))
+    except Exception as e:  # a log that can't be read as expected
+        print(f"drovr: the person's messages to the {src} could not be read ({e}); handing off without them", file=sys.stderr)
+        return "", lambda: None
+    return said, lambda: update(task["id"], lambda t: t.setdefault("heard", {}).update({key: now}))
 
 
 def cmd_add(a):
     task = load(a.task)
-    prompt = a.prompt
+    prompt, sent = a.prompt, lambda: None
     if a.role == "reviewer":  # it starts knowing what the person asked for, not only what its brief says
-        prompt = "\n\n".join(x for x in (prompt, person_said(task, "author")) if x) or None
+        said, sent = heard_from(task, "reviewer", "author")
+        prompt = "\n\n".join(x for x in (prompt, said) if x) or None
     start_agent(task, a.role, prompt, a.model, kind=a.agent, effort=a.effort)
+    sent()
     print(f"{a.task}: {a.role} started")
 
 
@@ -2233,7 +2263,7 @@ def cmd_send(a):
     to = next((ag for ag in reversed(task["agents"]) if ag["role"] == a.role and not ag.get("ended") and ag["terminal"] in live), None)
     if not to:
         sys.exit(f"drovr: '{a.task}' has no running {a.role}")
-    parts = [a.text or ""]
+    parts, handed = [a.text or ""], lambda: None
     if a.file:
         parts.append(Path(a.file).read_text())
     if a.forward:
@@ -2241,10 +2271,10 @@ def cmd_send(a):
         said = last_reply(src) if src else None
         if not said:
             sys.exit(f"drovr: '{a.task}' has no reply from a {a.forward} to forward")
-        # With it, what the person told that agent since this one was last written to: the two then work to the same
-        # goal as it now stands (see person_said).
-        heard = max((_epoch(m.get("ts") or "") for t in chat_turns(task) for m in t["msgs"] if m["kind"] == "to" and m.get("to") == a.role), default=0)
-        parts += [person_said(task, a.forward, heard), said]
+        # With it, what the person told that agent since its work was last handed to this one: the two then work to
+        # the same goal as it now stands (see person_said).
+        heard, handed = heard_from(task, a.role, a.forward)
+        parts += [heard, said]
     message = "\n\n".join(x.strip() for x in parts if x and x.strip())
     if not message:
         sys.exit("drovr: nothing to send")
@@ -2254,6 +2284,7 @@ def cmd_send(a):
     r = sh("hc", "send", to["terminal"], "--", message, check=False, timeout=120)
     if r.returncode != 0:
         sys.exit(f"drovr: hc send failed: {(r.stderr or r.stdout).strip()[-300:]}")
+    handed()
     print(f"{a.task}: sent to {a.role} ({to['terminal']})")
 
 
