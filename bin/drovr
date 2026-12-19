@@ -921,22 +921,34 @@ def set_aside(task, reply):
     """A reviewer's reply without what it put under an ASIDE heading; those parts are kept on the task (once, however
     often the reply is passed on) and, if there are any, a line saying so is printed.
 
-    A kept part ends at the next line that looks like any heading: said to come last, but a second pull request's
-    findings may follow, and where this can't tell, the author gets the text. Inside a code block nothing is a
-    heading."""
-    sent, aside, inside, fence = [], [], False, None
+    A kept part is what stands directly under the heading: a paragraph, a list, or a paragraph and then a list. It is
+    said to come last, but a second pull request's findings may follow under a heading of any shape, so this goes by
+    what the part is and not by what a heading looks like: whatever else follows goes to the author. Inside a code
+    block the heading is text."""
+    sent, aside, fence = [], [], None
+    part = kind = None  # in a kept part: "start", "text" or "list"; and that list's kind of marker
     for line in reply.replace("\r\n", "\n").split("\n"):
-        mark = re.match(r" {0,3}(`{3,}|~{3,})[^`]*$", line)  # not code written within one line
-        if mark and not fence:
-            fence = mark.group(1)
-        elif mark and mark.group(1)[0] == fence[0] and len(mark.group(1)) >= len(fence):
-            fence = None
-        elif not fence and ASIDE_AT.match(line):
-            inside = True
-            continue
-        elif not fence and inside and re.match(r" {0,3}(?:\d+[.)][ \t]+)?(?:#{1,6}[ \t]|\*\*|__|[^\s\-*+>|\d].{0,60}:\s*$)", line):
-            inside = False  # a "#" heading, a line opening in bold, or a short label ending in a colon; numbered or not
-        (aside if inside else sent).append(line)
+        item = re.match(r" {0,3}(?:([-*+])|\d+[.)])[ \t]", line)
+        if part == "start" and line.strip():
+            part, kind = ("list", bool(item.group(1))) if item else ("text", None)
+        elif part == "text" and not line.strip():
+            part = "after"  # a list may still follow the paragraph
+        elif part == "text" and re.match(r" {0,3}#{1,6}[ \t]", line):
+            part = None  # a heading written straight under the paragraph, with no line between
+        elif part == "after" and line.strip():
+            part, kind = ("list", bool(item.group(1))) if item else (None, None)
+        elif part == "list" and line.strip() and not line.startswith(("  ", "\t")) and not (item and bool(item.group(1)) == kind):
+            part = None
+        if not part:
+            mark = re.match(r" {0,3}(`{3,}|~{3,})[^`]*$", line)  # not code written within one line
+            if mark and not fence:
+                fence = mark.group(1)
+            elif mark and mark.group(1)[0] == fence[0] and len(mark.group(1)) >= len(fence):
+                fence = None
+            elif not fence and ASIDE_AT.match(line):
+                part = "start"
+                continue
+        (aside if part else sent).append(line)
     aside = "\n".join(aside).strip()
     if aside:
         def keep(t):
