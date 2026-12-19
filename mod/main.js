@@ -3130,6 +3130,11 @@ export default class Tasks extends View {
     }
     const font = `${settings()?.font_size}|${settings()?.font_family}`; // another text size: other heights
     if (font !== this.fontWas) { if (this.fontWas) this.wrapChanged(); this.fontWas = font; }
+    // Back from the terminal view, heights are measured afresh: a message drawn only a moment before the switch may
+    // have reported a height its text hadn't settled into, and it aged as settled while nothing was laid out.
+    const term = this.termView();
+    if (this.termWas && !term) this.wrapChanged();
+    this.termWas = term;
     this.itemH ??= new Map();
     // Not while the terminal view is up: no message is drawn then, so none would be measured.
     const known = this.termView() ? itemKeys.map(() => undefined) : this.heightsNow(itemKeys), drawn = this.drawnNow(known);
