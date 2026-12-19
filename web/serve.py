@@ -300,11 +300,13 @@ def behind(url, pr):
 # What GitHub's own merge box goes by: whether it can merge now, whether this person may bypass the rules, and whether
 # auto-merge can be turned on or off (or is on). Not in gh pr view's fields, so asked of GitHub's GraphQL API.
 MERGE_GATE = ("query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){autoMergeAllowed pullRequest(number:$n){"
-              "mergeStateStatus viewerCanMergeAsAdmin viewerCanEnableAutoMerge viewerCanDisableAutoMerge autoMergeRequest{mergeMethod}}}}")
+              "mergeStateStatus viewerCanMergeAsAdmin viewerCanEnableAutoMerge viewerCanDisableAutoMerge autoMergeRequest{mergeMethod} "
+              "viewerDidAuthor viewerLatestReview{state}}}}")
 
 
 def merge_gate(url):
-    """{state, admin, auto_on, auto_off, auto} for an open pull request, or None if GitHub couldn't say."""
+    """{state, admin, auto_on, auto_off, auto, approve} for an open pull request, or None if GitHub couldn't say.
+    approve: this person can approve it (GitHub lets nobody approve their own) and hasn't yet."""
     u = urlparse(url)
     parts = u.path.strip("/").split("/")
     if len(parts) < 4:
@@ -321,7 +323,8 @@ def merge_gate(url):
     return {"state": p.get("mergeStateStatus"), "admin": bool(p.get("viewerCanMergeAsAdmin")),
             "auto_on": bool(repo.get("autoMergeAllowed") and p.get("viewerCanEnableAutoMerge")),
             "auto_off": bool(p.get("viewerCanDisableAutoMerge")),
-            "auto": (p.get("autoMergeRequest") or {}).get("mergeMethod")}
+            "auto": (p.get("autoMergeRequest") or {}).get("mergeMethod"),
+            "approve": not p.get("viewerDidAuthor") and (p.get("viewerLatestReview") or {}).get("state") != "APPROVED"}
 
 
 def pull_request(url):
@@ -795,7 +798,7 @@ class Handler(BaseHTTPRequestHandler):
                     extra = [str(body["pr"]), "--drop"]
                 code, out, err = run(DROVR, verb, t["id"], *extra, timeout=120)
                 return self.reply(200, {"ok": True}) if code == 0 else self.reply(400, {"error": err})
-            if path in ("/api/merge", "/api/ready", "/api/update", "/api/automerge"):
+            if path in ("/api/merge", "/api/ready", "/api/update", "/api/automerge", "/api/approve"):
                 # You merging from your own page: the same message rules drovr follows, and the override only when you tick it.
                 t = task(str(body.get("task")))
                 known = next((p for p in (t or {}).get("prs") or [] if f"{p['url'].split('/')[4]}:{p['number']}" == str(body.get("n"))), None)
@@ -820,6 +823,8 @@ class Handler(BaseHTTPRequestHandler):
                         code, out, err = gh_api(url, f"pulls/{known['number']}/update-branch", "-X", "PUT", "-f", f"expected_head_sha={oid.strip()}")
                 elif path == "/api/ready":
                     code, out, err = run("gh", "pr", "ready", url, timeout=60)
+                elif path == "/api/approve":  # your approving review, as GitHub's own Approve: no comment with it
+                    code, out, err = run("gh", "pr", "review", url, "--approve", timeout=60)
                 elif path == "/api/automerge" and not body.get("on"):
                     code, out, err = run("gh", "pr", "merge", url, "--disable-auto", timeout=60)
                 else:
