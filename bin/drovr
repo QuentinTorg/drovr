@@ -2292,7 +2292,15 @@ def cmd_chat(a):
     if not a.orchestrator and not a.task:
         sys.exit("drovr: name a task, or --orchestrator")
     turns = orchestrator_turns() if a.orchestrator else chat_turns(load(a.task))
-    turns = turns[-a.last:] if a.last else turns
+    if a.last:
+        # Of each agent, not of them all: a chat is read one agent at a time, and an author's many turns would leave
+        # a reviewer who spoke before them with none.
+        kept, had = [], {}
+        for t in reversed(turns):
+            had[t["role"]] = had.get(t["role"], 0) + 1
+            if had[t["role"]] <= a.last:
+                kept.append(t)
+        turns = kept[::-1]
     print(json.dumps([{k: t[k] for k in ("ts", "role", "msgs", "done")} for t in turns]) if a.json else render(turns))
 
 
@@ -3447,7 +3455,7 @@ def main():
     s.add_argument("--json", action="store_true"); s.set_defaults(fn=cmd_model)
     s = sub.add_parser("chat", help="what a task's agents and the messages to them said, without tool output")
     s.add_argument("task", nargs="?"); s.add_argument("--orchestrator", action="store_true", help="the orchestrator's own chat instead")
-    s.add_argument("--json", action="store_true"); s.add_argument("--last", type=int, metavar="N", help="only the last N turns"); s.set_defaults(fn=cmd_chat)
+    s.add_argument("--json", action="store_true"); s.add_argument("--last", type=int, metavar="N", help="only each agent's last N turns"); s.set_defaults(fn=cmd_chat)
 
     s = sub.add_parser("web", help="the phone page: serve it, or status / on / off (on your tailnet, for your account only)")
     s.add_argument("action", nargs="?", choices=["serve", "status", "on", "off"], default="serve"); s.add_argument("--json", action="store_true")
