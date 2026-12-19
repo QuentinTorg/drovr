@@ -1010,17 +1010,11 @@ function askCard(screen) {
 function workingStrip(role, agent) {
   const turn = [...S.chat].reverse().find((t) => t.role === role && !t.done);
   const since = turn ? Math.min(...turn.msgs.map((m) => Date.parse(m.ts)).filter((n) => n > 0), Date.parse(turn.ts) || Infinity) : NaN;
-  return `<div class="working" data-term="${esc(agent.terminal)}"><span class="spin"></span><span class="who">${esc(role)} working</span>${Number.isFinite(since) ? `<span class="elapsed" data-since="${since}"></span>` : ""}
+  return `<div class="working"><span class="spin"></span><span class="who">${esc(role)} working</span>${Number.isFinite(since) ? `<span class="elapsed" data-since="${since}"></span>` : ""}
     <span style="flex:1"></span><button type="button" class="stop${S.stopAsk === agent.terminal ? " ask" : ""}" data-act="stop" title="stop its turn"${S.stopping === agent.terminal ? " disabled" : ""}><svg width="11" height="11" viewBox="0 0 14 14"><rect x="1" y="1" width="12" height="12" rx="2" fill="currentColor"/></svg>${S.stopAsk === agent.terminal ? "Stop?" : "Stop"}</button></div>`;
 }
 // As the desktop panel says a turn's time ("1m 24s", "1h 2m"), not one a message's time of day could be taken for.
 function tickElapsed() {
-  // Done while you type (the chat isn't redrawn then): the strip goes, rather than a clock still counting.
-  const r = route();
-  for (const strip of document.querySelectorAll(".working[data-term]")) {
-    const a = r && chatAgents(r).find((x) => x.terminal === strip.dataset.term);
-    if (a && a.state !== "working") strip.hidden = true;
-  }
   for (const el of document.querySelectorAll(".elapsed[data-since]")) {
     const s = Math.max(0, Math.floor((Date.now() - Number(el.dataset.since)) / 1000));
     const text = s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor(s / 60) % 60}m`;
@@ -1049,15 +1043,16 @@ function historyHtml(r, role, turns) {
     return isNaN(d) ? "" : (Date.now() - d >= 864e5 ? older : today).format(d);
   };
   const bubbles = items.map((m) => {
-    if (m.kind === "state") return `<div class="state">${esc(m.text)}</div>`;
-    if (m.kind === "note") return `<div class="note">${esc(m.from)}, working: ${esc(m.text)}</div>`;
+    const id = `data-msg="${esc(`${m.kind} ${m.ts}`)}"`; // which message it is, to find it again after a redraw (see reading)
+    if (m.kind === "state") return `<div class="state" ${id}>${esc(m.text)}</div>`;
+    if (m.kind === "note") return `<div class="note" ${id}>${esc(m.from)}, working: ${esc(m.text)}</div>`;
     const you = m.kind === "to" && m.from === "person";
     const head = m.kind === "to" ? `${you ? "you" : m.from} → ${m.to}` : m.from;
     // What the page put in front of a message to the orchestrator shows as the same ▸ task chip as the box.
     const about = m.kind === "to" && m.to === "orchestrator" ? m.text.match(/^About task (\S+) \([^)]*\): ([\s\S]*)$/) : null;
     if (about) m = { ...m, text: about[2], about: about[1] };
     return `<div class="who ${you ? "mine" : ""}"><b>${esc(head)}</b> ${time(m.ts)}</div>
-      <div class="bub ${m.kind === "reply" ? "reply" : ""} ${you ? "mine" : ""}">${m.about ? `<div class="about" style="padding:0 0 2px">▸ ${esc(m.about)}</div>` : ""}${md(m.text, t?.prs, t?.id)}</div>`;
+      <div class="bub ${m.kind === "reply" ? "reply" : ""} ${you ? "mine" : ""}" ${id}>${m.about ? `<div class="about" style="padding:0 0 2px">▸ ${esc(m.about)}</div>` : ""}${md(m.text, t?.prs, t?.id)}</div>`;
   }).join("");
   // Held messages where they will land, at the end of the chat: hollow and muted, since they have not gone yet,
   // with who they wait for and "send now" over each. Tap the text to take it back into the box and change it.
@@ -1093,9 +1088,42 @@ function placeLid(strip, tab, from) {
   lid.style.transition = `left ${ms}ms ease-out, width ${ms}ms ease-out`;
   to();
 }
+// A redraw puts what changed into the page that is there, and leaves the rest as it is. el's children become from's,
+// except those matching one of keep on both sides: they stay in the page, each returned with its new version, for what
+// is inside it to be drawn by hand.
+function redraw(el, from, keep) {
+  const kid = (x, sel) => [...x.children].find((c) => c.matches(sel));
+  const stay = new Map(keep.map((sel) => [kid(from, sel), kid(el, sel)]).filter(([now, was]) => now && was));
+  for (const c of [...el.children]) if (![...stay.values()].includes(c)) c.remove();
+  let next = null;
+  for (const c of [...from.children].reverse()) next = stay.get(c) ?? el.insertBefore(c, next);
+  return stay;
+}
+// A chat's messages: those a look left as they were stay in the page. The ones gone from the top go (a chat keeps only
+// its newest turns), and from the first that differs on they are put in anew.
+function fill(el, from) {
+  const now = [...from.children];
+  while (el.firstElementChild && !el.firstElementChild.isEqualNode(now[0] ?? null)) el.firstElementChild.remove();
+  let n = 0;
+  while (n < el.children.length && el.children[n].isEqualNode(now[n] ?? null)) n++;
+  while (el.children.length > n) el.lastElementChild.remove();
+  el.append(...now.slice(n));
+}
+// The message at the top of the chat's window, and how far down the window it starts (less than 0: above its edge).
+function reading(sc) {
+  const y = sc.getBoundingClientRect().top;
+  for (const el of sc.querySelectorAll("[data-msg]")) {
+    const b = el.getBoundingClientRect();
+    if (b.bottom > y) return { msg: el.dataset.msg, y: b.top - y };
+  }
+  return null;
+}
 let swipe = null, swiped = 0; // a sideways swipe on the chat under way (see the pointer handlers at the end)
-function renderChat() {
+// leave: you are writing in the box, and only a look asks for this draw, so the box stays as it is.
+function renderChat(leave = false) {
   if (swipe?.on) return; // not from under the thumb: the next look draws it
+  // A shell's own screen is streamed whatever is drawn here, and its row of keys would lose its place under the thumb.
+  if (leave && S.term) return;
   // The picker shuts once its agent can't switch, or once the chat shows another: a choice goes to the one it was opened for.
   if (S.pick) {
     const r = route(), a = r && chatAgents(r).find((x) => x.role === shownRole(r)), m = a && S.models[modelKey(r, a)];
@@ -1152,10 +1180,13 @@ function renderChat() {
             : `${sendBtn("btn", "wait", "Queue", ` title="send it when its turn ends" style="padding:9px 12px"`)}${sendBtn("send", "now", "Send")}`)
           : sendBtn("send", "", "Send", agent ? "" : " disabled")}</div></form>
     </div>`}`;
-  // The page looks again every few seconds. Redraw only what changed, and keep your place, your typing and
-  // the keyboard: a fresh chat would start at the top, and a fresh box would drop focus.
-  const top = scroller?.scrollTop ?? 0;
-  if (html !== S.chatHtml || !scroller) {
+  // The page looks again every few seconds. Only what changed is drawn, into the chat that is there. The history's
+  // own scroller stays, with the messages that are as they were: a fresh one would start at the top, and end the scroll
+  // of a finger that is on it. While you write, the box stays too, and the chat goes on around it: a fresh box would
+  // drop the keyboard, and a word the phone is still correcting.
+  let at = null;
+  if (html !== S.chatHtml || !scroller || (S.boxLeft && !leave)) {
+    if (scroller && !atEnd && !S.jump) at = reading(scroller);
     const focused = document.activeElement?.id === "box" ? [$("#box").selectionStart, $("#box").selectionEnd] : null;
     const hadAsk = !!$("#chat .asking"), onAsk = !!document.activeElement?.closest?.("#chat .asking");
     // An option or key you tabbed to, kept focused across the redraw: the card in its place would send Enter to the
@@ -1163,8 +1194,15 @@ function renderChat() {
     const onKey = onAsk && document.activeElement?.matches?.('[data-act="key"]') ? document.activeElement.dataset.key : null;
     const termTop = S.termEl?.scrollTop;
     const tabsAt = $("#chat .tabs")?.scrollLeft ?? 0, lidWas = $("#chat .lid"), lidAt = lidWas && { x: lidWas.getBoundingClientRect().x, w: lidWas.offsetWidth };
-    $("#chat").innerHTML = html;
-    S.chatHtml = html;
+    const fresh = document.createElement("template");
+    fresh.innerHTML = html;
+    for (const [now, was] of redraw($("#chat"), fresh.content, [".scroll:has(> .msgs)", ...(leave ? [".compose"] : [])])) {
+      if (was.matches(".scroll")) fill(was.firstElementChild, now.firstElementChild);
+      // With a mouse, the buttons under the box are drawn again too (Queue comes when the agent starts working). Not on
+      // a phone: iOS drops a tap on a button that changed under the finger, and Send is where the finger is heading.
+      else if (fine()) redraw(was.firstElementChild, now.firstElementChild, ["#box"]);
+    }
+    S.chatHtml = html; S.boxLeft = leave;
     // The tabs stay scrolled where they were; another one chosen comes into view.
     const strip = $("#chat .tabs"), here = `${r.task}/${r.on ?? ""}`, moved = S.tabShown?.role !== role;
     const same = S.tabShown?.in === here; // the same tabs, so the shape can slide from where it was
@@ -1179,7 +1217,7 @@ function renderChat() {
     if (slot) { slot.replaceWith(termEl()); if (termTop != null) S.termEl.scrollTop = termTop; }
     const box = $("#box");
     if (box && S.term && S.direct) { resetBox(box); if (focused) box.focus({ preventScroll: true }); }
-    else if (box) { box.value = draft.replaceAll(ZW, ""); grow(box); if (focused) { box.focus({ preventScroll: true }); box.setSelectionRange(...focused); } }
+    else if (box && !leave) { box.value = draft.replaceAll(ZW, ""); grow(box); if (focused) { box.focus({ preventScroll: true }); box.setSelectionRange(...focused); } }
     // A question takes the keyboard when it appears, so it can be answered with the arrows and Enter, but never from
     // the box while you are writing in it; and keeps it across a redraw.
     const ask = $("#chat .asking");
@@ -1190,8 +1228,15 @@ function renderChat() {
   }
   syncStream();
   if (S.term && S.jump && S.termEl) { S.termEl.scrollTop = S.termEl.scrollHeight; S.jump = false; }
+  // At its end if it was there, else with the message that was at the top of the window where it was: the ones above
+  // it may be gone, or drawn at another height. Set only when it is to move: setting it stops a scroll still gliding.
   const sc = $("#chat .scroll");
-  if (sc && !S.term) sc.scrollTop = atEnd || S.jump ? sc.scrollHeight : top;
+  if (sc && !S.term) {
+    const el = at && [...sc.querySelectorAll("[data-msg]")].find((x) => x.dataset.msg === at.msg);
+    const want = atEnd || S.jump ? sc.scrollHeight - sc.clientHeight
+      : el ? sc.scrollTop + el.getBoundingClientRect().top - sc.getBoundingClientRect().top - at.y : sc.scrollTop;
+    if (Math.abs(want - sc.scrollTop) >= 1) sc.scrollTop = want;
+  }
   S.jump = false;
 }
 
@@ -1718,9 +1763,11 @@ async function loadChat() {
   } catch (e) { S.err = e.message; }
 }
 
-// Not while typing in the box, so a redraw never eats what you wrote or your cursor.
+// While you write in the box, a look draws the chat around it (see renderChat), never the box: what you wrote and your
+// cursor stay.
 const typing = () => document.activeElement?.id === "box";
-function render() { document.body.classList.toggle("chatting", !!route()); renderList(); fitPRs(); if (!typing()) renderChat(); }
+const fine = () => window.matchMedia("(pointer: fine)").matches; // a mouse and a real keyboard, not a phone's
+function render() { document.body.classList.toggle("chatting", !!route()); renderList(); fitPRs(); renderChat(typing()); }
 // A folded task's numbers when they fit on one line; when they would wrap, its dots instead.
 function fitPRs() {
   for (const el of document.querySelectorAll(".prs.fold")) {
@@ -2113,14 +2160,6 @@ const lanes = new Set(); // terminals being sent to: each takes its own in order
 const outHtml = (o) => `<div class="out" data-out="${o.id}"><div class="who mine">${o.state === "failed" ? `<span class="bad">not sent: ${esc(o.err)}</span>` : o.state === "sent" ? "sent" : "sending…"}</div>
       <div class="bub mine held">${o.state === "failed" ? `<div class="heldbar"><button class="pill" data-act="out-retry" data-id="${o.id}">send again</button><button class="pill" data-act="out-edit" data-id="${o.id}">edit</button><button class="pill" data-act="out-drop" data-id="${o.id}">×</button></div>` : ""}
       <div>${esc(o.shown)}</div></div></div>`;
-// How one stands, shown: while you type, only its own bubble is changed. Drawing the chat again would put a new box
-// under the keyboard, and iOS keeps a word it is still correcting, or dictating, out of the old one's value.
-function outShow(o) {
-  S.chatHtml = null; // the whole chat, the next time it may be drawn
-  if (!typing()) return renderChat();
-  const el = document.querySelector(`#chat .out[data-out="${o.id}"]`);
-  if (el) el.outerHTML = outHtml(o);
-}
 function pump() { for (const to of new Set(S.outbox.filter((x) => x.state === "going").map((x) => x.to))) lane(to); }
 async function lane(to) {
   if (lanes.has(to)) return;
@@ -2156,7 +2195,7 @@ async function lane(to) {
     // To the end only in the chat it was sent from: not pulled there from another, or from a pull request.
     const r = route(), shown = inChat(r) && r.task === o.task ? chatAgents(r).find((a) => a.role === shownRole(r)) : null;
     if (shown?.terminal === o.to && !typing()) S.jump = true;
-    outShow(o);
+    renderChat(typing()); // how it stands now, shown
     if (o.state === "failed") render(); // the task list says so too (see the list)
   }
   lanes.delete(to);
@@ -2196,9 +2235,11 @@ document.addEventListener("submit", async (ev) => {
     S.outbox.push({ id: ++outId, task: r.task, role: agent.role, to: agent.terminal, typed, atts, shown: shown || `${atts.length} image${atts.length > 1 ? "s" : ""}`,
       hold: hold ? hold === "wait" : agent.role === "orchestrator", state: "going" });
     const box = $("#box");
-    if (box) { box.value = ""; grow(box); box.blur(); }
+    // A phone's keyboard goes, for the chat to be read; at a real keyboard you go on typing, also after a click on Send.
+    if (box) { box.value = ""; grow(box); if (!fine()) box.blur(); }
     S.attach = S.attach.filter((a) => !atts.includes(a));
-    S.err = null; S.jump = true; S.chatHtml = null; renderChat();
+    S.err = null; S.jump = true; S.chatHtml = null; renderChat(typing());
+    if (fine()) $("#box")?.focus({ preventScroll: true });
     pump();
   }
 });
@@ -2473,7 +2514,8 @@ function swipeEnd(ev, cancelled) {
     // In place: the chat shown is now that one, drawn where its copy was (from what is at hand, so nothing blinks),
     // at its newest messages as the copy was. The copies go with the redraw, or here when the chat came back.
     // Unless you went elsewhere while it glided (back, the list, a tab): then only tidied up.
-    if (to && location.hash === from) { S.jump = true; go(r.task, to.role); }
+    // (The scroller that was moved aside is the one that chat is drawn in: back in its place first.)
+    if (to && location.hash === from) { sw.sc.style.transition = sw.sc.style.transform = ""; S.jump = true; go(r.task, to.role); }
     else { swipeDrop(sw); renderChat(); }
     document.querySelectorAll(".swipepane").forEach((el) => el.remove());
   }, ms + 20);
