@@ -50,6 +50,10 @@
   .shellbtn button + button { border-left:1px solid var(--bg); }
   .mono { font-family:ui-monospace,monospace; }
   .mname { font-size:12px; color:var(--dim); padding-left:4px; }
+  /* The other machines' rows are above the task list, not in it. Many of them would leave the tasks no room (none at
+     all on a phone held sideways), so the tasks keep two fifths of the height and the machines scroll in what is left. */
+  .machines { flex:0 1 auto; min-height:44px; overflow-y:auto; -webkit-overflow-scrolling:touch; background:var(--panel); }
+  #list > .scroll { min-height:40%; }
   .group { padding:14px 14px 4px; font-size:12px; font-weight:600; display:flex; justify-content:space-between; text-transform:uppercase; letter-spacing:.04em; }
   .task { display:block; width:100%; text-align:left; padding:10px 14px; border-radius:10px; }
   .task:hover { background:var(--hover); }
@@ -565,7 +569,7 @@ function renderList() {
         <span style="font-size:12px;color:var(--dim)">${o.live ? esc(o.state ?? "") : "not running"}</span></button>
       ${shellBtn(S.shells.find((m) => !m.on) ?? { on: null })}
     </div>
-    ${S.shells.filter((m) => m.on).map((m) => `<div class="bar launch"><span class="mname">${esc(m.on)}</span><span style="flex:1"></span>${shellBtn(m)}</div>`).join("")}
+    ${S.shells.some((m) => m.on) ? `<div class="machines">${S.shells.filter((m) => m.on).map((m) => `<div class="bar launch"><span class="mname">${esc(m.on)}</span><span style="flex:1"></span>${shellBtn(m)}</div>`).join("")}</div>` : ""}
     <div class="bar">sort <button class="pill ${S.sort === "status" ? "on" : ""}" data-act="sort" data-sort="status">status</button>
       <button class="pill ${S.sort === "repo" ? "on" : ""}" data-act="sort" data-sort="repo">repo</button></div>
     ${[S.err, S.actErr].filter(Boolean).map((x) => `<div class="err">${esc(x)}</div>`).join("")}
@@ -582,7 +586,7 @@ function renderList() {
   if (html !== S.listHtml) {
     const fresh = document.createElement("template");
     fresh.innerHTML = S.listHtml = html;
-    for (const [now, was] of redraw($("#list"), fresh.content, [".scroll"])) fill(was, now);
+    for (const [now, was] of redraw($("#list"), fresh.content, [".machines", ".scroll"])) fill(was, now); // each keeps its place
   }
   const sc = $("#list .scroll");
   if (sc && sc.offsetParent && sc.scrollTop !== (S.listTop ?? 0)) sc.scrollTop = S.listTop ?? 0;
