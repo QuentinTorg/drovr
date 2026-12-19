@@ -3245,8 +3245,12 @@ export default class Tasks extends View {
         const press = this.presses;
         cx.timer.after(150, () => { if (press === this.presses && !this.typing && this.inSight()) this.input.focus(); });
       })
-      // A turn of the wheel shows what it brings into reach at once, not at the next check (see drawnNow).
-      .on_scroll_wheel((_e, cx) => cx.timer.after(30, (cx) => { if (this.bandNow() !== this.band) cx.notify(); }))
+      // A turn of the wheel shows what it brings into reach at once, not at the next check (see drawnNow). And one turned
+      // upward is the reader leaving the end: the scrolls to the end still to come (see toEnd) would take them back.
+      .on_scroll_wheel((e, cx) => {
+        if (e.delta.y > 0) this.settle = 0;
+        cx.timer.after(30, (cx) => { if (this.bandNow() !== this.band) cx.notify(); });
+      })
       // Typing while the keyboard is elsewhere in the chat (on selected text, say) goes into the box as well. Copy and
       // other shortcuts are left alone: only a key that types a character, without Ctrl, Alt or the system key.
       .on_key_down((e, cx) => {
