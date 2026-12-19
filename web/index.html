@@ -2209,17 +2209,27 @@ const outHtml = (o) => `<div class="out" data-out="${o.id}"><div class="who mine
       <div>${esc(o.shown)}</div></div></div>`;
 // A message that has gone shows until the agent's log has it, as in the desktop panel: a working agent takes it in at
 // its next step, which can be minutes, and the chat is read from the log. Known as yours, to that agent, saying just
-// that, among what was asked after the newest ask its chat showed when it went (both by the agent's machine's clock;
-// so a "yes" doesn't pass for an older one, or for the orchestrator's "yes, go on" to another agent); ten minutes at
-// most. Each message in the log accounts for one that went, the oldest first: of two that say the same, the second
-// shows until the log has a second.
+// that, and not in its chat when it went (so a "yes" doesn't pass for an older one, or for the orchestrator's "yes, go
+// on" to another agent); ten minutes at most. Each message in the log accounts for one that went, the oldest first: of
+// two that say the same, the second shows until the log has a second.
 const flat = (x) => String(x ?? "").replace(/\s+/g, " ").trim();
-const asks = (turns) => turns.flatMap((t) => t.msgs).filter((m) => m.kind === "to");
 const sentIn = (o) => (o.role === "orchestrator" ? "orchestrator" : o.task); // the chat it will show in
+// Yours in a chat's log, each with a name of its own to know it by at the next look: its time, whom it is to, and
+// which of those it is (the log can give two one time). By what it is, not by where its time falls among the others.
+function yours(turns) {
+  const seen = new Map();
+  return turns.flatMap((t) => t.msgs).filter((m) => m.kind === "to" && m.from === "person").map((m) => {
+    const k = `${m.ts} ${m.to}`, nth = (seen.get(k) ?? 0) + 1;
+    seen.set(k, nth);
+    return { m, id: `${k} ${nth}` };
+  });
+}
+const accounted = {}; // by chat: the ones in its log that a sent message has been matched to
 function landed(key, turns) {
-  const mine = asks(turns).filter((m) => m.from === "person");
+  const mine = yours(turns);
+  const used = accounted[key] = new Set([...(accounted[key] ?? [])].filter((id) => mine.some((x) => x.id === id))); // less those gone from the chat
   const is = (o, m) => {
-    if (m.to !== o.role || String(m.ts ?? "") <= o.after) return false;
+    if (m.to !== o.role) return false;
     let said = m.text;
     // To the orchestrator from a task, the page's server names that task in front; from its own chat, nothing is.
     if (o.role === "orchestrator" && o.task !== "orchestrator") {
@@ -2235,11 +2245,10 @@ function landed(key, turns) {
     return o.parts.every((x) => (at = said.indexOf(x, at) + x.length) >= x.length);
   };
   for (const o of S.outbox.filter((x) => x.state === "sent" && sentIn(x) === key)) {
-    const m = mine.find((x) => is(o, x));
-    if (!m) continue;
+    const hit = mine.find((x) => !o.had.has(x.id) && !used.has(x.id) && is(o, x.m));
+    if (!hit) continue;
+    used.add(hit.id);
     S.outbox = S.outbox.filter((x) => x !== o);
-    // Not for the ones that went after it as well: theirs come later in the log.
-    for (const x of S.outbox) if (x.state === "sent" && sentIn(x) === key && x.role === o.role && String(m.ts ?? "") > x.after) x.after = String(m.ts ?? "");
   }
   S.outbox = S.outbox.filter((o) => o.state !== "sent" || Date.now() - o.at < 600000);
 }
@@ -2269,8 +2278,8 @@ async function lane(to) {
           `${at && all[at - 1] !== "\n" ? "\n" : ""}${paths[i]}${at + m.length < all.length && all[at + m.length] !== "\n" ? "\n" : ""}`);
       });
       text = [text.trim(), ...rest].filter(Boolean).join("\n");
-      // What its chat last showed as asked, before this goes: its own will come after that (see landed).
-      o.after = asks(S.chats[sentIn(o)] ?? []).map((m) => String(m.ts ?? "")).sort().pop() ?? "";
+      // Yours that its chat shows before this goes: its own will be another (see landed).
+      o.had = new Set(yours(S.chats[sentIn(o)] ?? []).map((x) => x.id));
       const went = await api("/api/send", { task: o.task === "orchestrator" ? null : o.task, to: o.to, text, hold: o.hold });
       o.atts.forEach((a) => URL.revokeObjectURL(a.url));
       o.state = "sent"; o.at = Date.now();
