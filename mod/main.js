@@ -315,14 +315,18 @@ const ghApi = async (url, on, args) => {
 // What GitHub's own merge box goes by (as merge_gate in web/serve.py): whether it would merge now, whether this person
 // may bypass the rules, and whether auto-merge can be turned on or off, or is on. Null if GitHub couldn't say.
 const MERGE_GATE = "query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){autoMergeAllowed pullRequest(number:$n){"
-  + "mergeStateStatus viewerCanMergeAsAdmin viewerCanEnableAutoMerge viewerCanDisableAutoMerge autoMergeRequest{mergeMethod}}}}";
+  + "mergeStateStatus viewerCanMergeAsAdmin viewerCanEnableAutoMerge viewerCanDisableAutoMerge autoMergeRequest{mergeMethod} "
+  + "viewerDidAuthor headRefOid viewerLatestReview{state commit{oid}}}}}";
 const mergeGate = async (url, on) => {
   const [, owner, repo, , n] = new URL(url).pathname.split("/");
   const out = await ghApi(url, on, ["graphql", "-f", `query=${MERGE_GATE}`, "-F", `o=${owner}`, "-F", `r=${repo}`, "-F", `n=${n}`]);
   try {
     const r = JSON.parse(out).data.repository, p = r.pullRequest;
     return { state: p.mergeStateStatus, admin: !!p.viewerCanMergeAsAdmin, auto_on: !!(r.autoMergeAllowed && p.viewerCanEnableAutoMerge),
-      auto_off: !!p.viewerCanDisableAutoMerge, auto: p.autoMergeRequest?.mergeMethod ?? null };
+      auto_off: !!p.viewerCanDisableAutoMerge, auto: p.autoMergeRequest?.mergeMethod ?? null,
+      // This person can approve it (GitHub lets nobody approve their own) and hasn't approved the commit it is at now:
+      // after new commits their approval can be given again, as a rule asking for one of the latest push needs.
+      approve: !p.viewerDidAuthor && !(p.viewerLatestReview?.state === "APPROVED" && p.viewerLatestReview.commit?.oid === p.headRefOid) };
   } catch { return null; }
 };
 // How this person merges (drovr's settings), squash when that can't be read.
@@ -1058,6 +1062,14 @@ export default class Tasks extends View {
         let r;
         if (what === "ready") r = await exec("gh", ["pr", "ready", url], { on, timeout: 60000 });
         else if (what === "auto-off") r = await exec("gh", ["pr", "merge", url, "--disable-auto"], { on, timeout: 60000 });
+        else if (what === "approve") {
+          // As GitHub's own Approve, no comment with it: of the commit shown, and refused if the pull request has moved
+          // on since, so it is never of code that wasn't seen.
+          const head = await exec("gh", ["pr", "view", url, "--json", "headRefOid", "-q", ".headRefOid"], { on, timeout: 60000 });
+          if (head.code !== 0) throw new Error(head.stderr.trim().split("\n")[0] || "could not read it again");
+          if (head.stdout.trim() !== d.headRefOid) throw new Error("it has new commits: look again, then approve");
+          r = await exec("gh", ["api", "--hostname", prRepo(url).host, "-X", "POST", `${prRepo(url).path}/pulls/${d.number}/reviews`, "-f", "event=APPROVE", "-f", `commit_id=${d.headRefOid}`], { on, timeout: 60000 });
+        }
         else if (what === "update") {
           r = await exec("gh", ["api", "--hostname", prRepo(url).host, "-X", "PUT", `${prRepo(url).path}/pulls/${d.number}/update-branch`, "-f", `expected_head_sha=${d.headRefOid}`], { on, timeout: 60000 });
           if (r.code === 0) await cx.sleep(3000); // GitHub does it a moment later: fetched straight away, it would still look behind
@@ -1079,7 +1091,7 @@ export default class Tasks extends View {
       } catch (e) { if (this.pr === me) this.prActErr = String(e?.message ?? e); }
       // Only on the PR it was for: put away or replaced meanwhile (beside a chat), what it did isn't this one's.
       if (this.pr !== me) return;
-      this.prConfirm = false;
+      this.prConfirm = false; this.prApproveAt = 0;
       try { await this.loadPR(cx); } // still acting until it shows what happened: nothing to click on the old state meanwhile
       finally { if (this.pr === me) { this.prActing = null; cx.notify(); } }
     });
@@ -1316,7 +1328,7 @@ export default class Tasks extends View {
         : [pill("pr-merge", verb, ask(true), this.prAdmin ? "danger" : held ? "plain" : "go"), adminBox()];
       return v_flex().gap(4)
         .child(row.children(main))
-        .when(!!this.prActErr && this.prErrOf !== "update", (x) => x.child(div().text_size(12).text_color(c.blocked).child(this.prActErr)));
+        .when(!!this.prActErr && !["update", "approve"].includes(this.prErrOf), (x) => x.child(div().text_size(12).text_color(c.blocked).child(this.prActErr)));
     };
     const runs = (d.statusCheckRollup ?? []).map((k) => ({ name: k.name ?? k.context ?? "check", flow: k.workflowName, res: checkResult(k) }))
       .sort((a, b) => ({ bad: 0, wait: 1, ok: 2 }[a.res] - { bad: 0, wait: 1, ok: 2 }[b.res]));
@@ -1331,6 +1343,21 @@ export default class Tasks extends View {
     const reviewList = reviews.length || known?.review === "passed" ? v_flex().pt(4).gap(2)
       .children(reviews.map((v) => sub(v.state === "APPROVED" ? "ok" : v.state === "CHANGES_REQUESTED" ? "bad" : "none", v.author?.login ?? "someone", v.state === "APPROVED" || v.state === "CHANGES_REQUESTED" ? undefined : "💬")))
       .when(known?.review === "passed", (x) => x.child(sub("ok", "reviewer agent"))) : null;
+    // Your approving review, where GitHub would take one (not your own pull request, not approved by you already), at
+    // the review row's end. Asked twice, as the merge is: Confirm takes Approve's place, and a click there in the
+    // first moment is the same double-click, not a decision.
+    const lite = (id, text, fn, go) => div().id(id).flex_none().px(10).h(26).flex().items_center().rounded(5).text_size(12)
+      .when(!fn, (x) => x.bg(c.hover).text_color(c.dim))
+      .when(!!fn, (x) => x.cursor_pointer().hover((y) => y.opacity(0.85)).bg(go ? c.accent : c.hover).text_color(go ? "#ffffff" : c.foreground)
+        .on_click((_e, cx) => { cx.stop_propagation(); fn(cx); }))
+      .child(text);
+    const approve = !d.gate?.approve ? null
+      : this.prActing === "approve" ? lite("pr-approve", "Approving…")
+      : this.prApproveAt && !this.prActing ? h_flex().gap(6)
+        .child(lite("pr-approve-cancel", "Cancel", (cx) => { this.prApproveAt = 0; cx.notify(); }))
+        .child(lite("pr-approve-go", "Confirm approve", (cx) => { if (Date.now() - this.prApproveAt > 600) this.prAct("approve", cx); }, true))
+      : lite("pr-approve", "Approve", this.prActing ? null : (cx) => { this.prApproveAt = Date.now(); this.prActErr = null; cx.notify(); });
+    const approveErr = this.prActErr && this.prErrOf === "approve" ? div().text_size(12).text_color(c.blocked).child(this.prActErr) : null;
     const files = d.files ?? [];
     // Each file's changes under the Files list, as on the phone page: one card per file, a header that folds it (a big
     // one, or any past the first thousand lines, starts folded so the view stays quick), then its lines with
@@ -1488,7 +1515,8 @@ export default class Tasks extends View {
         .child(status(!checks.length ? ["none", "No checks"] : failed ? ["bad", "Checks failing", `${failed} failing${running ? `, ${running} running` : ""}`]
           : running ? ["wait", "Checks running", `${running} of ${checks.length}`] : ["ok", "Checks passed"], checkList))
         .child(status(d.reviewDecision === "APPROVED" ? ["ok", "Approved"] : d.reviewDecision === "CHANGES_REQUESTED" ? ["bad", "Changes requested"]
-          : known?.review === "passed" ? ["ok", "Reviewer agent passed it"] : d.reviewDecision === "REVIEW_REQUIRED" ? ["wait", "Review required"] : ["none", "No review required"], reviewList))
+          : known?.review === "passed" ? ["ok", "Reviewer agent passed it"] : d.reviewDecision === "REVIEW_REQUIRED" ? ["wait", "Review required"] : ["none", "No review required"],
+          approveErr ? v_flex().gap(2).children([reviewList, approveErr].filter(Boolean)) : reviewList, undefined, approve))
         // Behind its base: said here, with GitHub's Update branch at the row's end, as GitHub sets it; not with
         // conflicts, which an agent has to rebase away.
         .child(status([...(d.mergeable === "CONFLICTING" ? ["bad", "Conflicts"] : d.mergeable === "MERGEABLE" ? ["ok", "No conflicts"] : ["none", "Checking for conflicts"]),
@@ -2915,7 +2943,7 @@ export default class Tasks extends View {
   showPR(url, cx) {
     if (this.pr?.url === url) return;
     this.pr = { url, on: this.view.on ?? null, prs: this.task?.prs ?? [] };
-    Object.assign(this, { prData: null, prErr: null, prConfirm: false, prAdmin: false, prActErr: null,
+    Object.assign(this, { prData: null, prErr: null, prConfirm: false, prApproveAt: 0, prAdmin: false, prActErr: null,
       prReady: undefined, prUnknownRetried: false, prChecksOpen: false, prActing: null, prBusy: false });
     this.prOverScroll?.scroll_to_item(0); // a PR starts at its top, not where the last one was left
     cx.spawn(async (cx) => this.loadPR(cx));

@@ -1402,7 +1402,7 @@ function renderPR(r) {
         <div class="cb">${md(pr.body, t?.prs, r.task, repoOf(pr.url))}</div></div>` : ""}
       ${pr.state === "OPEN" ? `<div class="card">
         ${row(checkRow, checkList)}
-        ${row(reviewRow, reviewList + (agentPassed ? `<div class="mlist"><div><span class="ok">✓</span>reviewer agent</div></div>` : ""))}
+        ${row(reviewRow, reviewList + (agentPassed ? `<div class="mlist"><div><span class="ok">✓</span>reviewer agent</div></div>` : "") + (pr.gate?.approve ? `<div id="approvebox" data-oid="${esc(pr.headRefOid ?? "")}"></div>` : ""))}
         ${row(conflictRow, updateBtn)}
         <div id="mergebox" data-gate="${esc(JSON.stringify(pr.gate ?? null))}" data-base="${esc(pr.baseRefName)}" data-main="${esc(pr.defaultBranch ?? "")}" data-draft="${pr.isDraft ? 1 : ""}" data-blocked="${failed || running || pr.reviewDecision === "CHANGES_REQUESTED" || pr.reviewDecision === "REVIEW_REQUIRED" || ["BLOCKED", "BEHIND"].includes(pr.mergeStateStatus) ? 1 : ""}" data-conflicts="${pr.mergeable === "CONFLICTING" ? 1 : ""}"></div>
       </div>` : ""}
@@ -1421,6 +1421,20 @@ function renderPR(r) {
   $("#chat .scroll").scrollTop = top; // a redraw keeps your place
   S.prShown = r.pr;
   renderMerge(r);
+  renderApprove(r);
+}
+
+// Your approving review, in the review row where GitHub would take one (not your own pull request, not approved by
+// you at this commit already: see merge_gate in serve.py). Asked twice, as the merge is; a question asked of another
+// pull request, or left behind by going elsewhere, is not carried here.
+function renderApprove(r) {
+  const box = $("#approvebox");
+  if (!box) return;
+  const key = `${r.task}/${r.pr}`;
+  const a = S.approve?.key === key ? S.approve : (S.approve = { key, confirm: false, busy: false, msg: null });
+  box.innerHTML = `<div class="controls" style="padding-top:6px">${a.confirm
+    ? `<button class="btn mergego" data-act="approve-go" ${a.busy ? "disabled" : ""}>${a.busy ? "Approving…" : "Confirm approve"}</button>${a.busy ? "" : `<button class="btn" data-act="approve-cancel">Cancel</button>`}`
+    : `<button class="btn" data-act="approve-ask">Approve</button>`}</div>${a.msg ? `<div class="err" style="padding:6px 0 0">${esc(a.msg)}</div>` : ""}`;
 }
 
 // The merge button, as GitHub has it: the configured method, a confirmation, and an override for unmet rules.
@@ -1856,6 +1870,18 @@ document.addEventListener("click", async (ev) => {
       // GitHub takes the update and does it a moment later: fetched again straight away, it would still look behind.
       try { await api("/api/update", { task: r.task, n: r.pr }); await new Promise((ok) => setTimeout(ok, 3000)); } catch (e) { S.updateMsg = { key: `${r.task}/${r.pr}`, text: e.message }; }
       S.prAt = 0; await tick(); break; // fetch it again: up to date now, or still behind
+    }
+    case "approve-ask": if (S.approve) { S.approve.confirm = true; S.approve.at = Date.now(); S.approve.msg = null; renderApprove(r); } break;
+    case "approve-cancel": if (S.approve) { S.approve.confirm = false; renderApprove(r); } break;
+    case "approve-go": {
+      // Confirm takes Approve's place: a tap there in the first moment is the same double tap, not a decision.
+      const a = S.approve; // this pull request's: another may be on the page by the time GitHub answers
+      if (!a || a.busy || Date.now() - a.at < 600) break;
+      a.busy = true; renderApprove(r);
+      try { await api("/api/approve", { task: r.task, n: r.pr, oid: b.closest("#approvebox")?.dataset.oid }); a.confirm = false; S.prAt = 0; } // fetch it again: approved now, the button gone
+      catch (e) { a.confirm = false; a.msg = e.message; }
+      a.busy = false;
+      await tick(); if (S.approve === a) renderApprove(route() ?? r); break;
     }
     case "merge-go": case "ready": case "auto-go": case "auto-off": {
       S.merge.busy = true; renderMerge(r);
@@ -2328,7 +2354,7 @@ function routed() {
   for (const a of S.attach) { if (box) box.value = unmark(box.value, a.mark); if (S.boxes.chat) S.boxes.chat = unmark(S.boxes.chat, a.mark); }
   const kind = route() ? (route().task === ":shells" ? "shell" : "chat") : null, was = S.term ? "shell" : "chat"; // S.term: still the view left
   if (box && kind && kind !== was) { S.boxes[was] = box.value.replaceAll(ZW, ""); box.value = S.boxes[kind] ?? ""; delete S.boxes[kind]; }
-  S.prDrawn = S.issueDrawn = S.fileDrawn = S.prShown = S.issueShown = null; if (route()?.task && route().task !== ":shells") markSeen(route().task); S.attach.forEach((a) => URL.revokeObjectURL(a.url)); S.attach = []; S.chat = arrived(); S.screen = ""; S.err = null; S.chatHtml = null; S.term = route()?.task === ":shells"; render();
+  S.prDrawn = S.issueDrawn = S.fileDrawn = S.prShown = S.issueShown = null; if (!S.approve?.busy) S.approve = null; if (route()?.task && route().task !== ":shells") markSeen(route().task); S.attach.forEach((a) => URL.revokeObjectURL(a.url)); S.attach = []; S.chat = arrived(); S.screen = ""; S.err = null; S.chatHtml = null; S.term = route()?.task === ":shells"; render();
   // Somewhere else now: drawn even while the box has the keyboard, which only holds off the polls' redraws (a tap on
   // Shells, a task or a tab doesn't take the keyboard away on a phone). The box's text goes with it (see above).
   if (typing()) renderChat();
