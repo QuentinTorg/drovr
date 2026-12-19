@@ -1092,7 +1092,9 @@ function historyHtml(r, role, turns) {
   }).join("");
   // Held messages where they will land, at the end of the chat: hollow and muted, since they have not gone yet,
   // with who they wait for and "send now" over each. Tap the text to take it back into the box and change it.
-  const held = (agent ? S.held[agent.terminal] ?? [] : []).map((text, n) => `<div class="who mine">⏸ waiting for ${esc(agent.role)} to finish</div>
+  // One that was tried and may have gone in (the computer could not tell) is not sent again by itself: it says so.
+  const unsent = !!agent && (S.unsent ?? []).includes(agent.terminal);
+  const held = (agent ? S.held[agent.terminal] ?? [] : []).map((text, n) => `<div class="who mine">${unsent ? `not sent to ${esc(agent.role)}, or sent and not confirmed: look at its chat before sending again` : `⏸ waiting for ${esc(agent.role)} to finish`}</div>
       <div class="bub mine held"><div class="heldbar"><button class="pill" data-act="held-send" data-n="${n}">send now</button><button class="pill" data-act="held-drop" data-n="${n}">×</button></div>
       <div data-act="held-edit" data-n="${n}">${esc(text)}</div></div>`).join("");
   // Messages on their way (see the outbox): shown at once where they will land, and one that failed says so, with
@@ -1772,7 +1774,7 @@ async function loadShells() {
 async function loadTasks() {
   try {
     const j = await api("/api/tasks");
-    S.tasks = j.tasks; S.orch = j.orchestrator; S.held = j.held; S.err = null;
+    S.tasks = j.tasks; S.orch = j.orchestrator; S.held = j.held; S.unsent = j.unsent; S.err = null;
     S.listed = true; // the task list has come: a task's agents are known (see the cursor in renderChat)
     // The first time on this phone, everything so far counts as seen; after that a new task is seen as it appears,
     // and it is the news after that which marks it. The task whose chat is open is seen as its news arrives.
