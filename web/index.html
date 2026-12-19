@@ -575,10 +575,15 @@ function renderList() {
       ${!S.tasks.length ? `<div class="empty">No tasks</div>` : ""}
       ${parked.length ? `<div class="group" style="color:var(--dim)"><span>Parked</span><span>${parked.length}</span></div>${sorted(parked).map((t) => taskRow(t, true)).join("")}` : ""}
     </div>`;
-  // Drawn every poll: drawing it afresh made a new scroller, which threw you back to the top mid-scroll.
-  // Left alone when nothing changed, and your place put back when something did. The place is the one kept as you
-  // scrolled (S.listTop), not read now: on a phone the list is hidden behind an open chat, and a hidden one reads 0.
-  if (html !== S.listHtml) $("#list").innerHTML = S.listHtml = html;
+  // Drawn every poll: left alone when nothing changed. When something did, only the rows from the first that differs
+  // are put in anew, into the scroller that is there (see redraw, by the chat): a fresh scroller ends the scroll of a
+  // finger that is on it. Your place is put back too: the one kept as you scrolled (S.listTop), not read now: on a
+  // phone the list is hidden behind an open chat, and a hidden one reads 0.
+  if (html !== S.listHtml) {
+    const fresh = document.createElement("template");
+    fresh.innerHTML = S.listHtml = html;
+    for (const [now, was] of redraw($("#list"), fresh.content, [".scroll"])) fill(was, now);
+  }
   const sc = $("#list .scroll");
   if (sc && sc.offsetParent && sc.scrollTop !== (S.listTop ?? 0)) sc.scrollTop = S.listTop ?? 0;
 }
@@ -1124,15 +1129,19 @@ function redraw(el, from, keep) {
   for (const c of [...from.children].reverse()) next = stay.get(c) ?? el.insertBefore(c, next);
   return stay;
 }
-// A chat's messages: those a look left as they were stay in the page. The ones gone from the top go (a chat keeps only
-// its newest turns), and from the first that differs on they are put in anew.
+// A chat's messages, or the list's rows: those a look left as they were stay in the page, so a finger, a tap or a
+// selection on one goes on. The ones gone from the top go (a chat keeps only its newest turns); then, between those
+// that are the same from the start and those that are the same from the end, the rest are put in anew.
 function fill(el, from) {
   const now = [...from.children];
-  while (el.firstElementChild && !el.firstElementChild.isEqualNode(now[0] ?? null)) el.firstElementChild.remove();
-  let n = 0;
-  while (n < el.children.length && el.children[n].isEqualNode(now[n] ?? null)) n++;
-  while (el.children.length > n) el.lastElementChild.remove();
-  el.append(...now.slice(n));
+  const first = [...el.children].findIndex((c) => c.isEqualNode(now[0] ?? null));
+  for (let i = 0; i < first; i++) el.firstElementChild.remove();
+  let head = 0, tail = 0;
+  while (head < el.children.length && head < now.length && el.children[head].isEqualNode(now[head])) head++;
+  while (tail < el.children.length - head && tail < now.length - head && el.children[el.children.length - 1 - tail].isEqualNode(now[now.length - 1 - tail])) tail++;
+  const end = el.children[el.children.length - tail] ?? null; // the first of those kept at the end
+  while (el.children.length > head + tail) el.children[head].remove();
+  for (const c of now.slice(head, now.length - tail)) el.insertBefore(c, end);
 }
 // The message at the top of the chat's window, and how far down the window it starts (less than 0: above its edge).
 function reading(sc) {
