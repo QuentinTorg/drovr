@@ -828,6 +828,8 @@ def cmd_adopt(a):
 
         def change(t):
             t["agents"] = [x for x in t["agents"] if x["role"] != a.role] + [agent]
+            if a.role == "reviewer":
+                t.pop("reviewing", None)  # a session of the person's own: not yet told how drovr's reviewers report
             t.pop("parked", None)
             st = t.get("status") or {}
             if ENDED in st.get("ask", ""):  # what it waited for before it was lost
@@ -900,7 +902,8 @@ def heard_from(task, to, src):
 # it by this name). A review loop sends every finding to the author, who fixes every one, and each fix is more to
 # review: work grows past what was asked. What is under this heading stays on the task for the person instead.
 ASIDE = "Not for this change"
-ASIDE_AT = re.compile(r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?[*_]{0,2}" + ASIDE + r"[*_]{0,2}:?[*_]{0,2}[ \t]*$")
+ASIDE_AT = re.compile(r"(?i)^ {0,3}(#{1,6}[ \t]*)?[*_]{0,2}" + ASIDE + r"[*_]{0,2}:?[*_]{0,2}[ \t]*$")
+KEPT = re.compile(r" Review notes kept aside: \d+\.$")  # drovr's own end to a status summary, while a task has any
 
 
 def reviewing():
@@ -909,12 +912,24 @@ def reviewing():
 
 
 def set_aside(task, reply):
-    """A reviewer's reply without what it put under the ASIDE heading; that part is kept on the task (once, however
-    often the reply is passed on) and, if there is any, a line saying so is printed."""
-    at = ASIDE_AT.search(reply)
-    if not at:
+    """A reviewer's reply without what it put under the ASIDE heading; that part, up to the next heading
+    not inside it, is kept on the task (once, however often the reply is passed on) and, if there is any, a line
+    saying so is printed. A heading inside a code block is text, not a heading."""
+    lines, fenced, at = reply.replace("\r\n", "\n").split("\n"), False, None
+    for i, line in enumerate(lines):
+        if re.match(r" {0,3}(```|~~~)", line):
+            fenced = not fenced
+        elif not fenced and at is None and ASIDE_AT.match(line):
+            at, level = i, len((ASIDE_AT.match(line).group(1) or "").strip()) or 7
+        elif not fenced and at is not None and (
+                0 < len((re.match(r" {0,3}(#{1,6})[ \t]", line) or [0, ""])[1]) <= level
+                or level == 7 and re.match(r" {0,3}\*\*[^*]+\*\*:?\s*$", line)):
+            break  # the next heading that isn't inside it: said last, but a second pull request's findings may follow
+    else:
+        i = len(lines)
+    if at is None:
         return reply
-    aside = reply[at.end():].strip()
+    aside = "\n".join(lines[at + 1:i]).strip()
     if aside:
         def keep(t):
             kept = t.setdefault("aside", [])
@@ -922,7 +937,7 @@ def set_aside(task, reply):
                 t["aside"] = (kept + [{"ts": now(), "text": aside}])[-30:]
         update(task["id"], keep)
         print(f"{task['id']}: kept for the person, not sent on: what the reviewer put under \"{ASIDE}\" (`drovr aside {task['id']}`)")
-    return reply[:at.start()].rstrip()
+    return "\n".join(lines[:at] + lines[i:]).strip()
 
 
 def cmd_aside(a):
@@ -1304,7 +1319,8 @@ def next_status(task, turns, states="", final=True, force=False):
     parts = ["GUIDANCE FROM THE PERSON:\n" + guidance(task, everything=False)]
     if prev:
         parts.append("PREVIOUS STATUS (update it; drop what no longer holds): " + json.dumps(
-            {k: prev.get(k, [] if k == "reviews" else "") for k in ("ask", "next", "summary", "reviews")}))
+            {k: KEPT.sub("", prev[k]) if k == "summary" and k in prev else prev.get(k, [] if k == "reviews" else "")
+             for k in ("ask", "next", "summary", "reviews")}))
     if states:
         parts.append("AGENTS RIGHT NOW: " + states)
     if task.get("prs"):  # from GitHub, so a merge the chat never mentions is still known
@@ -1328,6 +1344,8 @@ def next_status(task, turns, states="", final=True, force=False):
     for t in new:
         upto[t["role"]] = max(upto.get(t["role"], ""), t["ts"])
     heard = any(" from the person: " in line for t in new for line in t["lines"])
+    if task.get("aside"):  # where the person reads: nothing else tells them a review held something back
+        status["summary"] = f"{status['summary'].rstrip()} Review notes kept aside: {len(task['aside'])}."
     return {**status, "updated": now(), "upto": upto, "states": states, "heard": heard}
 
 
@@ -2313,8 +2331,9 @@ def cmd_send(a):
         heard, handed = heard_from(task, a.role, a.forward)
         if a.forward == "reviewer":
             said = set_aside(task, said)
-            if not said:
-                sys.exit(f"drovr: the {a.forward}'s reply has nothing that has to change; nothing sent")
+            if not said:  # not a failure: the step is done, and there was nothing for the author in it
+                print(f"{a.task}: the {a.forward}'s reply has nothing that has to change; nothing sent to the {a.role}")
+                return
         told = a.role == "reviewer" and not task.get("reviewing")  # a reviewer not yet told how to report
         if told:
             noted = handed
