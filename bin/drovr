@@ -828,6 +828,8 @@ def cmd_adopt(a):
 
         def change(t):
             t["agents"] = [x for x in t["agents"] if x["role"] != a.role] + [agent]
+            if a.role == "reviewer":
+                t.pop("reviewing", None)  # a session of the person's own: not yet told how drovr's reviewers report
             t.pop("parked", None)
             st = t.get("status") or {}
             if ENDED in st.get("ask", ""):  # what it waited for before it was lost
@@ -896,13 +898,79 @@ def heard_from(task, to, src):
     return said, lambda: update(task["id"], lambda t: t.setdefault("heard", {}).update({key: now}))
 
 
+# The heading a reviewer puts last, over what it would raise but the change doesn't need (prompts/reviewer.md asks for
+# it by this name). A review loop sends every finding to the author, who fixes every one, and each fix is more to
+# review: work grows past what was asked. What is under this heading stays on the task for the person instead.
+ASIDE = "Not for this change"
+ASIDE_AT = re.compile(r"(?i)^ {0,3}(?:#{1,6}[ \t]*)?[*_]{0,2}" + ASIDE + r"[*_]{0,2}:?[*_]{0,2}[ \t]*$")
+KEPT = re.compile(r" Review notes kept aside: \d+\.$")  # drovr's own end to a status summary, while a task has any
+
+
+def reviewing():
+    """What every reviewer is told once about how to report, with its brief or its first work to review."""
+    return (PROMPTS / "reviewer.md").read_text().strip()
+
+
+def kept_note(summary, n):
+    """A status summary ending with how many review notes the task holds: where the person reads, and nothing else
+    tells them a review held something back."""
+    return f"{KEPT.sub('', summary).rstrip()} Review notes kept aside: {n}.".lstrip()
+
+
+def set_aside(task, reply):
+    """A reviewer's reply without what it put under an ASIDE heading; those parts are kept on the task (once, however
+    often the reply is passed on) and, if there are any, a line saying so is printed.
+
+    A kept part is the list directly under the heading, and nothing else: its items (of one kind, bullets or
+    numbers), what is indented under them, and the blank lines between. It is said to come last, but a second pull
+    request's findings may follow under a heading of any shape, so this goes by what the part is and not by what a
+    heading looks like: whatever is not that list goes to the author. Inside a code block the heading is text."""
+    sent, aside, fence = [], [], None
+    part = kind = None  # in a kept part: "start" until its list begins, then "list"; and the list's kind of marker
+    for line in reply.replace("\r\n", "\n").split("\n"):
+        item = not re.fullmatch(r"[-*_ \t]+", line) and re.match(r" {0,3}(?:([-*+])|\d+[.)])[ \t]", line)  # not a rule
+        if part == "start" and line.strip():
+            part, kind = ("list", bool(item.group(1))) if item else (None, None)
+        elif part == "list" and line.strip() and not line.startswith(("  ", "\t")) and not (item and bool(item.group(1)) == kind):
+            part = None
+        if not part:
+            mark = re.match(r" {0,3}(`{3,}|~{3,})[^`]*$", line)  # not code written within one line
+            if mark and not fence:
+                fence = mark.group(1)
+            elif mark and mark.group(1)[0] == fence[0] and len(mark.group(1)) >= len(fence):
+                fence = None
+            elif not fence and ASIDE_AT.match(line):
+                part = "start"
+                continue
+        (aside if part else sent).append(line)
+    aside = "\n".join(aside).strip()
+    if aside:
+        def keep(t):
+            kept = t.setdefault("aside", [])
+            if all(k["text"] != aside for k in kept):
+                t["aside"] = (kept + [{"ts": now(), "text": aside}])[-30:]
+            if t.get("status"):
+                t["status"]["summary"] = kept_note(t["status"].get("summary") or "", len(t["aside"]))
+        update(task["id"], keep)
+        print(f"{task['id']}: kept for the person, not sent on: what the reviewer put under \"{ASIDE}\" (`drovr aside {task['id']}`)")
+    return "\n".join(sent).strip()
+
+
+def cmd_aside(a):
+    kept = load(a.task).get("aside") or []
+    print(json.dumps(kept) if a.json else "\n\n".join(f"{k['ts']}\n{k['text']}" for k in kept) or "nothing kept")
+
+
 def cmd_add(a):
     task = load(a.task)
     prompt, sent = a.prompt, lambda: None
     if a.role == "reviewer":  # it starts knowing what the person asked for, not only what its brief says
         said, sent = heard_from(task, "reviewer", "author")
-        prompt = "\n\n".join(x for x in (prompt, said) if x) or None
+        # How to report goes with a brief; a reviewer started with none gets it with its first work (cmd_send).
+        prompt = "\n\n".join(x for x in (prompt, (prompt or said) and reviewing(), said) if x) or None
     start_agent(task, a.role, prompt, a.model, kind=a.agent, effort=a.effort)
+    if a.role == "reviewer":
+        update(task["id"], lambda t: t.update(reviewing=bool(prompt)))
     sent()
     print(f"{a.task}: {a.role} started")
 
@@ -1267,7 +1335,8 @@ def next_status(task, turns, states="", final=True, force=False):
     parts = ["GUIDANCE FROM THE PERSON:\n" + guidance(task, everything=False)]
     if prev:
         parts.append("PREVIOUS STATUS (update it; drop what no longer holds): " + json.dumps(
-            {k: prev.get(k, [] if k == "reviews" else "") for k in ("ask", "next", "summary", "reviews")}))
+            {k: KEPT.sub("", prev[k]) if k == "summary" and k in prev else prev.get(k, [] if k == "reviews" else "")
+             for k in ("ask", "next", "summary", "reviews")}))
     if states:
         parts.append("AGENTS RIGHT NOW: " + states)
     if task.get("prs"):  # from GitHub, so a merge the chat never mentions is still known
@@ -1291,6 +1360,8 @@ def next_status(task, turns, states="", final=True, force=False):
     for t in new:
         upto[t["role"]] = max(upto.get(t["role"], ""), t["ts"])
     heard = any(" from the person: " in line for t in new for line in t["lines"])
+    if task.get("aside"):  # where the person reads: nothing else tells them a review held something back
+        status["summary"] = kept_note(status["summary"], len(task["aside"]))
     return {**status, "updated": now(), "upto": upto, "states": states, "heard": heard}
 
 
@@ -2274,7 +2345,22 @@ def cmd_send(a):
         # With it, what the person told that agent since its work was last handed to this one: the two then work to
         # the same goal as it now stands (see person_said).
         heard, handed = heard_from(task, a.role, a.forward)
-        parts += [heard, said]
+        if a.forward == "reviewer":
+            said = set_aside(task, said)
+            if not said:
+                # Not a failure, but no agent moves on it either: it comes to the person as what it is, a review
+                # with nothing left, rather than as a step that reached nobody.
+                def passed(t):
+                    if t.get("status") and not t["status"].get("flagged"):  # a flag is already with them, and says more
+                        t["status"].update(next="you", handed=False, updated=now(), ask="Review has nothing left to change; decide what next")
+                update(task["id"], passed)
+                print(f"{a.task}: the {a.forward}'s reply has nothing that has to change; nothing sent to the {a.role}. It is with the person now.")
+                return
+        told = a.role == "reviewer" and not task.get("reviewing")  # a reviewer not yet told how to report
+        if told:
+            noted = handed
+            handed = lambda: (noted(), update(task["id"], lambda t: t.update(reviewing=True)))
+        parts += [reviewing() if told else "", heard, said]
     message = "\n\n".join(x.strip() for x in parts if x and x.strip())
     if not message:
         sys.exit("drovr: nothing to send")
@@ -2519,6 +2605,8 @@ def cmd_show(a):
     for p in t.get("prs") or []:
         print(f"#{p['number']} {p['state']}" + (f", {p['wait']}" if p["wait"] else "") + f"  {p['url']}")
     print("\nagents: " + (", ".join(f"{x['role']} ({'ended' if x.get('ended') else x['terminal']})" for x in t["agents"]) or "none"))
+    if t.get("aside"):
+        print(f"kept from review, not sent to the author: {len(t['aside'])} (`drovr aside {t['id']}`)")
 
 
 # ---------- pull requests ----------
@@ -3463,6 +3551,8 @@ def main():
 
     s = sub.add_parser("ls", help="tasks by repo with what each needs"); s.add_argument("--json", action="store_true"); s.set_defaults(fn=cmd_ls)
     s = sub.add_parser("show", help="one task's summary"); s.add_argument("task"); s.set_defaults(fn=cmd_show)
+    s = sub.add_parser("aside", help="what a task's reviewer raised that its change didn't need: kept for the person, not sent to the author")
+    s.add_argument("task"); s.add_argument("--json", action="store_true"); s.set_defaults(fn=cmd_aside)
     s = sub.add_parser("status", help="refresh one task's status from its agents' chat"); s.add_argument("task")
     s.add_argument("--settle", action="store_true", help=argparse.SUPPRESS)
     s.add_argument("--force", action="store_true", help="look again even if nothing new was said"); s.set_defaults(fn=cmd_status)
