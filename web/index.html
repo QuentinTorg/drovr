@@ -565,7 +565,7 @@ function renderList() {
         <span style="font-size:12px;color:var(--dim)">${o.live ? esc(o.state ?? "") : "not running"}</span></button>
       ${shellBtn(S.shells.find((m) => !m.on) ?? { on: null })}
     </div>
-    ${S.shells.filter((m) => m.on).map((m) => `<div class="bar launch" style="padding-top:0"><span class="mname">${esc(m.on)}</span><span style="flex:1"></span>${shellBtn(m)}</div>`).join("")}
+    ${S.shells.filter((m) => m.on).map((m) => `<div class="bar launch"><span class="mname">${esc(m.on)}</span><span style="flex:1"></span>${shellBtn(m)}</div>`).join("")}
     <div class="bar">sort <button class="pill ${S.sort === "status" ? "on" : ""}" data-act="sort" data-sort="status">status</button>
       <button class="pill ${S.sort === "repo" ? "on" : ""}" data-act="sort" data-sort="repo">repo</button></div>
     ${[S.err, S.actErr].filter(Boolean).map((x) => `<div class="err">${esc(x)}</div>`).join("")}
