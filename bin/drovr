@@ -921,21 +921,15 @@ def set_aside(task, reply):
     """A reviewer's reply without what it put under an ASIDE heading; those parts are kept on the task (once, however
     often the reply is passed on) and, if there are any, a line saying so is printed.
 
-    A kept part is what stands directly under the heading: a paragraph, a list, or a paragraph and then a list. It is
-    said to come last, but a second pull request's findings may follow under a heading of any shape, so this goes by
-    what the part is and not by what a heading looks like: whatever else follows goes to the author. Inside a code
-    block the heading is text."""
+    A kept part is the list directly under the heading, and nothing else: its items (of one kind, bullets or
+    numbers), what is indented under them, and the blank lines between. It is said to come last, but a second pull
+    request's findings may follow under a heading of any shape, so this goes by what the part is and not by what a
+    heading looks like: whatever is not that list goes to the author. Inside a code block the heading is text."""
     sent, aside, fence = [], [], None
-    part = kind = None  # in a kept part: "start", "text" or "list"; and that list's kind of marker
+    part = kind = None  # in a kept part: "start" until its list begins, then "list"; and the list's kind of marker
     for line in reply.replace("\r\n", "\n").split("\n"):
-        item = re.match(r" {0,3}(?:([-*+])|\d+[.)])[ \t]", line)
+        item = not re.fullmatch(r"[-*_ \t]+", line) and re.match(r" {0,3}(?:([-*+])|\d+[.)])[ \t]", line)  # not a rule
         if part == "start" and line.strip():
-            part, kind = ("list", bool(item.group(1))) if item else ("text", None)
-        elif part == "text" and not line.strip():
-            part = "after"  # a list may still follow the paragraph
-        elif part == "text" and re.match(r" {0,3}#{1,6}[ \t]", line):
-            part = None  # a heading written straight under the paragraph, with no line between
-        elif part == "after" and line.strip():
             part, kind = ("list", bool(item.group(1))) if item else (None, None)
         elif part == "list" and line.strip() and not line.startswith(("  ", "\t")) and not (item and bool(item.group(1)) == kind):
             part = None
