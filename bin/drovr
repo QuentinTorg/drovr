@@ -896,13 +896,50 @@ def heard_from(task, to, src):
     return said, lambda: update(task["id"], lambda t: t.setdefault("heard", {}).update({key: now}))
 
 
+# The heading a reviewer puts last, over what it would raise but the change doesn't need (prompts/reviewer.md asks for
+# it by this name). A review loop sends every finding to the author, who fixes every one, and each fix is more to
+# review: work grows past what was asked. What is under this heading stays on the task for the person instead.
+ASIDE = "Not for this change"
+ASIDE_AT = re.compile(r"(?im)^[ \t]*(?:#{1,6}[ \t]*)?[*_]{0,2}" + ASIDE + r"[*_]{0,2}:?[*_]{0,2}[ \t]*$")
+
+
+def reviewing():
+    """What every reviewer is told once about how to report, with its brief or its first work to review."""
+    return (PROMPTS / "reviewer.md").read_text().strip()
+
+
+def set_aside(task, reply):
+    """A reviewer's reply without what it put under the ASIDE heading; that part is kept on the task (once, however
+    often the reply is passed on) and, if there is any, a line saying so is printed."""
+    at = ASIDE_AT.search(reply)
+    if not at:
+        return reply
+    aside = reply[at.end():].strip()
+    if aside:
+        def keep(t):
+            kept = t.setdefault("aside", [])
+            if all(k["text"] != aside for k in kept):
+                t["aside"] = (kept + [{"ts": now(), "text": aside}])[-30:]
+        update(task["id"], keep)
+        print(f"{task['id']}: kept for the person, not sent on: what the reviewer put under \"{ASIDE}\" (`drovr aside {task['id']}`)")
+    return reply[:at.start()].rstrip()
+
+
+def cmd_aside(a):
+    kept = load(a.task).get("aside") or []
+    print(json.dumps(kept) if a.json else "\n\n".join(f"{k['ts']}\n{k['text']}" for k in kept) or "nothing kept")
+
+
 def cmd_add(a):
     task = load(a.task)
     prompt, sent = a.prompt, lambda: None
     if a.role == "reviewer":  # it starts knowing what the person asked for, not only what its brief says
         said, sent = heard_from(task, "reviewer", "author")
-        prompt = "\n\n".join(x for x in (prompt, said) if x) or None
+        # How to report goes with a brief; a reviewer started with none gets it with its first work (cmd_send).
+        prompt = "\n\n".join(x for x in (prompt, (prompt or said) and reviewing(), said) if x) or None
     start_agent(task, a.role, prompt, a.model, kind=a.agent, effort=a.effort)
+    if a.role == "reviewer":
+        update(task["id"], lambda t: t.update(reviewing=bool(prompt)))
     sent()
     print(f"{a.task}: {a.role} started")
 
@@ -2274,7 +2311,15 @@ def cmd_send(a):
         # With it, what the person told that agent since its work was last handed to this one: the two then work to
         # the same goal as it now stands (see person_said).
         heard, handed = heard_from(task, a.role, a.forward)
-        parts += [heard, said]
+        if a.forward == "reviewer":
+            said = set_aside(task, said)
+            if not said:
+                sys.exit(f"drovr: the {a.forward}'s reply has nothing that has to change; nothing sent")
+        told = a.role == "reviewer" and not task.get("reviewing")  # a reviewer not yet told how to report
+        if told:
+            noted = handed
+            handed = lambda: (noted(), update(task["id"], lambda t: t.update(reviewing=True)))
+        parts += [reviewing() if told else "", heard, said]
     message = "\n\n".join(x.strip() for x in parts if x and x.strip())
     if not message:
         sys.exit("drovr: nothing to send")
@@ -2519,6 +2564,8 @@ def cmd_show(a):
     for p in t.get("prs") or []:
         print(f"#{p['number']} {p['state']}" + (f", {p['wait']}" if p["wait"] else "") + f"  {p['url']}")
     print("\nagents: " + (", ".join(f"{x['role']} ({'ended' if x.get('ended') else x['terminal']})" for x in t["agents"]) or "none"))
+    if t.get("aside"):
+        print(f"kept from review, not sent to the author: {len(t['aside'])} (`drovr aside {t['id']}`)")
 
 
 # ---------- pull requests ----------
@@ -3463,6 +3510,8 @@ def main():
 
     s = sub.add_parser("ls", help="tasks by repo with what each needs"); s.add_argument("--json", action="store_true"); s.set_defaults(fn=cmd_ls)
     s = sub.add_parser("show", help="one task's summary"); s.add_argument("task"); s.set_defaults(fn=cmd_show)
+    s = sub.add_parser("aside", help="what a task's reviewer raised that its change didn't need: kept for the person, not sent to the author")
+    s.add_argument("task"); s.add_argument("--json", action="store_true"); s.set_defaults(fn=cmd_aside)
     s = sub.add_parser("status", help="refresh one task's status from its agents' chat"); s.add_argument("task")
     s.add_argument("--settle", action="store_true", help=argparse.SUPPRESS)
     s.add_argument("--force", action="store_true", help="look again even if nothing new was said"); s.set_defaults(fn=cmd_status)

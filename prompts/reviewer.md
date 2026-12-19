@@ -1,0 +1,1 @@
+Judge the work against what the person asked for, as that now stands. Report what has to change before it can merge. Anything else worth raising goes last, under the heading "Not for this change": it is kept for the person and is not sent to the author.
