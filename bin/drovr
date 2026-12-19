@@ -926,7 +926,7 @@ def set_aside(task, reply):
     heading."""
     sent, aside, inside, fence = [], [], False, None
     for line in reply.replace("\r\n", "\n").split("\n"):
-        mark = re.match(r" {0,3}(`{3,}|~{3,})", line)
+        mark = re.match(r" {0,3}(`{3,}|~{3,})[^`]*$", line)  # not code written within one line
         if mark and not fence:
             fence = mark.group(1)
         elif mark and mark.group(1)[0] == fence[0] and len(mark.group(1)) >= len(fence):
@@ -934,8 +934,8 @@ def set_aside(task, reply):
         elif not fence and ASIDE_AT.match(line):
             inside = True
             continue
-        elif not fence and inside and re.match(r" {0,3}(#{1,6}[ \t]|[*_]{2}[^*_]+[*_]{2}:?\s*$|[^\s\-*+>|\d].{0,60}:\s*$)", line):
-            inside = False  # a "#" heading, a line all in bold, or a short label ending in a colon
+        elif not fence and inside and re.match(r" {0,3}(?:\d+[.)][ \t]+)?(?:#{1,6}[ \t]|\*\*|__|[^\s\-*+>|\d].{0,60}:\s*$)", line):
+            inside = False  # a "#" heading, a line opening in bold, or a short label ending in a colon; numbered or not
         (aside if inside else sent).append(line)
     aside = "\n".join(aside).strip()
     if aside:
@@ -2345,7 +2345,7 @@ def cmd_send(a):
                 # Not a failure, but no agent moves on it either: it comes to the person as what it is, a review
                 # with nothing left, rather than as a step that reached nobody.
                 def passed(t):
-                    if t.get("status"):
+                    if t.get("status") and not t["status"].get("flagged"):  # a flag is already with them, and says more
                         t["status"].update(next="you", handed=False, updated=now(), ask="Review has nothing left to change; decide what next")
                 update(task["id"], passed)
                 print(f"{a.task}: the {a.forward}'s reply has nothing that has to change; nothing sent to the {a.role}. It is with the person now.")
