@@ -1169,7 +1169,7 @@ export default class Tasks extends View {
       .child(h_flex().px(12).py(7).gap(8).items_center().bg(c.chrome).border_b_1().border_color(c.border).text_size(12.5).text_color(c.muted)
         .child(div().font_semibold().text_color(c.foreground).child(who)).child(div().child(ago(at))))
       .child(div().px(14).py(10).child(body.trim()
-        ? this.ctrlLinks(TextView.markdown(`${id}-md`, mdLinked(body, ownPrs)).selectable(true), (u, cx) => openLink(u, cx, on, prs))
+        ? this.ctrlLinks(`${id}-md`, TextView.markdown(`${id}-md`, mdLinked(body, ownPrs)).selectable(true), (u, cx) => openLink(u, cx, on, prs))
         : div().text_color(c.dim).child("No description")));
     // A label filled with its own colour, its text dark or light by how bright that is (as the phone page's labelChip),
     // so a white or a black label still reads on any theme.
@@ -1516,7 +1516,7 @@ export default class Tasks extends View {
           .child(div().flex_none().px(6).py(1).rounded(6).bg(c.raised).font_family("monospace").text_size(12).text_color(c.accent).child(d.headRefName)))
         .child(this.address(d.url ?? url)))
       .when(!!d.body, (el) => el.child(card("pr-desc", div().px(14).py(10)
-        .child(this.ctrlLinks(TextView.markdown("pr-desc-md", mdLinked(d.body, prs ?? [])).selectable(true), (u, cx) => openLink(u, cx, on, prs))),
+        .child(this.ctrlLinks("pr-desc-md", TextView.markdown("pr-desc-md", mdLinked(d.body, prs ?? [])).selectable(true), (u, cx) => openLink(u, cx, on, prs))),
         div().font_semibold().text_color(c.foreground).child(d.author?.login ?? ""))))
       .when(d.state === "OPEN", (el) => el.child(card("pr-status", v_flex()
         .child(status(!checks.length ? ["none", "No checks"] : failed ? ["bad", "Checks failing", `${failed} failing${running ? `, ${running} running` : ""}`]
@@ -1656,7 +1656,7 @@ export default class Tasks extends View {
       this.linked = Date.now(); cx.stop_propagation();
       if (browser) { this.awayAt = Date.now(); openUrl(url, cx); } else beside(t, url, cx);
     };
-    const links = (t, view) => this.ctrlLinks(view, (url, cx) => follow(t, url, cx), (url, cx) => follow(t, url, cx, true));
+    const links = (t, id, text) => this.ctrlLinks(id, TextView.markdown(id, text), (url, cx) => follow(t, url, cx), (url, cx) => follow(t, url, cx, true));
     const pr = (t, p) => div().id(`pr-${t.key}-${p.url}`).flex_none().cursor_pointer().text_size(12)
       .text_color(prColor(p))
       .when(!OPEN(p), (el) => el.line_through())
@@ -1709,7 +1709,7 @@ export default class Tasks extends View {
       // can't be: there it is laid out in pieces, linking only the numbers that show; what follows the last is cut.
       // A number two of its repos share is left as text, as there is no telling which is meant.
       const lineOf = () => {
-        if (open) return links(t, TextView.markdown(`line-${t.key}`, linked(line, t.prs)));
+        if (open) return links(t, `line-${t.key}`, linked(line, t.prs));
         // Nearer to what really fits (5.8 px a character) than `seen`, which errs short so that no number goes missing.
         const fits = line.slice(0, Math.max(0, Math.floor(((this.width ?? 280) - 16 - 20) / 5.8)));
         const parts = [];
@@ -1776,7 +1776,7 @@ export default class Tasks extends View {
         .when((prs.length > 0 && (open || oneLine(t, prs))) || !!doneWord, (el) => el.child(h_flex().pl(16).gap_x(10).gap_y(2).flex_wrap().items_center()
           .children(prs.map((p) => pr(t, p))).when(!!doneWord, (x) => x.child(doneWord))))
         .when(open && !!s.summary, (el) => el.child(div().pl(16).pt(3).text_size(12).text_color(c.muted)
-          .child(links(t, TextView.markdown(`summary-${t.key}`, linked(s.summary, t.prs))))))
+          .child(links(t, `summary-${t.key}`, linked(s.summary, t.prs)))))
         // Its agents by role; a click on a running one goes to its terminal.
         .when(open, (el) => el.child(h_flex().pl(16).pt(3).gap(8).flex_wrap().text_size(11).text_color(c.dim)
           .when(!(t.agents ?? []).length, (x) => x.child("no agents"))
@@ -2257,6 +2257,7 @@ export default class Tasks extends View {
       const here = tabOnScreen() === this.view.tab;
       if (here && this.here === false) this.toDefault(cx);
       this.here = here;
+      if (!here && !this.view.popout) this.wasAway = true; // Herdr may not draw a tab that isn't shown at all: see renderView
       const at = shared(`drovr-focus:${this.view.tab}`);
       if (at && at !== this.focusAt) { this.focusAt = at; this.focusUntil = Date.now() + 2000; this.toEnd(3); }
       // A pull request asked to show beside this chat (a click on one in the task list, or a Ctrl-click in a terminal):
@@ -2641,8 +2642,8 @@ export default class Tasks extends View {
           if (!!this.turnsOrch !== orchChat) { [this.turns, this.otherTurns] = [this.otherTurns ?? [], this.turns]; this.turnsOrch = orchChat; } // the other chat
           if (JSON.stringify(turns) !== JSON.stringify(this.turns)) {
             // Follow new messages only if you were at the end (or this is the first look); reading back stays put.
-            if (!this.turns.length) this.toEnd(3);
-            else if (this.atBottom()) this.atEnd = false;
+            // Over a few checks: a long reply is laid out after it is first drawn, and one scroll would stop at its start.
+            if (!this.turns.length || this.atBottom()) this.toEnd(3);
             this.turns = turns;
           }
         }
@@ -2938,8 +2939,12 @@ export default class Tasks extends View {
 
   // A link in Markdown, opened by `open`; Ctrl-clicked (Cmd on a Mac) or middle-clicked, in the browser. A link reports
   // a click of any button, but not which, nor the keys held, so the press before it is read.
-  ctrlLinks(view, open, browser = openUrl) {
-    return div().on_mouse_down("left", (e) => { this.ctrlAt = withCtrl(e) ? Date.now() : 0; })
+  // Named, by the text's own id: Herdr knows an element that takes presses and has no name by where it comes in the
+  // drawing, and takes the text inside for a new one whenever that changes (a message before it drawn or no longer
+  // drawn). A text of more than 4 KB is then laid out again a few frames late: its box shrank to a line and grew
+  // back, moving everything under it, and at the end of a chat leaving the view that far above the end.
+  ctrlLinks(id, view, open, browser = openUrl) {
+    return div().id(`${id}-links`).on_mouse_down("left", (e) => { this.ctrlAt = withCtrl(e) ? Date.now() : 0; })
       .on_mouse_down("middle", () => { this.ctrlAt = Date.now(); })
       .child(view.on_link_click((url, cx) => {
         if (Date.now() - (this.ctrlAt ?? 0) < 2000) { this.ctrlAt = 0; browser(url, cx); } else open(url, cx);
@@ -2966,9 +2971,13 @@ export default class Tasks extends View {
     // not be re-rendered"). A focus change is one of those redraws, so a chat is drawn in full the moment it shows.
     // Its state (the box, the scroll, a pull request beside it) lives on the view, not in what is drawn.
     const seen = this.inSight();
-    // Back in view after messages came while away: settled at the end over the next few checks, as a fresh list's
-    // long messages finish laying out after the first frame.
-    if (seen && this.wasAway && !this.atEnd) this.settle = Math.max(this.settle ?? 0, 3);
+    // Back in view: every message is laid out afresh, a long one a few frames late. Each keeps its last height
+    // meanwhile, as one drawn again after being an empty box does (see the list). And if messages came while away, or
+    // the chat was at its end, it is settled at the end over the next few checks.
+    if (seen && this.wasAway) {
+      this.drawnWas = new Set();
+      if (!this.atEnd || this.anchor?.pinned) this.toEnd(3);
+    }
     this.wasAway = !seen;
     if (!seen) return div().size_full().bg(theme().background);
     // Measured so a change of its width keeps the bottom of the chat where it was (see keepBottom).
@@ -3134,7 +3143,7 @@ export default class Tasks extends View {
     const running = (a) => { const t = took(a); return !t || t.endsWith("s") && !t.includes("m") ? "" : ` for ${t.replace(/ \d+s$/, "")}`; };
     const gutter = (mark, color) => div().flex_none().w(sz(16)).text_color(color).child(mark);
     // A pull request's or issue's link opens beside the chat; with Ctrl held or a middle click, any link goes to the browser.
-    const mdOne = (id, text) => this.ctrlLinks(TextView.markdown(id, mdLinked(text, this.task?.prs)).selectable(true),
+    const mdOne = (id, text) => this.ctrlLinks(id, TextView.markdown(id, mdLinked(text, this.task?.prs)).selectable(true),
       (url, cx) => (SHOWN_LINK(url) ? this.showPR(url.replace(/\/$/, ""), cx) : openLink(url, cx, this.view.on ?? null, this.task?.prs)));
     // A Mermaid diagram (a ```mermaid block) drawn as a picture between the text around it (see diagram). Code blocks
     // are found in order, as the page does, so one quoted inside another block stays text.
@@ -3236,8 +3245,12 @@ export default class Tasks extends View {
         const press = this.presses;
         cx.timer.after(150, () => { if (press === this.presses && !this.typing && this.inSight()) this.input.focus(); });
       })
-      // A turn of the wheel shows what it brings into reach at once, not at the next check (see drawnNow).
-      .on_scroll_wheel((_e, cx) => cx.timer.after(30, (cx) => { if (this.bandNow() !== this.band) cx.notify(); }))
+      // A turn of the wheel shows what it brings into reach at once, not at the next check (see drawnNow). And one turned
+      // upward is the reader leaving the end: the scrolls to the end still to come (see toEnd) would take them back.
+      .on_scroll_wheel((e, cx) => {
+        if (e.delta.y > 0) this.settle = 0;
+        cx.timer.after(30, (cx) => { if (this.bandNow() !== this.band) cx.notify(); });
+      })
       // Typing while the keyboard is elsewhere in the chat (on selected text, say) goes into the box as well. Copy and
       // other shortcuts are left alone: only a key that types a character, without Ctrl, Alt or the system key.
       .on_key_down((e, cx) => {
