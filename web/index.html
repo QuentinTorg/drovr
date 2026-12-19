@@ -1770,6 +1770,19 @@ async function loadTasks() {
   } catch (e) { S.err = e.message; }
 }
 
+// A chat as its computer has it now; null from a look that the answer to a later one has overtaken. Looks overlap (the
+// one every few seconds, one after a send), and a slow answer can come in after a newer one: taken, it would put the
+// chat back to how it was, and with it what is known of which sent messages its log has (see landed).
+const looks = {}, answered = {};
+async function chatOf(key) {
+  const n = looks[key] = (looks[key] ?? 0) + 1;
+  const turns = await api(`/api/chat?task=${encodeURIComponent(key)}`);
+  if (n < (answered[key] ?? 0)) return null;
+  answered[key] = n;
+  S.chats[key] = turns; S.chatsAt[key] = Date.now();
+  landed(key, turns);
+  return turns;
+}
 async function loadChat() {
   const r = route();
   if (!r) return;
@@ -1779,17 +1792,15 @@ async function loadChat() {
   if (r.task === ":shells") return; // a shell has no chat, only its screen
   const key = chatKey(r); // the orchestrator's tab reads its own chat
   try {
-    const turns = await api(`/api/chat?task=${encodeURIComponent(key)}`);
-    S.chats[key] = turns; S.chatsAt[key] = Date.now();
-    landed(key, turns);
+    const turns = await chatOf(key);
+    if (!turns) return;
     for (const k of Object.keys(S.chats)) if (k !== "orchestrator" && k !== key && !S.tasks.some((t) => t.id === k)) { delete S.chats[k]; delete S.chatsAt[k]; } // closed tasks' chats
     // The chat a swipe or a tab would show next, when it is another one (a task's agents share theirs; the
     // orchestrator has its own): kept at hand, a little behind, so it is there at once.
     const other = key === "orchestrator" ? (r.task !== "orchestrator" ? r.task : null) : "orchestrator";
     if (other && Date.now() - (S.chatsAt[other] ?? 0) > 12000) {
-      S.chatsAt[other] = Date.now();
-      const asked = S.chatsAt[other];
-      api(`/api/chat?task=${encodeURIComponent(other)}`).then((x) => { if (S.chatsAt[other] === asked) S.chats[other] = x; }).catch(() => {}); // not over a newer look
+      S.chatsAt[other] = Date.now(); // asked now: not again while this is on its way
+      chatOf(other).catch(() => {});
     }
     const now = route();
     if (!now || key !== chatKey(now)) return;
