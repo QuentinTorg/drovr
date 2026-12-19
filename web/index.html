@@ -1995,14 +1995,17 @@ document.addEventListener("click", async (ev) => {
     }
     case "key": press(d.key); break; // in order with keys typed on the question
     case "held-send": case "held-drop": case "held-edit": {
-      const agent = chatAgents(r).find((a) => a.role === shownRole(r));
+      const agent = chatAgents(r).find((a) => a.role === shownRole(r)), at = S.boxAt;
       const n = Number(d.n), text = (S.held[agent.terminal] ?? [])[n];
       let taken = [];
       try { taken = (await api("/api/held", { task: r.task === "orchestrator" ? null : r.task, to: agent.terminal, n, text, send: d.act === "held-send" })).taken ?? []; }
       catch (e) { S.err = e.message; }
       // Back into the box only if it was still held: one sent meanwhile would otherwise go twice.
       if (d.act === "held-edit" && text != null && taken.includes(text)) { // after anything already there
-        const box = $("#box"); if (box) { box.value = box.value ? `${box.value}\n${text}` : text; grow(box); box.focus(); }
+        const box = $("#box"), was = keptText(at);
+        // Taking it back took a moment, and you may be elsewhere by now: then it waits where it was taken from.
+        if (S.boxAt !== at) keep(at, was ? `${was}\n${text}` : text);
+        else if (box) { box.value = box.value ? `${box.value}\n${text}` : text; grow(box); box.focus(); }
       }
       await tick(); break;
     }
@@ -2171,14 +2174,20 @@ document.addEventListener("click", (ev) => {
 let composing = false;
 document.addEventListener("compositionstart", (ev) => { if (ev.target.id === "box") composing = true; });
 document.addEventListener("compositionend", (ev) => { if (ev.target.id === "box") composing = false; });
+// You may be elsewhere by the time that wait is over (another task, a shell), the box showing what waits there. Then
+// the text is what was in this box as you left it, which routed notes here (not what waits for this place, which
+// another tab of the browser may have written), and left says so: a message's images were let go on leaving.
 async function boxText(always) {
   const box = $("#box");
-  if (!box) return "";
+  if (!box) return { text: "" };
   if (document.activeElement === box && (composing || (always && !window.matchMedia("(pointer: fine)").matches))) {
+    const taking = S.taking = { at: S.boxAt };
     box.blur();
     await new Promise((ok) => setTimeout(ok, 80));
+    S.taking = null;
+    if (taking.left != null) return { text: taking.left, left: true };
   }
-  return $("#box")?.value ?? "";
+  return { text: $("#box")?.value ?? "" };
 }
 
 // The outbox: what Send took, until the computer has it. One at a time, in the order sent; one that fails stays, said
@@ -2235,7 +2244,7 @@ document.addEventListener("submit", async (ev) => {
   if (ev.target.id === "sendform" && S.term) {
     const a = termAgent();
     if (!a) return;
-    const text = await boxText(false); // not for an empty line: that's a plain Enter, and the keyboard stays
+    const { text } = await boxText(false); // not for an empty line: that's a plain Enter, and the keyboard stays
     if (!text.trim()) return press("enter"); // an empty Send is a plain Enter
     try {
       await api("/api/run", { task: r.task === "orchestrator" ? null : r.task, to: a.terminal, text });
@@ -2255,13 +2264,8 @@ document.addEventListener("submit", async (ev) => {
     // blocked. The next message can be written and sent meanwhile; they go one at a time, in order.
     if (S.taking) return; // a second tap while the keyboard's text is still being read
     const hold = ev.submitter?.value, at = S.boxAt;
-    // A phone's keyboard is given a moment to let go of its text, and you may be in another task by then, its box
-    // showing what waits there. This message is the one that was in this box as you left (see routed; not what waits
-    // here, which another tab of the browser may have written), without its images: those were let go on leaving.
-    S.taking = { at };
-    const read = await boxText(true), left = S.taking.left;
-    const typed = (left ?? read).trim(), atts = left == null ? [...S.attach] : [];
-    S.taking = false;
+    const { text, left } = await boxText(true);
+    const typed = text.trim(), atts = left ? [] : [...S.attach];
     const agent = chatAgents(r).find((a) => a.role === shownRole(r));
     if ((!typed && !atts.length) || !agent) return;
     let shown = typed;
@@ -2272,7 +2276,7 @@ document.addEventListener("submit", async (ev) => {
       hold: hold ? hold === "wait" : agent.role === "orchestrator", state: "going" });
     const box = $("#box");
     // A phone's keyboard goes, for the chat to be read; at a real keyboard you go on typing, also after a click on Send.
-    if (left != null) unkeep(at, left);
+    if (left) unkeep(at, text);
     else if (box) {
       const mine = keptText(at) === S.boxSeen; // not another tab's newer words: those stay
       box.value = ""; grow(box);
@@ -2435,7 +2439,7 @@ function routed() {
   // written (see keepBox), and the box arrived at shows what waits there.
   const box = $("#box"), to = boxAt(route());
   const left = keepBox();
-  if (S.taking && S.taking.at === S.boxAt && to !== S.boxAt) S.taking.left ??= left ?? ""; // a Send under way from here (see the submit)
+  if (S.taking && S.taking.at === S.boxAt && to !== S.boxAt) S.taking.left ??= left ?? ""; // a Send under way from here (see boxText)
   for (const a of S.attach) if (box) box.value = unmark(box.value, a.mark);
   if (to !== S.boxAt) S.boxSeen = to ? keptText(to) : "";
   if (box && to && to !== S.boxAt) box.value = S.boxSeen;
