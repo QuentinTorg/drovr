@@ -1259,6 +1259,10 @@ function renderChat(leave = false) {
     if (kept) kept.focus({ preventScroll: true });
     else if (ask && (onAsk || !hadAsk && !focused && !draft.replaceAll(ZW, "").trim())) ask.focus({ preventScroll: true });
     else if (onAsk && box && window.matchMedia("(pointer: fine)").matches) box.focus({ preventScroll: true }); // answered: back to the box, but not a phone's keyboard
+    // Arriving in a chat (or at another of its tabs) with a mouse and a real keyboard: the cursor is in the box, as in
+    // the desktop panel, unless a question is showing. Never on a touch screen: its keyboard would come up over the chat.
+    else if (S.arrived && box && !ask && fine()) box.focus({ preventScroll: true });
+    if (box) S.arrived = false;
   }
   syncStream();
   if (S.term && S.jump && S.termEl) { S.termEl.scrollTop = S.termEl.scrollHeight; S.jump = false; }
@@ -2453,6 +2457,7 @@ function routed() {
   if (to !== S.boxAt) S.boxSeen = to ? keptText(to) : "";
   if (box && to && to !== S.boxAt) box.value = S.boxSeen;
   S.boxAt = to;
+  S.arrived = true; // for the cursor: see renderChat
   S.prDrawn = S.issueDrawn = S.fileDrawn = S.prShown = S.issueShown = null; if (!S.approve?.busy) S.approve = null; if (route()?.task && route().task !== ":shells") markSeen(route().task); S.attach.forEach((a) => URL.revokeObjectURL(a.url)); S.attach = []; S.chat = arrived(); S.screen = ""; S.err = null; S.chatHtml = null; S.term = route()?.task === ":shells"; render();
   // Somewhere else now: drawn even while the box has the keyboard, which only holds off the polls' redraws (a tap on
   // Shells, a task or a tab doesn't take the keyboard away on a phone). The box's text goes with it (see above).
@@ -2587,6 +2592,7 @@ setInterval(() => { if (!document.hidden && S.term) { syncStream(); loadScreen()
 document.addEventListener("visibilitychange", () => { syncStream(); if (!document.hidden) tick(); });
 S.term = route()?.task === ":shells"; // opened on a shell (a reload, a saved link): its terminal, as a switch to it gives
 S.boxAt = boxAt(route()); S.boxSeen = S.boxAt ? keptText(S.boxAt) : "";
+S.arrived = true; // opened on a chat: as on arriving in one
 tick();
 </script>
 </body>
