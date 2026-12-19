@@ -1770,6 +1770,19 @@ async function loadTasks() {
   } catch (e) { S.err = e.message; }
 }
 
+// A chat as its computer has it now; null from a look that the answer to a later one has overtaken. Looks overlap (the
+// one every few seconds, one after a send), and a slow answer can come in after a newer one: taken, it would put the
+// chat back to how it was, and with it what is known of which sent messages its log has (see landed).
+const looks = {}, answered = {};
+async function chatOf(key) {
+  const n = looks[key] = (looks[key] ?? 0) + 1;
+  const turns = await api(`/api/chat?task=${encodeURIComponent(key)}`);
+  if (n < (answered[key] ?? 0)) return null;
+  answered[key] = n;
+  S.chats[key] = turns; S.chatsAt[key] = Date.now();
+  landed(key, turns);
+  return turns;
+}
 async function loadChat() {
   const r = route();
   if (!r) return;
@@ -1779,16 +1792,15 @@ async function loadChat() {
   if (r.task === ":shells") return; // a shell has no chat, only its screen
   const key = chatKey(r); // the orchestrator's tab reads its own chat
   try {
-    const turns = await api(`/api/chat?task=${encodeURIComponent(key)}`);
-    S.chats[key] = turns; S.chatsAt[key] = Date.now();
+    const turns = await chatOf(key);
+    if (!turns) return;
     for (const k of Object.keys(S.chats)) if (k !== "orchestrator" && k !== key && !S.tasks.some((t) => t.id === k)) { delete S.chats[k]; delete S.chatsAt[k]; } // closed tasks' chats
     // The chat a swipe or a tab would show next, when it is another one (a task's agents share theirs; the
     // orchestrator has its own): kept at hand, a little behind, so it is there at once.
     const other = key === "orchestrator" ? (r.task !== "orchestrator" ? r.task : null) : "orchestrator";
     if (other && Date.now() - (S.chatsAt[other] ?? 0) > 12000) {
-      S.chatsAt[other] = Date.now();
-      const asked = S.chatsAt[other];
-      api(`/api/chat?task=${encodeURIComponent(other)}`).then((x) => { if (S.chatsAt[other] === asked) S.chats[other] = x; }).catch(() => {}); // not over a newer look
+      S.chatsAt[other] = Date.now(); // asked now: not again while this is on its way
+      chatOf(other).catch(() => {});
     }
     const now = route();
     if (!now || key !== chatKey(now)) return;
@@ -2206,6 +2218,51 @@ const lanes = new Set(); // terminals being sent to: each takes its own in order
 const outHtml = (o) => `<div class="out" data-out="${o.id}"><div class="who mine">${o.state === "failed" ? `<span class="bad">not sent: ${esc(o.err)}</span>` : o.state === "sent" ? "sent" : "sending…"}</div>
       <div class="bub mine held">${o.state === "failed" ? `<div class="heldbar"><button class="pill" data-act="out-retry" data-id="${o.id}">send again</button><button class="pill" data-act="out-edit" data-id="${o.id}">edit</button><button class="pill" data-act="out-drop" data-id="${o.id}">×</button></div>` : ""}
       <div>${esc(o.shown)}</div></div></div>`;
+// A message that has gone shows until the agent's log has it, as in the desktop panel: a working agent takes it in at
+// its next step, which can be minutes, and the chat is read from the log. Known as yours, to that agent, saying just
+// that, and not in its chat when it went (so a "yes" doesn't pass for an older one, or for the orchestrator's "yes, go
+// on" to another agent); ten minutes at most. Each message in the log accounts for one that went, the oldest first: of
+// two that say the same, the second shows until the log has a second.
+const flat = (x) => String(x ?? "").replace(/\s+/g, " ").trim();
+const sentIn = (o) => (o.role === "orchestrator" ? "orchestrator" : o.task); // the chat it will show in
+// Yours in a chat's log, each with a name of its own to know it by at the next look: its time, whom it is to, and
+// which of those it is (the log can give two one time). By what it is, not by where its time falls among the others.
+function yours(turns) {
+  const seen = new Map();
+  return turns.flatMap((t) => t.msgs).filter((m) => m.kind === "to" && m.from === "person").map((m) => {
+    const k = `${m.ts} ${m.to}`, nth = (seen.get(k) ?? 0) + 1;
+    seen.set(k, nth);
+    return { m, id: `${k} ${nth}` };
+  });
+}
+const accounted = {}; // by chat: the ones in its log that a sent message has been matched to
+function landed(key, turns) {
+  const mine = yours(turns);
+  const used = accounted[key] = new Set([...(accounted[key] ?? [])].filter((id) => mine.some((x) => x.id === id))); // less those gone from the chat
+  const is = (o, m) => {
+    if (m.to !== o.role) return false;
+    let said = m.text;
+    // To the orchestrator from a task, the page's server names that task in front; from its own chat, nothing is.
+    if (o.role === "orchestrator" && o.task !== "orchestrator") {
+      const front = `About task ${o.task} (`, end = said.indexOf("): ", front.length);
+      if (!said.startsWith(front) || end < 0) return false;
+      said = said.slice(end + 3);
+    }
+    said = flat(said);
+    // With images, its words in their order: an image shows in a log as a placeholder, not its path, wherever it was
+    // put. One of images alone is the next of yours to that agent.
+    if (!o.atts.length) return said === o.parts[0];
+    let at = 0;
+    return o.parts.every((x) => (at = said.indexOf(x, at) + x.length) >= x.length);
+  };
+  for (const o of S.outbox.filter((x) => x.state === "sent" && sentIn(x) === key)) {
+    const hit = mine.find((x) => !o.had.has(x.id) && !used.has(x.id) && is(o, x.m));
+    if (!hit) continue;
+    used.add(hit.id);
+    S.outbox = S.outbox.filter((x) => x !== o);
+  }
+  S.outbox = S.outbox.filter((o) => o.state !== "sent" || Date.now() - o.at < 600000);
+}
 function pump() { for (const to of new Set(S.outbox.filter((x) => x.state === "going").map((x) => x.to))) lane(to); }
 async function lane(to) {
   if (lanes.has(to)) return;
@@ -2232,11 +2289,15 @@ async function lane(to) {
           `${at && all[at - 1] !== "\n" ? "\n" : ""}${paths[i]}${at + m.length < all.length && all[at + m.length] !== "\n" ? "\n" : ""}`);
       });
       text = [text.trim(), ...rest].filter(Boolean).join("\n");
-      await api("/api/send", { task: o.task === "orchestrator" ? null : o.task, to: o.to, text, hold: o.hold });
+      // Yours that its chat shows before this goes: its own will be another (see landed).
+      o.had = new Set(yours(S.chats[sentIn(o)] ?? []).map((x) => x.id));
+      const went = await api("/api/send", { task: o.task === "orchestrator" ? null : o.task, to: o.to, text, hold: o.hold });
       o.atts.forEach((a) => URL.revokeObjectURL(a.url));
-      o.state = "sent";
-      await tick().catch(() => {}); // the chat with it in, before its own copy here goes
-      S.outbox = S.outbox.filter((x) => x !== o);
+      o.state = "sent"; o.at = Date.now();
+      // Its words, around its images if it has any, to know it by in the log (see landed).
+      o.parts = o.atts.length ? o.typed.split(/\[image \d+\]/).map(flat).filter(Boolean) : [flat(o.typed)];
+      if (went.held) S.outbox = S.outbox.filter((x) => x !== o); // queued, it shows among those that wait
+      await tick().catch(() => {}); // the chat as it is now; its own copy here goes once that has it
     } catch (e) { o.state = "failed"; o.err = e.message; }
     // To the end only in the chat it was sent from: not pulled there from another, or from a pull request.
     const r = route(), shown = inChat(r) && r.task === o.task ? chatAgents(r).find((a) => a.role === shownRole(r)) : null;
