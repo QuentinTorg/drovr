@@ -849,9 +849,31 @@ def cmd_adopt(a):
               f"`drovr resume {task_id}{'' if a.role == 'author' else ' --role ' + a.role}` give it a terminal of its own")
 
 
+def person_said(task, role, since=0, limit=8000):
+    """What the person themselves wrote to one of the task's agents after `since` (epoch seconds), word for word, as
+    text to hand to another agent; "" if nothing. For a reviewer above all: what the person asked of the author along
+    the way (less of this, not that, good enough) is the goal the work is to be judged against, and a brief written
+    once at the start doesn't have it. The newest are kept when there is more than `limit` characters."""
+    said = [m["text"].strip() for t in chat_turns(task) for m in t["msgs"]
+            if m["kind"] == "to" and m.get("from") == "person" and m.get("to") == role and (m.get("text") or "").strip()
+            and _epoch(m.get("ts") or "") > since]
+    kept, size = [], 0
+    for text in reversed(said):
+        if kept and size + len(text) > limit:
+            break
+        kept.insert(0, _clip(text, limit)); size += len(text)
+    if not kept:
+        return ""
+    head = f"What the person asked of the {role} in their own words{', most recently' if len(kept) < len(said) else ''} (go by these where they differ from earlier instructions):"
+    return head + "\n\n" + "\n\n".join("\n".join("> " + line for line in text.splitlines()) for text in kept)
+
+
 def cmd_add(a):
     task = load(a.task)
-    start_agent(task, a.role, a.prompt, a.model, kind=a.agent, effort=a.effort)
+    prompt = a.prompt
+    if a.role == "reviewer":  # it starts knowing what the person asked for, not only what its brief says
+        prompt = "\n\n".join(x for x in (prompt, person_said(task, "author")) if x) or None
+    start_agent(task, a.role, prompt, a.model, kind=a.agent, effort=a.effort)
     print(f"{a.task}: {a.role} started")
 
 
@@ -2200,7 +2222,8 @@ def cmd_model(a):
 
 
 def cmd_send(a):
-    """Write to one of a task's agents; with --forward, append another agent's last reply word for word.
+    """Write to one of a task's agents; with --forward, append another agent's last reply word for word, and what
+    the person told that agent meanwhile.
 
     The orchestrator uses this instead of `hc send`, so it never has to copy findings itself, and its
     command stays plain enough for an approval rule to match.
@@ -2218,7 +2241,10 @@ def cmd_send(a):
         said = last_reply(src) if src else None
         if not said:
             sys.exit(f"drovr: '{a.task}' has no reply from a {a.forward} to forward")
-        parts.append(said)
+        # With it, what the person told that agent since this one was last written to: the two then work to the same
+        # goal as it now stands (see person_said).
+        heard = max((_epoch(m.get("ts") or "") for t in chat_turns(task) for m in t["msgs"] if m["kind"] == "to" and m.get("to") == a.role), default=0)
+        parts += [person_said(task, a.forward, heard), said]
     message = "\n\n".join(x.strip() for x in parts if x and x.strip())
     if not message:
         sys.exit("drovr: nothing to send")
@@ -3345,7 +3371,7 @@ def main():
 
     s = sub.add_parser("send", help="write to one of a task's agents, optionally passing on another's last reply")
     s.add_argument("task"); s.add_argument("role"); s.add_argument("text", nargs="?")
-    s.add_argument("--forward", metavar="ROLE", help="append this agent's last reply, word for word")
+    s.add_argument("--forward", metavar="ROLE", help="append this agent's last reply, word for word, and what the person told it since")
     s.add_argument("--file", help="append this file's text")
     s.set_defaults(fn=cmd_send)
 
