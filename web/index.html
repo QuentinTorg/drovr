@@ -446,6 +446,19 @@ function nav(hash, replace) {
   routed();
 }
 const inChat = (r) => r && !r.pr && !r.file && !r.issue;
+// What is half-written waits where it was written, and goes nowhere else. A message waits with its task, whichever of
+// its agents' tabs is shown, in the browser's storage: also through a pull request looked at, or a reload. A shell's
+// command line waits only as long as the page is open, as it may hold a password. Kept as it is typed, without the
+// markers of its images: those don't wait.
+const boxAt = (r) => (inChat(r) ? r.task : null); // whose box a view shows, if it has one
+const kept = (at) => (at === ":shells" ? S.boxes : localStorage);
+const keptText = (at) => kept(at)[`box ${at}`] ?? "";
+function keepBox() {
+  const box = $("#box"), at = S.boxAt;
+  if (!box || !at) return;
+  const text = S.attach.reduce((v, a) => unmark(v, a.mark), box.value.replaceAll(ZW, ""));
+  if (text.trim()) kept(at)[`box ${at}`] = text; else delete kept(at)[`box ${at}`];
+}
 const shellsHash = (on, term) => `#shells/${encodeURIComponent(on ?? "")}${term ? "/" + encodeURIComponent(term) : ""}`;
 const chatHash = (task, role) => (task === "orchestrator" ? "#orchestrator" : `#t/${encodeURIComponent(task)}${role ? "/" + encodeURIComponent(role) : ""}`);
 const go = (task, role) => nav(chatHash(task, role), inChat(route()));
@@ -1147,7 +1160,7 @@ function renderChat(leave = false) {
   const history = historyHtml(r, role, S.chat);
   const scroller = $("#chat .scroll");
   const atEnd = !scroller || scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 60;
-  const draft = $("#box")?.value ?? "";
+  const draft = $("#box")?.value ?? keptText(boxAt(r)); // no box yet (from the list, a pull request, a reload): what waits here
   const html = `
     <header><button class="pill back" data-act="back">‹ Tasks</button><h1>${esc(shells ? `Shells · ${r.on ?? S.shells.find((m) => !m.on)?.name ?? "this computer"}` : r.task === "orchestrator" ? "Orchestrator" : t?.name ?? r.task)}</h1>${S.term ? "" : `<button class="pill ${S.notes ? "on" : ""}" data-act="notes" aria-pressed="${S.notes}" title="working notes">notes</button>`}</header>
     <div class="tabs">
@@ -1736,6 +1749,8 @@ async function loadTasks() {
     const all = seenAll() ?? {}, open = route()?.task;
     for (const t of S.tasks) if (!(t.id in all) || t.id === open) all[t.id] = Date.now();
     localStorage.seen = JSON.stringify(all);
+    // What was left half-written to a task that is gone goes too: the next task of that name would open with it.
+    for (const k of Object.keys(localStorage)) if (k.startsWith("box ") && k !== "box orchestrator" && !S.tasks.some((t) => k === `box ${t.id}`)) delete localStorage[k];
   } catch (e) { S.err = e.message; }
 }
 
@@ -1996,7 +2011,8 @@ document.addEventListener("pointerdown", (ev) => {
 }, true);
 document.addEventListener("keydown", (ev) => { if (S.pick && ev.key === "Escape") closePick(); });
 window.addEventListener("hashchange", () => { if (S.pick) closePick(); });
-document.addEventListener("input", (ev) => { if (ev.target.id === "box") grow(ev.target); });
+document.addEventListener("input", (ev) => { if (ev.target.id === "box") { grow(ev.target); keepBox(); } });
+window.addEventListener("pagehide", keepBox); // what was put in the box without a key (a message taken back to change)
 // iOS doesn't always say when it changes the text itself (a predicted word, dictation, autocorrect taking a word onto
 // the next line), so the box stayed a line short until the next key, and grew under the finger tapping Send, which
 // lost the tap. Checked often while you type: only a box that is short of its text and of its cap grows.
@@ -2216,7 +2232,7 @@ document.addEventListener("submit", async (ev) => {
     if (!text.trim()) return press("enter"); // an empty Send is a plain Enter
     try {
       await api("/api/run", { task: r.task === "orchestrator" ? null : r.task, to: a.terminal, text });
-      const now = $("#box"); if (now) { now.value = ""; grow(now); }
+      const now = $("#box"); if (now) { now.value = ""; grow(now); keepBox(); }
       S.err = null;
     } catch (e) { S.err = e.message; renderChat(); }
     setTimeout(loadScreen, 300);
@@ -2241,7 +2257,7 @@ document.addEventListener("submit", async (ev) => {
       hold: hold ? hold === "wait" : agent.role === "orchestrator", state: "going" });
     const box = $("#box");
     // A phone's keyboard goes, for the chat to be read; at a real keyboard you go on typing, also after a click on Send.
-    if (box) { box.value = ""; grow(box); if (!fine()) box.blur(); }
+    if (box) { box.value = ""; grow(box); keepBox(); if (!fine()) box.blur(); }
     S.attach = S.attach.filter((a) => !atts.includes(a));
     S.err = null; S.jump = true; S.chatHtml = null; renderChat(typing());
     if (fine()) $("#box")?.focus({ preventScroll: true });
@@ -2288,7 +2304,6 @@ function attach(file) {
     if (!S.attach.includes(a)) return; // already dropped by leaving the chat: its marker went then, and this is another chat
     S.attach = S.attach.filter((x) => x !== a); S.err = e.message;
     const box = $("#box"); if (box) { box.value = unmark(box.value, a.mark); grow(box); } // not left to go out as text
-    if (S.boxes.chat) S.boxes.chat = unmark(S.boxes.chat, a.mark); // nor in the chat's message kept while a shell is shown
     renderChat();
   });
   S.attach.push(a); renderChat();
@@ -2393,13 +2408,15 @@ function arrived() {
   return S.chats[key];
 }
 function routed() {
-  // The box's text carries over to where you go, but its images don't: their markers stay behind with them. Not
-  // between a chat and a shell: a message half-written to an agent would run as a command, and a command (a password,
-  // say) would go to an agent. Each waits for you on its own side.
-  const box = $("#box");
-  for (const a of S.attach) { if (box) box.value = unmark(box.value, a.mark); if (S.boxes.chat) S.boxes.chat = unmark(S.boxes.chat, a.mark); }
-  const kind = route() ? (route().task === ":shells" ? "shell" : "chat") : null, was = S.term ? "shell" : "chat"; // S.term: still the view left
-  if (box && kind && kind !== was) { S.boxes[was] = box.value.replaceAll(ZW, ""); box.value = S.boxes[kind] ?? ""; delete S.boxes[kind]; }
+  // The box's text carries over between a task's own chats, but its images don't: their markers stay behind with them.
+  // To another task, or between a chat and a shell, it doesn't: a message half-written to one agent would go to
+  // another's, or run as a command, and a command (a password, say) would go to an agent. Each waits where it was
+  // written (see keepBox), and the box arrived at shows what waits there.
+  const box = $("#box"), to = boxAt(route());
+  keepBox();
+  for (const a of S.attach) if (box) box.value = unmark(box.value, a.mark);
+  if (box && to && to !== S.boxAt) box.value = keptText(to);
+  S.boxAt = to;
   S.prDrawn = S.issueDrawn = S.fileDrawn = S.prShown = S.issueShown = null; if (!S.approve?.busy) S.approve = null; if (route()?.task && route().task !== ":shells") markSeen(route().task); S.attach.forEach((a) => URL.revokeObjectURL(a.url)); S.attach = []; S.chat = arrived(); S.screen = ""; S.err = null; S.chatHtml = null; S.term = route()?.task === ":shells"; render();
   // Somewhere else now: drawn even while the box has the keyboard, which only holds off the polls' redraws (a tap on
   // Shells, a task or a tab doesn't take the keyboard away on a phone). The box's text goes with it (see above).
@@ -2533,6 +2550,7 @@ setInterval(() => { if (!document.hidden) tick(); }, 4000);
 setInterval(() => { if (!document.hidden && S.term) { syncStream(); loadScreen(); } }, 1500);
 document.addEventListener("visibilitychange", () => { syncStream(); if (!document.hidden) tick(); });
 S.term = route()?.task === ":shells"; // opened on a shell (a reload, a saved link): its terminal, as a switch to it gives
+S.boxAt = boxAt(route());
 tick();
 </script>
 </body>
