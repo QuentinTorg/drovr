@@ -1042,8 +1042,13 @@ function historyHtml(r, role, turns) {
     const d = new Date(ts ?? "");
     return isNaN(d) ? "" : (Date.now() - d >= 864e5 ? older : today).format(d);
   };
+  // Which message each is, to find it again after a redraw (see reading): its kind and time, and which of those it is,
+  // as several can share them (what an agent's log holds in one record comes with one time).
+  const seen = new Map();
   const bubbles = items.map((m) => {
-    const id = `data-msg="${esc(`${m.kind} ${m.ts}`)}"`; // which message it is, to find it again after a redraw (see reading)
+    const key = `${m.kind} ${m.ts}`, nth = (seen.get(key) ?? 0) + 1;
+    seen.set(key, nth);
+    const id = `data-msg="${esc(`${key} ${nth}`)}"`;
     if (m.kind === "state") return `<div class="state" ${id}>${esc(m.text)}</div>`;
     if (m.kind === "note") return `<div class="note" ${id}>${esc(m.from)}, working: ${esc(m.text)}</div>`;
     const you = m.kind === "to" && m.from === "person";
