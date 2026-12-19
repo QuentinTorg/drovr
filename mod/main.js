@@ -316,7 +316,7 @@ const ghApi = async (url, on, args) => {
 // may bypass the rules, and whether auto-merge can be turned on or off, or is on. Null if GitHub couldn't say.
 const MERGE_GATE = "query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){autoMergeAllowed pullRequest(number:$n){"
   + "mergeStateStatus viewerCanMergeAsAdmin viewerCanEnableAutoMerge viewerCanDisableAutoMerge autoMergeRequest{mergeMethod} "
-  + "viewerDidAuthor viewerLatestReview{state}}}}";
+  + "viewerDidAuthor headRefOid viewerLatestReview{state commit{oid}}}}}";
 const mergeGate = async (url, on) => {
   const [, owner, repo, , n] = new URL(url).pathname.split("/");
   const out = await ghApi(url, on, ["graphql", "-f", `query=${MERGE_GATE}`, "-F", `o=${owner}`, "-F", `r=${repo}`, "-F", `n=${n}`]);
@@ -324,8 +324,9 @@ const mergeGate = async (url, on) => {
     const r = JSON.parse(out).data.repository, p = r.pullRequest;
     return { state: p.mergeStateStatus, admin: !!p.viewerCanMergeAsAdmin, auto_on: !!(r.autoMergeAllowed && p.viewerCanEnableAutoMerge),
       auto_off: !!p.viewerCanDisableAutoMerge, auto: p.autoMergeRequest?.mergeMethod ?? null,
-      // This person can approve it (GitHub lets nobody approve their own) and hasn't yet.
-      approve: !p.viewerDidAuthor && p.viewerLatestReview?.state !== "APPROVED" };
+      // This person can approve it (GitHub lets nobody approve their own) and hasn't approved the commit it is at now:
+      // after new commits their approval can be given again, as a rule asking for one of the latest push needs.
+      approve: !p.viewerDidAuthor && !(p.viewerLatestReview?.state === "APPROVED" && p.viewerLatestReview.commit?.oid === p.headRefOid) };
   } catch { return null; }
 };
 // How this person merges (drovr's settings), squash when that can't be read.
@@ -1061,7 +1062,14 @@ export default class Tasks extends View {
         let r;
         if (what === "ready") r = await exec("gh", ["pr", "ready", url], { on, timeout: 60000 });
         else if (what === "auto-off") r = await exec("gh", ["pr", "merge", url, "--disable-auto"], { on, timeout: 60000 });
-        else if (what === "approve") r = await exec("gh", ["pr", "review", url, "--approve"], { on, timeout: 60000 }); // as GitHub's own Approve, no comment with it
+        else if (what === "approve") {
+          // As GitHub's own Approve, no comment with it: of the commit shown, and refused if the pull request has moved
+          // on since, so it is never of code that wasn't seen.
+          const head = await exec("gh", ["pr", "view", url, "--json", "headRefOid", "-q", ".headRefOid"], { on, timeout: 60000 });
+          if (head.code !== 0) throw new Error(head.stderr.trim().split("\n")[0] || "could not read it again");
+          if (head.stdout.trim() !== d.headRefOid) throw new Error("it has new commits: look again, then approve");
+          r = await exec("gh", ["api", "--hostname", prRepo(url).host, "-X", "POST", `${prRepo(url).path}/pulls/${d.number}/reviews`, "-f", "event=APPROVE", "-f", `commit_id=${d.headRefOid}`], { on, timeout: 60000 });
+        }
         else if (what === "update") {
           r = await exec("gh", ["api", "--hostname", prRepo(url).host, "-X", "PUT", `${prRepo(url).path}/pulls/${d.number}/update-branch`, "-f", `expected_head_sha=${d.headRefOid}`], { on, timeout: 60000 });
           if (r.code === 0) await cx.sleep(3000); // GitHub does it a moment later: fetched straight away, it would still look behind

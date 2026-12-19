@@ -301,12 +301,13 @@ def behind(url, pr):
 # auto-merge can be turned on or off (or is on). Not in gh pr view's fields, so asked of GitHub's GraphQL API.
 MERGE_GATE = ("query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){autoMergeAllowed pullRequest(number:$n){"
               "mergeStateStatus viewerCanMergeAsAdmin viewerCanEnableAutoMerge viewerCanDisableAutoMerge autoMergeRequest{mergeMethod} "
-              "viewerDidAuthor viewerLatestReview{state}}}}")
+              "viewerDidAuthor headRefOid viewerLatestReview{state commit{oid}}}}}")
 
 
 def merge_gate(url):
     """{state, admin, auto_on, auto_off, auto, approve} for an open pull request, or None if GitHub couldn't say.
-    approve: this person can approve it (GitHub lets nobody approve their own) and hasn't yet."""
+    approve: this person can approve it (GitHub lets nobody approve their own) and hasn't approved the commit it is at
+    now: after new commits their approval can be given again, as a rule asking for one of the latest push needs."""
     u = urlparse(url)
     parts = u.path.strip("/").split("/")
     if len(parts) < 4:
@@ -320,11 +321,13 @@ def merge_gate(url):
         return None
     if not isinstance(p, dict):  # GitHub answered in part: no pull request
         return None
+    mine = p.get("viewerLatestReview") or {}
     return {"state": p.get("mergeStateStatus"), "admin": bool(p.get("viewerCanMergeAsAdmin")),
             "auto_on": bool(repo.get("autoMergeAllowed") and p.get("viewerCanEnableAutoMerge")),
             "auto_off": bool(p.get("viewerCanDisableAutoMerge")),
             "auto": (p.get("autoMergeRequest") or {}).get("mergeMethod"),
-            "approve": not p.get("viewerDidAuthor") and (p.get("viewerLatestReview") or {}).get("state") != "APPROVED"}
+            "approve": not p.get("viewerDidAuthor") and not (mine.get("state") == "APPROVED"
+                                                              and (mine.get("commit") or {}).get("oid") == p.get("headRefOid"))}
 
 
 def pull_request(url):
@@ -823,8 +826,15 @@ class Handler(BaseHTTPRequestHandler):
                         code, out, err = gh_api(url, f"pulls/{known['number']}/update-branch", "-X", "PUT", "-f", f"expected_head_sha={oid.strip()}")
                 elif path == "/api/ready":
                     code, out, err = run("gh", "pr", "ready", url, timeout=60)
-                elif path == "/api/approve":  # your approving review, as GitHub's own Approve: no comment with it
-                    code, out, err = run("gh", "pr", "review", url, "--approve", timeout=60)
+                elif path == "/api/approve":
+                    # Your approving review, as GitHub's own Approve, no comment with it: of the commit the page
+                    # showed, and refused if the pull request has moved on since, so it is never of code you didn't see.
+                    oid = str(body.get("oid") or "")
+                    code, head, err = run("gh", "pr", "view", url, "--json", "headRefOid", "-q", ".headRefOid", timeout=60)
+                    if code == 0 and (not re.fullmatch(r"[0-9a-f]{40}", oid) or head.strip() != oid):
+                        return self.reply(400, {"error": "it has new commits: look again, then approve"})
+                    if code == 0:
+                        code, out, err = gh_api(url, f"pulls/{known['number']}/reviews", "-X", "POST", "-f", "event=APPROVE", "-f", f"commit_id={oid}")
                 elif path == "/api/automerge" and not body.get("on"):
                     code, out, err = run("gh", "pr", "merge", url, "--disable-auto", timeout=60)
                 else:
