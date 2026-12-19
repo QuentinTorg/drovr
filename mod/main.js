@@ -243,10 +243,17 @@ const orchHeld = (on) => `drovr-held:orch:${on ?? ""}`;
 async function deliverText(on, to, text, codex = false) {
   // Claude shows some questions without hc counting it as blocked; typed text and Enter would answer them.
   // Not read for a Codex agent, which doesn't: one round trip to its machine fewer.
-  const screen = codex ? { code: 1 } : await exec("hc", ["read", to, "--lines", "40"], { on, timeout: 10000 });
+  // Read as JSON: plain `hc read` can end with a note of its own, which would pass for the screen's last line.
+  const read = codex ? { code: 1 } : await exec("hc", ["read", to, "--lines", "40", "--json"], { on, timeout: 10000 });
+  let screen = "";
+  try { if (read.code === 0) screen = String(JSON.parse(read.stdout).text ?? ""); } catch {}
   // Only Claude has these; a Codex agent showing the words (in a diff, say) is not asking. The orchestrator's
-  // kind isn't known here, so it is checked either way.
-  if (screen.code === 0 && !codex && screen.stdout.slice(-800).includes("Enter to confirm")) throw new Error("it is showing a question; answer it in its terminal first");
+  // kind isn't known here, so it is checked either way. In any case: its questions say "Enter to confirm", its
+  // "Switch model?" warning "enter to confirm". The same two checks as `drovr send` and the phone page make.
+  if (screen.slice(-800).toLowerCase().includes("enter to confirm")) throw new Error("it is showing a question; answer it in its terminal first");
+  // Its model picker left open (a switch that failed): Enter there would save a model as the person's default.
+  const lines = screen.split("\n"), last = lines.filter((x) => x.trim()).pop() ?? "";
+  if (last.includes("to navigate") && last.includes("esc to cancel") && lines.slice(-30).join("\n").includes("Select model")) throw new Error("its model picker is open; close it in its terminal first");
   const r = await exec("hc", ["send", to, "--", text], { on, timeout: 30000 });
   if (r.code !== 0) throw new Error(r.stderr.trim() || "hc send failed");
 }
