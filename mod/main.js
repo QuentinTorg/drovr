@@ -2303,7 +2303,7 @@ export default class Tasks extends View {
       }
       if (this.settle > 0) { this.settle--; this.atEnd = false; cx.notify(); }
       // What is drawn of the chat follows the scroll, and what has been measured since the last drawing (see heightsNow).
-      if (this.inSight() && (this.bandNow() !== this.band || (this.settleAt && Date.now() >= this.settleAt))) {
+      if (this.inSight() && (this.bandNow() !== this.band || this.inTopPad() || (this.settleAt && Date.now() >= this.settleAt))) {
         if (Date.now() >= this.settleAt) this.settleAt = 0; // not if only the scroll moved: the settling is still to come
         cx.notify();
       }
@@ -2404,6 +2404,8 @@ export default class Tasks extends View {
 
   // Where the window is in the chat, in steps of a screen: what is drawn follows it (see the check in init).
   bandNow() { const p = this.scroll; return Math.floor(p.offset().y / Math.max(p.viewport_size().height, 300)); }
+  // Scrolled up into the space kept above the first message: it is drawn again without that part (see keysWas).
+  inTopPad() { return this.scroll.offset().y < (this.topPad ?? 0); }
 
   // The bar's Terminal view (./header), as against Chat: the box stays, so a message still goes in whole, images and
   // all, while you watch the agent's own screen. Typing straight into the terminal is the bar's "direct" instead.
@@ -3173,6 +3175,10 @@ export default class Tasks extends View {
       if (first < 0) this.topPad = 0; // nothing of it left: another chat's worth
       else for (const k of had.keys.slice(0, first)) this.topPad = (this.topPad ?? 0) + (this.itemH?.get(k) ?? 0);
     }
+    // Never more of it than is above the window: once what you were reading has itself dropped off, or you scroll up
+    // into the space, it would be all there is on screen. What reaches into the window goes, which brings the oldest
+    // message left to the window's top.
+    this.topPad = Math.min(this.topPad ?? 0, Math.max(0, this.scroll.offset().y));
     // Where the chat's window is, from the last layout, for keepBottom: whether it is at the end, and which messages are
     // at its top and bottom (from each message's measured height). Noted here, before a new width is laid out; not
     // while a resize goes on (a drag), when the layout read here may not have the last restore in it yet.
@@ -3260,7 +3266,7 @@ export default class Tasks extends View {
       // upward is the reader leaving the end: the scrolls to the end still to come (see toEnd) would take them back.
       .on_scroll_wheel((e, cx) => {
         if (e.delta.y > 0) this.settle = 0;
-        cx.timer.after(30, (cx) => { if (this.bandNow() !== this.band) cx.notify(); });
+        cx.timer.after(30, (cx) => { if (this.bandNow() !== this.band || this.inTopPad()) cx.notify(); });
       })
       // Typing while the keyboard is elsewhere in the chat (on selected text, say) goes into the box as well. Copy and
       // other shortcuts are left alone: only a key that types a character, without Ctrl, Alt or the system key.
