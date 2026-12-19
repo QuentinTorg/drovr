@@ -899,14 +899,20 @@ function parseAsk(screen) {
 // Keys go out in the order pressed: one request at a time, with whatever piled up meanwhile batched behind it.
 const keyq = [];
 let keyBusy = false;
-function press(key) { keyq.push(key); flushKeys(); }
+// A key goes to the terminal shown when it was pressed, not the one shown when it is sent: keys wait their turn
+// (one request at a time, in order), and you may be in another task by then, where an Enter would answer its agent.
+function press(key, a = termAgent(), r = route()) {
+  if (a) keyq.push({ key, task: r.task === "orchestrator" ? null : r.task, to: a.terminal });
+  flushKeys();
+}
 async function flushKeys() {
   if (keyBusy || !keyq.length) return;
-  const a = termAgent(), r = route();
-  if (!a) { keyq.length = 0; return; }
   keyBusy = true;
-  const keys = keyq.splice(0, 64);
-  try { await api("/api/keys", { task: r.task === "orchestrator" ? null : r.task, to: a.terminal, keys }); S.err = null; }
+  const { task, to } = keyq[0];
+  let n = 1;
+  while (n < 64 && n < keyq.length && keyq[n].to === to && keyq[n].task === task) n++; // the ones for the same terminal
+  const keys = keyq.splice(0, n).map((k) => k.key);
+  try { await api("/api/keys", { task, to, keys }); S.err = null; }
   catch (e) { S.err = e.message; renderChat(); }
   keyBusy = false;
   if (keyq.length) flushKeys(); else setTimeout(S.term ? loadScreen : tick, 250); // tick: the question, answered, goes
@@ -2254,7 +2260,7 @@ document.addEventListener("submit", async (ev) => {
     const a = termAgent();
     if (!a) return;
     const { text } = await boxText(false); // not for an empty line: that's a plain Enter, and the keyboard stays
-    if (!text.trim()) return press("enter"); // an empty Send is a plain Enter
+    if (!text.trim()) return press("enter", a, r); // an empty Send is a plain Enter, in the shell it was tapped in
     try {
       await api("/api/run", { task: r.task === "orchestrator" ? null : r.task, to: a.terminal, text });
       // The line that ran goes. A command can take a while, and you may be writing to a task by now: then its box is
