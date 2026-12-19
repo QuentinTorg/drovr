@@ -456,14 +456,16 @@ const keptText = (at) => kept(at)[`box ${at}`] ?? "";
 const keep = (at, text) => { if (text.trim()) kept(at)[`box ${at}`] = text; else delete kept(at)[`box ${at}`]; };
 // The box shown, kept for whose it is (S.boxAt). Only when it differs from what this page last read or kept there
 // (S.boxSeen): the same task may be open in another tab of the browser, and what this one merely still shows (a message
-// the other has sent since, an empty box) must not be written over what the other did.
+// the other has sent since, an empty box) must not be written over what the other did. Gives the box's text.
 function keepBox() {
   const box = $("#box"), at = S.boxAt;
   if (!box || !at) return;
   const text = S.attach.reduce((v, a) => unmark(v, a.mark), box.value.replaceAll(ZW, ""));
-  if (text === S.boxSeen) return;
-  keep(at, S.boxSeen = text);
+  if (text !== S.boxSeen) keep(at, S.boxSeen = text);
+  return text;
 }
+// A message that was sent goes from where it waits, unless another tab has written something else there since.
+const unkeep = (at, text) => { if (keptText(at) === text) keep(at, ""); };
 const shellsHash = (on, term) => `#shells/${encodeURIComponent(on ?? "")}${term ? "/" + encodeURIComponent(term) : ""}`;
 const chatHash = (task, role) => (task === "orchestrator" ? "#orchestrator" : `#t/${encodeURIComponent(task)}${role ? "/" + encodeURIComponent(role) : ""}`);
 const go = (task, role) => nav(chatHash(task, role), inChat(route()));
@@ -2240,7 +2242,7 @@ document.addEventListener("submit", async (ev) => {
       // The line that ran goes. A command can take a while, and you may be writing to a task by now: then its box is
       // not this line's, and the line goes from where it waits; nor is a line written here since emptied.
       const now = $("#box");
-      if (S.boxAt !== ":shells") { if (keptText(":shells") === text) keep(":shells", ""); }
+      if (S.boxAt !== ":shells") unkeep(":shells", text);
       else if (now?.value === text) { now.value = ""; grow(now); keepBox(); }
       S.err = null;
     } catch (e) { S.err = e.message; renderChat(); }
@@ -2252,13 +2254,13 @@ document.addEventListener("submit", async (ev) => {
     // terminal, and has taken 20 s before failing), and a box and buttons held until then read as a Send that was
     // blocked. The next message can be written and sent meanwhile; they go one at a time, in order.
     if (S.taking) return; // a second tap while the keyboard's text is still being read
-    S.taking = true;
     const hold = ev.submitter?.value, at = S.boxAt;
     // A phone's keyboard is given a moment to let go of its text, and you may be in another task by then, its box
-    // showing what waits there. This message is the one written here, which waits here now (see keepBox), without
-    // its images: those were let go on leaving.
-    const read = await boxText(true), here = S.boxAt === at;
-    const typed = (here ? read : keptText(at)).trim(), atts = here ? [...S.attach] : [];
+    // showing what waits there. This message is the one that was in this box as you left (see routed; not what waits
+    // here, which another tab of the browser may have written), without its images: those were let go on leaving.
+    S.taking = { at };
+    const read = await boxText(true), left = S.taking.left;
+    const typed = (left ?? read).trim(), atts = left == null ? [...S.attach] : [];
     S.taking = false;
     const agent = chatAgents(r).find((a) => a.role === shownRole(r));
     if ((!typed && !atts.length) || !agent) return;
@@ -2270,8 +2272,13 @@ document.addEventListener("submit", async (ev) => {
       hold: hold ? hold === "wait" : agent.role === "orchestrator", state: "going" });
     const box = $("#box");
     // A phone's keyboard goes, for the chat to be read; at a real keyboard you go on typing, also after a click on Send.
-    if (!here) keep(at, "");
-    else if (box) { box.value = ""; grow(box); keepBox(); if (!fine()) box.blur(); }
+    if (left != null) unkeep(at, left);
+    else if (box) {
+      const mine = keptText(at) === S.boxSeen; // not another tab's newer words: those stay
+      box.value = ""; grow(box);
+      if (mine) keepBox(); else S.boxSeen = "";
+      if (!fine()) box.blur();
+    }
     S.attach = S.attach.filter((a) => !atts.includes(a));
     S.err = null; S.jump = true; S.chatHtml = null; renderChat(typing());
     if (fine()) $("#box")?.focus({ preventScroll: true });
@@ -2427,7 +2434,8 @@ function routed() {
   // another's, or run as a command, and a command (a password, say) would go to an agent. Each waits where it was
   // written (see keepBox), and the box arrived at shows what waits there.
   const box = $("#box"), to = boxAt(route());
-  keepBox();
+  const left = keepBox();
+  if (S.taking && S.taking.at === S.boxAt && to !== S.boxAt) S.taking.left ??= left ?? ""; // a Send under way from here (see the submit)
   for (const a of S.attach) if (box) box.value = unmark(box.value, a.mark);
   if (to !== S.boxAt) S.boxSeen = to ? keptText(to) : "";
   if (box && to && to !== S.boxAt) box.value = S.boxSeen;
