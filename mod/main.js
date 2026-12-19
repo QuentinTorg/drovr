@@ -2303,7 +2303,7 @@ export default class Tasks extends View {
       }
       if (this.settle > 0) { this.settle--; this.atEnd = false; cx.notify(); }
       // What is drawn of the chat follows the scroll, and what has been measured since the last drawing (see heightsNow).
-      if (this.inSight() && (this.bandNow() !== this.band || (this.settleAt && Date.now() >= this.settleAt))) {
+      if (this.inSight() && (this.bandNow() !== this.band || this.inTopPad() || (this.settleAt && Date.now() >= this.settleAt))) {
         if (Date.now() >= this.settleAt) this.settleAt = 0; // not if only the scroll moved: the settling is still to come
         cx.notify();
       }
@@ -2377,8 +2377,8 @@ export default class Tasks extends View {
   drawnNow(heights) {
     const p = this.scroll, y = p.offset().y, vh = p.viewport_size().height, pad = 3 * Math.max(vh, 300);
     this.band = this.bandNow();
-    const total = heights.reduce((a, h) => a + (h ?? 0), 0);
-    let at = 0;
+    const total = heights.reduce((a, h) => a + (h ?? 0), this.topPad ?? 0); // with the space kept above (see keysWas)
+    let at = this.topPad ?? 0;
     return heights.map((h) => {
       const top = at;
       at += h ?? 0;
@@ -2404,6 +2404,8 @@ export default class Tasks extends View {
 
   // Where the window is in the chat, in steps of a screen: what is drawn follows it (see the check in init).
   bandNow() { const p = this.scroll; return Math.floor(p.offset().y / Math.max(p.viewport_size().height, 300)); }
+  // Scrolled up into the space kept above the first message: it is drawn again without that part (see keysWas).
+  inTopPad() { return this.scroll.offset().y < (this.topPad ?? 0); }
 
   // The bar's Terminal view (./header), as against Chat: the box stays, so a message still goes in whole, images and
   // all, while you watch the agent's own screen. Typing straight into the terminal is the bar's "direct" instead.
@@ -3162,12 +3164,27 @@ export default class Tasks extends View {
     const keys = {};
     const keyOf = (m) => { const k = `${m.ts}|${m.kind}|${m.from ?? m.role ?? ""}`; keys[k] = (keys[k] ?? 0) + 1; return `${k}|${keys[k]}`; };
     const itemKeys = items.map(keyOf); // once: keyOf counts repeats as it goes
+    // The chat is its newest 30 turns: each new turn takes the oldest off the top, and what you read further up would
+    // move up by that turn's height. Its height stays as empty space above the first message (see the list), so
+    // nothing moves, until you are back at the end. Per chat; and gone with the heights it was measured in.
+    const had = this.keysWas;
+    this.keysWas = { which, wrap: this.wrap ?? 0, keys: itemKeys };
+    if (had?.which !== which || had.wrap !== (this.wrap ?? 0) || this.atBottom()) this.topPad = 0;
+    else {
+      const now = new Set(itemKeys), first = had.keys.findIndex((k) => now.has(k));
+      if (first < 0) this.topPad = 0; // nothing of it left: another chat's worth
+      else for (const k of had.keys.slice(0, first)) this.topPad = (this.topPad ?? 0) + (this.itemH?.get(k) ?? 0);
+    }
+    // Never more of it than is above the window: once what you were reading has itself dropped off, or you scroll up
+    // into the space, it would be all there is on screen. What reaches into the window goes, which brings the oldest
+    // message left to the window's top.
+    this.topPad = Math.min(this.topPad ?? 0, Math.max(0, this.scroll.offset().y));
     // Where the chat's window is, from the last layout, for keepBottom: whether it is at the end, and which messages are
     // at its top and bottom (from each message's measured height). Noted here, before a new width is laid out; not
     // while a resize goes on (a drag), when the layout read here may not have the last restore in it yet.
     if (!(Date.now() - (this.resizedAt ?? 0) < 400)) {
       const p = this.scroll, y = p.offset().y, vh = p.viewport_size().height, hs = this.itemH ??= new Map();
-      let at = 0, top = 0, bot = 0;
+      let at = this.topPad ?? 0, top = 0, bot = 0;
       items.forEach((m, i) => { const h = hs.get(itemKeys[i]) ?? 0; if (at + h <= y) top = i + 1; if (at < y + vh) bot = i; at += h; });
       this.anchor = { pinned: this.atBottom(), top: Math.min(top, Math.max(0, items.length - 1)), bot };
       if (hs.size > 2 * items.length + 50) { const now = new Set(itemKeys); for (const k of hs.keys()) if (!now.has(k)) hs.delete(k); } // gone from the chat
@@ -3249,7 +3266,7 @@ export default class Tasks extends View {
       // upward is the reader leaving the end: the scrolls to the end still to come (see toEnd) would take them back.
       .on_scroll_wheel((e, cx) => {
         if (e.delta.y > 0) this.settle = 0;
-        cx.timer.after(30, (cx) => { if (this.bandNow() !== this.band) cx.notify(); });
+        cx.timer.after(30, (cx) => { if (this.bandNow() !== this.band || this.inTopPad()) cx.notify(); });
       })
       // Typing while the keyboard is elsewhere in the chat (on selected text, say) goes into the box as well. Copy and
       // other shortcuts are left alone: only a key that types a character, without Ctrl, Alt or the system key.
@@ -3273,7 +3290,7 @@ export default class Tasks extends View {
       .when(this.termView(), (el) => el.child(v_flex().id("view-term").flex_1().min_h(0).px(sz(12)).pb(sz(8)).justify_end().overflow_hidden()
         .text_size(sz(12)).text_color(c.foreground)
         .children((this.mirror?.to === this.to ? this.mirror.lines : ["…"]).map((l, i) => div().id(`term-${i}`).flex_none().whitespace_nowrap().child(l || " ")))))
-      .when(!this.termView(), (el) => el.child(div().id("view-body").flex_1().min_h(0).px(sz(12)).overflow_y_scrollbar().text_size(sz(13))
+      .when(!this.termView(), (el) => el.child(div().id("view-body").flex_1().min_h(0).px(sz(12)).pt(this.topPad ?? 0).overflow_y_scrollbar().text_size(sz(13))
         .track_scroll(this.scroll)
         // Each message keyed by what it is, not where it sits: the chat is the last 30 turns, so a new turn shifts
         // every position, and position keys made every message lay out again, jumping the scroll up.
