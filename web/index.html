@@ -1781,6 +1781,7 @@ async function loadChat() {
   try {
     const turns = await api(`/api/chat?task=${encodeURIComponent(key)}`);
     S.chats[key] = turns; S.chatsAt[key] = Date.now();
+    landed(key, turns);
     for (const k of Object.keys(S.chats)) if (k !== "orchestrator" && k !== key && !S.tasks.some((t) => t.id === k)) { delete S.chats[k]; delete S.chatsAt[k]; } // closed tasks' chats
     // The chat a swipe or a tab would show next, when it is another one (a task's agents share theirs; the
     // orchestrator has its own): kept at hand, a little behind, so it is there at once.
@@ -2206,6 +2207,22 @@ const lanes = new Set(); // terminals being sent to: each takes its own in order
 const outHtml = (o) => `<div class="out" data-out="${o.id}"><div class="who mine">${o.state === "failed" ? `<span class="bad">not sent: ${esc(o.err)}</span>` : o.state === "sent" ? "sent" : "sending…"}</div>
       <div class="bub mine held">${o.state === "failed" ? `<div class="heldbar"><button class="pill" data-act="out-retry" data-id="${o.id}">send again</button><button class="pill" data-act="out-edit" data-id="${o.id}">edit</button><button class="pill" data-act="out-drop" data-id="${o.id}">×</button></div>` : ""}
       <div>${esc(o.shown)}</div></div></div>`;
+// A message that has gone shows until the agent's log has it, as in the desktop panel: a working agent takes it in at
+// its next step, which can be minutes, and the chat is read from the log. Known as yours, to that agent, saying just
+// that (one with images: starting with its words), among what was asked after the newest ask its chat showed when it
+// went (both by the agent's machine's clock; and a "yes" doesn't pass for an older one, or for the orchestrator's
+// "yes, go on" to another agent); ten minutes at most.
+const flat = (x) => String(x ?? "").replace(/\s+/g, " ").trim();
+const asks = (turns) => turns.flatMap((t) => t.msgs).filter((m) => m.kind === "to");
+const sentIn = (o) => (o.role === "orchestrator" ? "orchestrator" : o.task); // the chat it will show in
+function landed(key, turns) {
+  const mine = asks(turns).filter((m) => m.from === "person");
+  const is = (o, m) => {
+    const said = flat(m.text.replace(/^About task \S+ \([^)]*\): /, "")); // what the page put in front, for the orchestrator
+    return m.to === o.role && String(m.ts ?? "") > o.after && (o.atts.length ? said.startsWith(o.words) : said === o.words);
+  };
+  S.outbox = S.outbox.filter((o) => o.state !== "sent" || (Date.now() - o.at < 600000 && !(sentIn(o) === key && mine.some((m) => is(o, m)))));
+}
 function pump() { for (const to of new Set(S.outbox.filter((x) => x.state === "going").map((x) => x.to))) lane(to); }
 async function lane(to) {
   if (lanes.has(to)) return;
@@ -2232,11 +2249,16 @@ async function lane(to) {
           `${at && all[at - 1] !== "\n" ? "\n" : ""}${paths[i]}${at + m.length < all.length && all[at + m.length] !== "\n" ? "\n" : ""}`);
       });
       text = [text.trim(), ...rest].filter(Boolean).join("\n");
-      await api("/api/send", { task: o.task === "orchestrator" ? null : o.task, to: o.to, text, hold: o.hold });
+      // What its chat last showed as asked, before this goes: its own will come after that (see landed).
+      o.after = asks(S.chats[sentIn(o)] ?? []).map((m) => String(m.ts ?? "")).sort().pop() ?? "";
+      const went = await api("/api/send", { task: o.task === "orchestrator" ? null : o.task, to: o.to, text, hold: o.hold });
       o.atts.forEach((a) => URL.revokeObjectURL(a.url));
-      o.state = "sent";
-      await tick().catch(() => {}); // the chat with it in, before its own copy here goes
-      S.outbox = S.outbox.filter((x) => x !== o);
+      o.state = "sent"; o.at = Date.now();
+      // Its words up to its first image: an image shows in a log as a placeholder, not its path.
+      o.words = flat(o.typed.split(/\[image \d+\]/)[0]);
+      // Queued, it shows among those that wait; with no words to know it by, it can't be told when to go.
+      if (went.held || !o.words) S.outbox = S.outbox.filter((x) => x !== o);
+      await tick().catch(() => {}); // the chat as it is now; its own copy here goes once that has it
     } catch (e) { o.state = "failed"; o.err = e.message; }
     // To the end only in the chat it was sent from: not pulled there from another, or from a pull request.
     const r = route(), shown = inChat(r) && r.task === o.task ? chatAgents(r).find((a) => a.role === shownRole(r)) : null;
