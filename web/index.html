@@ -1262,9 +1262,16 @@ function renderChat(leave = false) {
     // the box while you are writing in it; and keeps it across a redraw.
     const ask = $("#chat .asking");
     const kept = onKey != null && [...(ask?.querySelectorAll('[data-act="key"]') ?? [])].find((b) => b.dataset.key === onKey);
+    const whose = box && !box.disabled && (S.listed || r.task === "orchestrator" || r.task === ":shells"); // see below
     if (kept) kept.focus({ preventScroll: true });
     else if (ask && (onAsk || !hadAsk && !focused && !draft.replaceAll(ZW, "").trim())) ask.focus({ preventScroll: true });
     else if (onAsk && box && window.matchMedia("(pointer: fine)").matches) box.focus({ preventScroll: true }); // answered: back to the box, but not a phone's keyboard
+    // Arriving in a chat (or at another of its tabs) with a mouse and a real keyboard: the cursor is in the box, as in
+    // the desktop panel, unless a question is showing. Never on a touch screen: its keyboard would come up over the chat.
+    // And not before it is known whose box it is: until the task list has come, a task's chat is drawn with the
+    // orchestrator's box whatever tab it will open on, and what was typed at once would be sent there.
+    else if (S.arrived && whose && !ask && fine()) box.focus({ preventScroll: true });
+    if (whose) S.arrived = false;
   }
   syncStream();
   if (S.term && S.jump && S.termEl) { S.termEl.scrollTop = S.termEl.scrollHeight; S.jump = false; }
@@ -1766,6 +1773,7 @@ async function loadTasks() {
   try {
     const j = await api("/api/tasks");
     S.tasks = j.tasks; S.orch = j.orchestrator; S.held = j.held; S.err = null;
+    S.listed = true; // the task list has come: a task's agents are known (see the cursor in renderChat)
     // The first time on this phone, everything so far counts as seen; after that a new task is seen as it appears,
     // and it is the news after that which marks it. The task whose chat is open is seen as its news arrives.
     const all = seenAll() ?? {}, open = route()?.task;
@@ -2520,6 +2528,7 @@ function routed() {
   if (to !== S.boxAt) S.boxSeen = to ? keptText(to) : "";
   if (box && to && to !== S.boxAt) box.value = S.boxSeen;
   S.boxAt = to;
+  S.arrived = true; // for the cursor: see renderChat
   S.prDrawn = S.issueDrawn = S.fileDrawn = S.prShown = S.issueShown = null; if (!S.approve?.busy) S.approve = null; if (route()?.task && route().task !== ":shells") markSeen(route().task); S.attach.forEach((a) => URL.revokeObjectURL(a.url)); S.attach = []; S.chat = arrived(); S.screen = ""; S.err = null; S.chatHtml = null; S.term = route()?.task === ":shells"; render();
   // Somewhere else now: drawn even while the box has the keyboard, which only holds off the polls' redraws (a tap on
   // Shells, a task or a tab doesn't take the keyboard away on a phone). The box's text goes with it (see above).
@@ -2654,6 +2663,7 @@ setInterval(() => { if (!document.hidden && S.term) { syncStream(); loadScreen()
 document.addEventListener("visibilitychange", () => { syncStream(); if (!document.hidden) tick(); });
 S.term = route()?.task === ":shells"; // opened on a shell (a reload, a saved link): its terminal, as a switch to it gives
 S.boxAt = boxAt(route()); S.boxSeen = S.boxAt ? keptText(S.boxAt) : "";
+S.arrived = true; // opened on a chat: as on arriving in one
 tick();
 </script>
 </body>
