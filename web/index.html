@@ -171,14 +171,15 @@
      see fit; iOS keeps 100vh full height under the keyboard, and a cap on that put Send under it). A browser without
      field-sizing gets a box four lines high that scrolls. */
   .compose form textarea { width:100%; box-sizing:border-box; flex:none; field-sizing:content; }
-  .boxwrap, .compose form > textarea { max-height:max(60px, calc(var(--seen, 100dvh) / 3)); }
   @supports not (field-sizing:content) { #box:not(.direct) { height:5.5em; overflow-y:auto; } }
-  /* A chat's message box never scrolls inside itself; past the cap it is this frame that scrolls, and it wears the
+  /* The box (a chat's, and a shell's command line: one build for both, so the box you are typing in stays as you go
+     from one to the other) never scrolls inside itself; past the cap it is this frame that scrolls, and it wears the
      border. On an iPhone, with a long message scrolled inside the box, the phone's recorded taps show Send out of
      reach right after iOS corrected a word, until another key or the keyboard going cleared it; and the marks iOS
      draws under corrected words sat off the words. Whether a frame that scrolls cures that is still to be seen on the
      phone: no browser here has iOS's keyboard. */
-  .boxwrap { flex:none; overflow-y:auto; overscroll-behavior:contain; scroll-padding-block:10px; background:var(--bg); border:1px solid var(--line); border-radius:12px; }
+  .boxwrap { flex:none; max-height:max(60px, calc(var(--seen, 100dvh) / 3)); overflow-y:auto; overscroll-behavior:contain; scroll-padding-block:10px; background:var(--bg); border:1px solid var(--line); border-radius:12px; }
+  .boxwrap:has(> .direct) { display:contents; } /* keys mode: no box to frame (see #box.direct) */
   .boxwrap:focus-within { outline:auto 1px Highlight; outline:auto 1px -webkit-focus-ring-color; }
   .boxwrap textarea { display:block; border:0; border-radius:0; background:none; max-height:none; overflow:hidden; outline:none; }
   .sendrow { position:relative; display:flex; gap:8px; align-items:center; justify-content:flex-end; }
@@ -1189,7 +1190,7 @@ function renderChat(leave = false) {
     : S.term ? `<div id="termslot"></div>
     ${S.err ? `<div class="err">${esc(S.err)}</div>` : ""}
     <div class="keys">${TKEYS.map(([k, label]) => `<button class="${S.mod === k ? "on" : ""}" data-act="${k === "ctrl" || k === "alt" ? "mod" : "tkey"}" data-key="${esc(k)}">${esc(label)}</button>`).join("")}</div>
-    <div class="compose"><form id="sendform"><textarea id="box" class="${S.direct ? "direct" : ""}" rows="1" placeholder="${S.mod ? `${S.mod} + a key` : "Command"}" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" ${agent ? "" : "disabled"}></textarea>
+    <div class="compose"><form id="sendform"><div class="boxwrap"><textarea id="box" class="${S.direct ? "direct" : ""}" rows="1" placeholder="${S.mod ? `${S.mod} + a key` : "Command"}" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" ${agent ? "" : "disabled"}></textarea></div>
       <div class="sendrow"><div class="mode"><button type="button" class="${S.direct ? "" : "on"}" data-act="direct" data-on="">line</button><button type="button" class="${S.direct ? "on" : ""}" data-act="direct" data-on="1">keys</button></div>
         ${S.direct ? `<button type="button" class="kbd" data-act="kbd" title="keyboard" ${agent ? "" : "disabled"}><svg width="18" height="12" viewBox="0 0 18 12" fill="none" stroke="currentColor" stroke-width="1.4"><rect x=".7" y=".7" width="16.6" height="10.6" rx="2"/><path d="M4 4h1M7 4h1M10 4h1M13 4h1M5 8h8"/></svg></button>`
           : `<button class="send" type="submit" ${agent ? "" : "disabled"}>Send</button>`}</div></form></div>`
@@ -1235,7 +1236,7 @@ function renderChat(leave = false) {
       if (was.matches(".scroll")) fill(was.firstElementChild, now.firstElementChild);
       // With a mouse, the buttons under the box are drawn again too (Queue comes when the agent starts working). Not on
       // a phone: iOS drops a tap on a button that changed under the finger, and Send is where the finger is heading.
-      else if (fine()) redraw(was.firstElementChild, now.firstElementChild, ["#box", ".boxwrap"]);
+      else if (fine()) redraw(was.firstElementChild, now.firstElementChild, [".boxwrap"]);
     }
     S.chatHtml = html; S.boxLeft = leave;
     // The tabs stay scrolled where they were; another one chosen comes into view.
@@ -2032,7 +2033,7 @@ document.addEventListener("touchmove", (ev) => {
   const box = $("#box"), t = ev.touches[0];
   if (dragFrom === null || !t || !box || document.activeElement !== box || t.clientY - dragFrom < 30) return;
   // In the window as seen, the box's top edge: clientY and the box's rect are both in the page's own terms.
-  if (t.clientY >= (box.closest(".boxwrap") ?? box).getBoundingClientRect().top) { dragFrom = null; box.blur(); }
+  if (t.clientY >= box.parentElement.getBoundingClientRect().top) { dragFrom = null; box.blur(); }
 }, { passive: true });
 document.addEventListener("touchend", () => { dragFrom = null; }, { passive: true });
 // With ctrl or alt held in the terminal view, the next character typed goes with it instead of into the box.
