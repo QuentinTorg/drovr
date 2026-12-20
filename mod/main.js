@@ -239,27 +239,12 @@ function popOrchestrator(on, mode = "chat") {
 // Messages held for an orchestrator whose window may be closed: kept by machine, sent by the task list once it's idle.
 const orchHeld = (on) => `drovr-held:orch:${on ?? ""}`;
 
-// Type a message into an agent's terminal and press Enter. Throws what went wrong.
-async function deliverText(on, to, text, codex = false) {
-  // Claude shows some questions without hc counting it as blocked; typed text and Enter would answer them.
-  // Not read for a Codex agent, which doesn't: one round trip to its machine fewer.
-  // Read as JSON: plain `hc read` can end with a note of its own, which would pass for the screen's last line.
-  const read = codex ? { code: 1 } : await exec("hc", ["read", to, "--lines", "40", "--json"], { on, timeout: 10000 });
-  let screen = "";
-  try { if (read.code === 0) screen = String(JSON.parse(read.stdout).text ?? ""); } catch {}
-  // Only Claude has these; a Codex agent showing the words (in a diff, say) is not asking. The orchestrator's
-  // kind isn't known here, so it is checked either way. In any case: its questions say "Enter to confirm", its
-  // "Switch model?" warning "enter to confirm". The same two checks as `drovr send` and the phone page make.
-  if (screen.slice(-800).toLowerCase().includes("enter to confirm")) throw new Error("it is showing a question; answer it in its terminal first");
-  // Its model picker left open (a switch that failed): Enter there would save a model as the person's default. Its
-  // heading or its hint below the prompt box's last rule, as a narrow terminal folds the hint and a short one cuts
-  // it off: see claude_picker in bin/drovr, which this follows.
-  const all = screen.trimEnd().split("\n"), lines = all.slice(all.map((x) => /^\s*─+\s*$/.test(x)).lastIndexOf(true) + 1);
-  const hint = lines.slice(lines.map((x) => !x.trim()).lastIndexOf(true) + 1).map((x) => x.trim()).join(" ");
-  const head = lines.some((x, i) => x.trim() === "Select model" && (i === 0 || /^\s*▔+\s*$/.test(lines[i - 1])));
-  if (head || (hint.includes("enter to save") && hint.includes("esc to cancel"))) throw new Error("its model picker is open; close it in its terminal first");
-  const r = await exec("hc", ["send", to, "--", text], { on, timeout: 30000 });
-  if (r.code !== 0) throw new Error(r.stderr.trim() || "hc send failed");
+// Type a message into an agent's terminal and press Enter, through drovr on its machine: it decides whether the
+// terminal can take one now (a question or Claude's model picker on its screen), for the phone page too. Throws what
+// went wrong.
+async function deliverText(on, to, text) {
+  const r = await exec("drovr", ["type", to, "--", text], { on, timeout: 40000 });
+  if (r.code !== 0) throw new Error(r.stderr.trim().replace(/^drovr: /, "") || "hc send failed");
 }
 
 // Show a tab with one agent's terminal filling it: the live view, the chat pane's bar still under it (./header).
@@ -2834,7 +2819,7 @@ export default class Tasks extends View {
     try {
       const about = this.view.kind === "task" && to === "drovr-orchestrator";
       const text = about ? `About task ${this.view.id} (${this.view.name}): ${message}` : message;
-      await deliverText(this.view.on, to, text, this.agents.find((a) => a.terminal === to)?.kind === "codex");
+      await deliverText(this.view.on, to, text);
       if (this.shellsIdle) delete this.shellsIdle[to]; // it has a turn to take now, so it is working until the next look
       this.said = null;
       return true;
