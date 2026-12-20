@@ -2015,20 +2015,30 @@ CLAUDE_ROW = re.compile(r"^\s*(❯)?\s*(?:\d+\.|([▸▾]))\s+(.+?)(?:\s{2,}|$)"
 
 def claude_picker(screen):
     """(rows, cursor, effort, hint) while Claude Code's model picker is what the screen ends with, else None. Rows are
-    (name, "▸"/"▾" for the older models' row). Only the bottom counts: the transcript above can hold the same words."""
+    (name, "▸"/"▾" for the older models' row). Only the bottom counts: the transcript above can hold the same words.
+
+    Read so that the terminal's size doesn't matter: a picker not recognised is left open, unseen, and the next
+    message's Enter saves a default in it. The hint under it is one line in a wide terminal; under about 80 columns
+    it loses "↑/↓ to navigate", and narrower still (a pane sized by a phone's terminal view) it is folded onto two
+    lines and each model's row onto two or three. In a short terminal Claude Code keeps the heading and cuts the
+    bottom off, hint first. So either end is enough: the heading under the picker's top border (or as the screen's
+    first line), or the hint, which is everything after the last empty line read as one line. Both only below the
+    prompt box's last rule: the picker is drawn in the box's place, so what is above a rule is the transcript."""
     lines = screen.replace("\u00a0", " ").splitlines()
     while lines and not lines[-1].strip():
         lines.pop()
-    if not lines or "to navigate" not in lines[-1] or "esc to cancel" not in lines[-1]:
+    rule = max((i for i, x in enumerate(lines) if x.strip() and not x.strip().strip("─")), default=-1)
+    lines = lines[rule + 1:]
+    gap = max((i for i, x in enumerate(lines) if not x.strip()), default=-1)
+    hint = " ".join(x.strip() for x in lines[gap + 1:])
+    top = max((i for i, x in enumerate(lines) if x.strip() == "Select model" and (i == 0 or set(lines[i - 1].strip()) == {"▔"})), default=None)
+    if top is None and not ("enter to save" in hint and "esc to cancel" in hint):
         return None
-    top = max((i for i, x in enumerate(lines[-30:]) if x.strip() == "Select model"), default=None)
-    if top is None:
-        return None
-    lines = lines[-30:][top:]
+    lines = lines[top or 0:]
     found = [(m.group(3).replace("✔", "").strip(), m.group(2), bool(m.group(1))) for m in map(CLAUDE_ROW.match, lines) if m]
     effort = next((m.group(1).lower() for m in map(re.compile(r"(\w+) effort\b").search, lines) if m), None)
     cursor = next((i for i, r in enumerate(found) if r[2]), None)
-    return [(n, more) for n, more, _ in found], cursor, effort, lines[-1]
+    return [(n, more) for n, more, _ in found], cursor, effort, hint
 
 
 # ---------- the model and effort an agent runs, switched in the same conversation ----------
@@ -2229,10 +2239,15 @@ def claude_switch(terminal, pick, want):
             else:
                 bail(f"could not set the effort to {want} in Claude Code's picker")
         rows, at, _, hint = picker() or ([], None, None, "")
-        if at is None or rows[at][0] != pick["name"] or "s to use this session only" not in hint:
+        if at is None or rows[at][0] != pick["name"]:
             bail("Claude Code's picker moved")
+        # `s` is pressed only where the picker says what it does: a short terminal cuts that line off.
+        if "s to use this session only" not in hint:
+            bail("Claude Code's picker does not show its keys (its terminal may be too short for it)")
         said = f"Set model to {pick['name']} for this session only"
-        before = screen("--lines", "200").count(said)
+        # Counted with the line ends taken out: a narrow terminal folds what Claude Code says here onto two lines.
+        heard = lambda: " ".join(screen("--lines", "200").split()).count(said)
+        before = heard()
         keys("s")
         confirmed = False
         for _ in range(25):
@@ -2247,7 +2262,7 @@ def claude_switch(terminal, pick, want):
                 keys("enter")
                 confirmed = True
                 continue
-            if screen("--lines", "200").count(said) > before:
+            if heard() > before:
                 break
         else:
             shut()

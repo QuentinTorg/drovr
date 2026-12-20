@@ -251,9 +251,13 @@ async function deliverText(on, to, text, codex = false) {
   // kind isn't known here, so it is checked either way. In any case: its questions say "Enter to confirm", its
   // "Switch model?" warning "enter to confirm". The same two checks as `drovr send` and the phone page make.
   if (screen.slice(-800).toLowerCase().includes("enter to confirm")) throw new Error("it is showing a question; answer it in its terminal first");
-  // Its model picker left open (a switch that failed): Enter there would save a model as the person's default.
-  const lines = screen.split("\n"), last = lines.filter((x) => x.trim()).pop() ?? "";
-  if (last.includes("to navigate") && last.includes("esc to cancel") && lines.slice(-30).join("\n").includes("Select model")) throw new Error("its model picker is open; close it in its terminal first");
+  // Its model picker left open (a switch that failed): Enter there would save a model as the person's default. Its
+  // heading or its hint below the prompt box's last rule, as a narrow terminal folds the hint and a short one cuts
+  // it off: see claude_picker in bin/drovr, which this follows.
+  const all = screen.trimEnd().split("\n"), lines = all.slice(all.map((x) => /^\s*─+\s*$/.test(x)).lastIndexOf(true) + 1);
+  const hint = lines.slice(lines.map((x) => !x.trim()).lastIndexOf(true) + 1).map((x) => x.trim()).join(" ");
+  const head = lines.some((x, i) => x.trim() === "Select model" && (i === 0 || /^\s*▔+\s*$/.test(lines[i - 1])));
+  if (head || (hint.includes("enter to save") && hint.includes("esc to cancel"))) throw new Error("its model picker is open; close it in its terminal first");
   const r = await exec("hc", ["send", to, "--", text], { on, timeout: 30000 });
   if (r.code !== 0) throw new Error(r.stderr.trim() || "hc send failed");
 }
