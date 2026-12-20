@@ -28,7 +28,7 @@ DROVR = str(HERE.parent / "bin" / "drovr")
 STATE = Path(os.environ.get("DROVR_STATE", Path.home() / ".local/state/drovr"))
 SOCKET = STATE / "web.sock"  # `drovr web on` points Tailscale Serve here
 ORCH = "drovr-orchestrator"
-# Keys the page may press: named ones, any single printable character, and either with ctrl or alt.
+# Keys the page may press: named ones, any single printable character, and either with ctrl, alt or shift.
 NAMED = {"esc", "tab", "shift+tab", "enter", "backspace", "delete", "space", "up", "down", "left", "right",
          "home", "end", "pageup", "pagedown", *(f"f{i}" for i in range(1, 13))}
 
@@ -40,10 +40,10 @@ def a_key(k):
 VERBS = {"park", "resume", "continue", "close", "allow", "attach"}
 
 
-def hc_read(to, *more, timeout=15):
+def hc_read(to, *more):
     """A terminal's screen, as text alone. Read as JSON: plain `hc read` ends with a note of its own when it couldn't
     read everything ("[hc] incomplete: older output may be missing"), which would show as the terminal's last line."""
-    code, out, err = run("hc", "read", to, *more, "--json", timeout=timeout)
+    code, out, err = run("hc", "read", to, *more, "--json", timeout=15)
     if code:
         return code, "", err
     try:
@@ -79,24 +79,33 @@ def owner():
 SHELLS_ONLY = re.compile(r"\d+ shells? still running")
 
 
+def hc_ls(*args):
+    code, out, _ = run("hc", "ls", "--json", *args, timeout=15)
+    try:
+        return json.loads(out).get("terminals", []) if code == 0 else []
+    except (ValueError, AttributeError):
+        return []
+
+
+def hc_get(addr):
+    """What hc says of one terminal, or None when it can't say right now."""
+    code, out, _ = run("hc", "get", "--json", addr, timeout=15)
+    try:
+        t = json.loads(out) if code == 0 else None
+    except ValueError:
+        t = None
+    return t if isinstance(t, dict) else None
+
+
 def terminals():
     """hc's live terminals: address and name -> status."""
-    code, out, _ = run("hc", "ls", "--json", timeout=15)
-    try:
-        ts = json.loads(out).get("terminals", [])
-    except (ValueError, AttributeError):
-        return {}
     states = {}
-    for t in ts:
+    for t in hc_ls():
         if "/" in str(t.get("address", "")):  # another machine's ("desk/t74"): its names are this one's too
             continue
         state = t.get("status")
         if state == "working" and t.get("agent") == "claude-code":  # ls leaves out the message
-            code, out, _ = run("hc", "get", "--json", t["address"], timeout=15)
-            try:
-                st = json.loads(out).get("status")
-            except (ValueError, AttributeError):
-                st = None
+            st = (hc_get(t["address"]) or {}).get("status")
             st = st if isinstance(st, dict) else {}
             if SHELLS_ONLY.fullmatch(st.get("msg") or "") and st.get("state") == "working":
                 state = "idle"
@@ -111,68 +120,41 @@ def terminals():
 # with a name is drovr's, never a plain shell) or drovr made it (drovr's own id, until the panel names it). Its id is
 # then remembered, and its shells are listed by that label too, since a shell just opened has no "where" until
 # Herdr places it, and none at all while no Herdr window is open.
-SHELLS = "Shells"
 SHELLS_WHERE = re.compile(r"Shells(?: · ([^/]+))? / (.*)")  # "Shells / 2", or with its machine: "Shells · desk / 2"
-
-
-def shell_tab(where, addr):
-    """The tab's name when `where` is in that terminal's own machine's Shells space, else None. Only its own machine's
-    name: these are the terminals the phone may type into, and a space someone named "Shells · notes" isn't one."""
-    m = SHELLS_WHERE.fullmatch(str(where or ""))
-    return m[2] if m and m[1] in (None, machine_of(addr) or socket.gethostname().split(".")[0]) else None
 SHELLS_ID = "drovr-shells"
-shell_spaces = {}  # machine (None: this one) -> the Shells space's id there, as learned
+shell_space = None  # this computer's Shells space id, once learned
+host = lambda: socket.gethostname().split(".")[0]
 
 
-def hc_ls(*args):
-    code, out, _ = run("hc", "ls", "--json", *args, timeout=15)
-    try:
-        return json.loads(out).get("terminals", []) if code == 0 else []
-    except (ValueError, AttributeError):
-        return []
+def shell_tab(where):
+    """The tab's name when `where` is in this computer's Shells space, else None. Only under its own name: these are
+    the terminals the phone may type into, and a space someone named "Shells · notes" isn't one."""
+    m = SHELLS_WHERE.fullmatch(str(where or ""))
+    return m[2] if m and m[1] in (None, host()) else None
 
 
 def machine_of(addr):
     return addr.split("/")[0] if "/" in addr else None
 
 
-def placed(t):
-    """A shell Herdr shows in a Shells space: by where it is, and not one of drovr's (those have names)."""
-    return shell_tab(t.get("where"), t["address"]) is not None and not t.get("name")
-
-
-def labels(addr):
-    code, out, _ = run("hc", "get", "--json", addr, timeout=15)
-    try:
-        return json.loads(out).get("labels") or {} if code == 0 else None
-    except (ValueError, AttributeError):
-        return None
-
-
 def shells():
     """This computer's shells: [{on: None, name, shells: [{terminal, tab, state}]}]. Only its own: the page is one
     computer's, its tasks and its shells, and another machine hc reaches is opened at its own page. hc lists those
     machines' terminals too (as "desk/t74"); they are left out here, so a shell can't be opened on them either."""
-    mine = lambda t: machine_of(t["address"]) is None
-    found = {t["address"]: t for t in hc_ls() if mine(t) and placed(t)}
-    for addr in found:  # each machine's Shells space id, read once from one of its shells
-        on = machine_of(addr)
-        if on not in shell_spaces and (lb := labels(addr)) and lb.get("herdr.space"):
-            shell_spaces[on] = lb["herdr.space"]
-    for sid in {SHELLS_ID, *shell_spaces.values()}:
-        for t in hc_ls("--label", f"herdr.space={sid}"):
-            on = machine_of(t["address"])
-            if mine(t) and t["address"] not in found and not t.get("name") and (sid == SHELLS_ID or shell_spaces.get(on) == sid):
-                found[t["address"]] = t
-    machines = {None: []}
-    for addr, t in found.items():
-        if t.get("state") not in (None, "live"):
-            continue
-        machines.setdefault(machine_of(addr), []).append({"terminal": addr, "tab": shell_tab(t.get("where"), addr) or "new", "state": t.get("status")})
-    for v in machines.values():
-        v.sort(key=lambda x: int(re.sub(r"\D", "", x["terminal"].split("/")[-1]) or 0))  # opened order
+    global shell_space
+    mine = lambda t: machine_of(t["address"]) is None and not t.get("name")  # one with a name is drovr's
+    found = {t["address"]: t for t in hc_ls() if mine(t) and shell_tab(t.get("where")) is not None}
+    for addr in found:  # the Shells space's id, read once from one of its shells
+        if shell_space:
+            break
+        shell_space = ((hc_get(addr) or {}).get("labels") or {}).get("herdr.space") or None
+    for sid in {SHELLS_ID, shell_space} - {None}:
+        found.update({t["address"]: t for t in hc_ls("--label", f"herdr.space={sid}") if mine(t) and t["address"] not in found})
+    live = [{"terminal": addr, "tab": shell_tab(t.get("where")) or "new", "state": t.get("status")}
+            for addr, t in found.items() if t.get("state") in (None, "live")]
+    live.sort(key=lambda x: int(re.sub(r"\D", "", x["terminal"]) or 0))  # opened order
     # This computer's name too, so the page can say whose shells these are ("this computer" is the server, not the phone).
-    return [{"on": on, "name": on or socket.gethostname().split(".")[0], "shells": v} for on, v in machines.items()]
+    return [{"on": None, "name": host(), "shells": live}]
 
 
 def is_shell(addr):
@@ -181,42 +163,36 @@ def is_shell(addr):
     open in a browser from before, or an address written by hand."""
     if machine_of(addr) is not None:
         return False
-    code, out, _ = run("hc", "get", "--json", addr, timeout=15)
-    try:
-        t = json.loads(out) if code == 0 else None
-    except ValueError:
-        t = None
-    if not isinstance(t, dict):
+    t = hc_get(addr)
+    if t is None:
         return None
     lb = t.get("labels") or {}
     if t.get("state") != "live" or t.get("name"):
         return False
     sid = lb.get("herdr.space")
-    return shell_tab(lb.get("where"), addr) is not None or sid == SHELLS_ID or (sid is not None and shell_spaces.get(None) == sid)
+    return shell_tab(lb.get("where")) is not None or sid == SHELLS_ID or (sid is not None and shell_space == sid)
 
 
 def new_shell(on):
-    """A shell in that machine's Shells space, in a tab of its own, starting in that machine's home. Its address."""
-    mine = next((m for m in shells() if m["on"] == on), None)  # also learns the space's id
-    if mine is None:
+    """A shell in this computer's Shells space, in a tab of its own, starting in the home folder. Its address."""
+    if on:
         raise ValueError("not a machine this computer reaches")
-    space = shell_spaces.get(on)
+    mine = shells()[0]["shells"]  # also learns the space's id
+    space = shell_space
     if not space:
         # With shells there whose space couldn't be read, a new space would be a second "Shells": refused instead.
-        if any(sh["tab"] != "new" for sh in mine["shells"]):
+        if any(sh["tab"] != "new" for sh in mine):
             raise RuntimeError("couldn't tell which space the shells are in; try again")
         space = SHELLS_ID
-    args = ["run", "--bg", "--json", "--no-parent", "--no-notify", "--keep",
-            "--label", f"herdr.space={space}", "--label", f"herdr.tab=drovr-shell-{secrets.token_hex(4)}"]
-    # Another machine's starts in its home already; this one's would start where drovr-web runs.
-    args += ["--on", on] if on else ["--cwd", str(Path.home())]
-    code, out, err = run("hc", *args, timeout=30)
+    # In the home folder: left to itself it would start where drovr-web runs.
+    code, out, err = run("hc", "run", "--bg", "--json", "--no-parent", "--no-notify", "--keep", "--label", f"herdr.space={space}",
+                         "--label", f"herdr.tab=drovr-shell-{secrets.token_hex(4)}", "--cwd", str(Path.home()), timeout=30)
     try:
         if code == 0:
             return json.loads(out)["address"]
     except (ValueError, KeyError, TypeError):
         pass
-    raise RuntimeError(err.strip() or "hc could not start a shell")
+    raise RuntimeError(err or "hc could not start a shell")
 
 
 def tasks():
@@ -238,14 +214,14 @@ held, held_lock = {}, threading.Lock()
 
 
 def codex(to):
-    """Whether the terminal runs a Codex agent, which never shows the Claude questions send() looks for (and might
+    """Whether the terminal runs a Codex agent, which never shows the Claude questions refused() looks for (and might
     show the words, say in a diff of this file). Unknown counts as not Codex, so the check stays."""
     try:
         if to == ORCH:
             rec = json.loads((STATE / "orchestrator" / "record.json").read_text())
             return rec.get("kind", "codex") == "codex"
         return any(a.get("terminal") == to and not a.get("ended") and a.get("kind", "codex") == "codex" for t in tasks() for a in t.get("agents") or [])
-    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
+    except (OSError, ValueError, RuntimeError):
         return False
 
 
@@ -278,7 +254,7 @@ def send(to, text):
 
 
 # A pull request as the page draws it, fetched by this computer (which can reach GitHub) and kept a minute.
-pr_cache, pr_lock = {}, threading.Lock()
+pr_cache = {}
 PR_FIELDS = "title,body,state,isDraft,author,baseRefName,headRefName,reviewDecision,latestReviews,statusCheckRollup,mergeable,mergeStateStatus,headRefOid,additions,deletions,files,url,number"
 
 
@@ -301,10 +277,10 @@ def default_branch(repo):
     return default_branches[repo]
 
 
-def gh_api(url, endpoint, *args, timeout=60):
+def gh_api(url, endpoint, *args):
     """gh api on the pull request's own server and repo: an enterprise server's repo is not on github.com."""
     host, owner, name = url.split("/")[2:5]
-    return run("gh", "api", "--hostname", host, *args, f"repos/{owner}/{name}/{endpoint}", timeout=timeout)
+    return run("gh", "api", "--hostname", host, *args, f"repos/{owner}/{name}/{endpoint}", timeout=60)
 
 
 def behind(url, pr):
@@ -350,8 +326,7 @@ def merge_gate(url):
 
 
 def pull_request(url):
-    with pr_lock:
-        hit = pr_cache.get(url)
+    hit = pr_cache.get(url)
     if hit and time.time() - hit[0] < 60:
         return hit[1]
     code, out, err = run("gh", "pr", "view", url, "--json", PR_FIELDS, timeout=60)
@@ -370,8 +345,7 @@ def pull_request(url):
     pr["gate"] = merge_gate(url) if pr.get("state") == "OPEN" else None
     # Not kept while GitHub is still working out whether it can merge (it starts when asked): the next look has it.
     if (not pr["diff_error"] or pr["diff_final"]) and (pr["gate"] or {}).get("state") != "UNKNOWN":
-        with pr_lock:
-            pr_cache[url] = (time.time(), pr)
+        pr_cache[url] = (time.time(), pr)
     return pr
 
 
@@ -458,8 +432,7 @@ def task_repos(tid):
 
 def issue(repo, n):
     key = f"{repo}#{n}"
-    with pr_lock:
-        hit = issue_cache.get(key)
+    hit = issue_cache.get(key)
     if hit and time.time() - hit[0] < 60:
         return hit[1]
     url = f"https://{repo}"
@@ -478,8 +451,7 @@ def issue(repo, n):
            "assignees": [who(a) for a in i.get("assignees") or []], "milestone": (i.get("milestone") or {}).get("title"),
            "count": i.get("comments", 0),
            "comments": [{"author": who(c.get("user")), "at": c.get("created_at"), "body": c.get("body") or ""} for c in comments]}
-    with pr_lock:
-        issue_cache[key] = (time.time(), got)
+    issue_cache[key] = (time.time(), got)
     return got
 
 
@@ -559,9 +531,6 @@ def release_held():
 class Handler(BaseHTTPRequestHandler):
     server_version = "drovr-web"
 
-    def address_string(self):  # a Unix socket has no peer address
-        return "tailscale"
-
     def log_message(self, fmt, *args):  # quiet: the journal gets errors only
         pass
 
@@ -610,12 +579,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(data)
                 return
             if url.path == "/api/term/live":
-                size = None
-                if q.get("cols") and q.get("rows"):  # the phone's own size, asked for (see stream_live)
-                    try:
-                        size = (max(20, min(int(q["cols"]), 300)), max(5, min(int(q["rows"]), 200)))
-                    except ValueError:
-                        return self.reply(400, {"error": "cols and rows are numbers"})
+                # The phone's own size, asked for (see stream_live).
+                size = (max(20, min(int(q["cols"]), 300)), max(5, min(int(q["rows"]), 200))) if q.get("cols") and q.get("rows") else None
                 return self.stream_live(q.get("task"), self.target(q.get("task"), q.get("to")), size, str(q.get("sid") or ""))
             if url.path == "/api/tasks":
                 states = terminals()
@@ -746,15 +711,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not body.get("model"):
                     raise ValueError("pick a model")
                 pick = [f"--to={body['model']}"] + ([f"--effort={body['effort']}"] if body.get("effort") else [])
-                who = model_who(body.get("task"), body.get("role"))
-                old = role_terminal(body.get("task"), body.get("role"))
-                code, out, err = run(DROVR, "model", *pick, *who, timeout=120)
-                # Claude is started again in a new terminal: messages held for the old one go to it.
-                new = role_terminal(body.get("task"), body.get("role"))
-                if old and new and old != new:
-                    with held_lock:
-                        if held.get(old):
-                            held[new] = held.pop(old) + held.get(new, [])
+                # Both tools switch in place, in the same terminal: messages held for it stay where they are.
+                code, out, err = run(DROVR, "model", *pick, *model_who(body.get("task"), body.get("role")), timeout=120)
                 return self.reply(200, {"ok": out.strip()}) if code == 0 else self.reply(400, {"error": err})
             if path == "/api/send":
                 to = self.target(body.get("task"), body.get("to"))
@@ -790,8 +748,7 @@ class Handler(BaseHTTPRequestHandler):
                 # What was taken, so the phone puts back into the box only a message that had not gone yet.
                 return self.reply(200, {"ok": True, "taken": texts}) if not err else self.reply(400, {"error": err})
             if path == "/api/shells/new":
-                on = body.get("on") or None
-                return self.reply(200, {"terminal": new_shell(str(on) if on else None)})
+                return self.reply(200, {"terminal": new_shell(body.get("on"))})
             if path == "/api/keys":
                 to = self.target(body.get("task"), body.get("to"))
                 # One key, or a run of keys typed while the last request was out, pressed in order.
@@ -843,7 +800,8 @@ class Handler(BaseHTTPRequestHandler):
                 code, out, err = run(DROVR, verb, t["id"], *extra, timeout=120)
                 return self.reply(200, {"ok": True}) if code == 0 else self.reply(400, {"error": err})
             if path in ("/api/merge", "/api/ready", "/api/update", "/api/automerge", "/api/approve"):
-                # You merging from your own page: the same message rules drovr follows, and the override only when you tick it.
+                # You acting on a pull request from your own page. A merge follows the same message rules as drovr's, with the
+                # override only when you tick it.
                 t = task(str(body.get("task")))
                 known = next((p for p in (t or {}).get("prs") or [] if f"{p['url'].split('/')[4]}:{p['number']}" == str(body.get("n"))), None)
                 if not known:
@@ -892,25 +850,14 @@ class Handler(BaseHTTPRequestHandler):
                     if body.get("admin") and path == "/api/merge":
                         cmd.append("--admin")
                     code, out, err = run(*cmd, timeout=180)
-                with pr_lock:
-                    pr_cache.pop(url, None)
+                pr_cache.pop(url, None)
                 threading.Thread(target=run, args=(DROVR, "prs"), kwargs={"timeout": 300}, daemon=True).start()  # the list catches up
                 return self.reply(200, {"ok": True}) if code == 0 else self.reply(400, {"error": err or out or "gh failed"})
-            if path == "/api/add":
-                t, role = task(str(body.get("task"))), str(body.get("role") or "")
-                if not t or not re.fullmatch(r"[a-z][a-z0-9-]{0,19}", role):
-                    return self.reply(400, {"error": "a task and a short role name (letters, digits, -)"})
-                prompt = str(body.get("prompt") or "").strip()
-                agent = body.get("agent")
-                if agent not in (None, "", "codex", "claude"):
-                    return self.reply(400, {"error": "agent is codex or claude"})
-                code, out, err = run(DROVR, "add", t["id"], role, *([prompt] if prompt else []), *(["--agent", agent] if agent else []), timeout=180)
-                return self.reply(200, {"ok": True}) if code == 0 else self.reply(400, {"error": err})
             self.reply(404, {"error": "no such action"})
         except (ValueError, RuntimeError, TypeError) as e:
             self.reply(400, {"error": str(e)})
 
-    def stream_live(self, tid, to, size=None, sid=""):
+    def stream_live(self, tid, to, size, sid):
         """The terminal itself, as server-sent events, for the page's xterm.js: its size ("size" events, before the
         paint at that size and whenever it changes) and its output as it is drawn (base64, in order: a first paint of
         the whole screen, then what changes). Herdr's watch-only attach: this can never type into the terminal or
@@ -1003,8 +950,8 @@ class Handler(BaseHTTPRequestHandler):
                     self.reply(502, {"error": str(e) or "Herdr's API could not be reached"})
                 except OSError:
                     pass
-        except (BrokenPipeError, ConnectionResetError, ValueError, RuntimeError, OSError):
-            pass  # the page went away, or the terminal did, or drovr couldn't say: the page reconnects and is told then
+        except (ValueError, RuntimeError):
+            pass  # the terminal went away, or drovr couldn't say: the page reconnects and is told then
         finally:
             if proc:
                 proc.kill()
@@ -1026,7 +973,7 @@ class Handler(BaseHTTPRequestHandler):
                 if time.time() - checked > 5:
                     checked = time.time()
                     try:
-                        self.target(tid, to)  # raises once it is no longer one of the task's running agents
+                        self.target(tid, to)  # raises once it is no longer one of the task's running agents or a shell
                     except RuntimeError:
                         pass  # couldn't say just now (hc slow): asked again next time, the stream kept
                 if code != 0:
@@ -1043,7 +990,7 @@ class Handler(BaseHTTPRequestHandler):
                 time.sleep(0.35)
             self.wfile.write(b"event: end\ndata: {}\n\n")
             self.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError, ValueError, RuntimeError, OSError):
+        except (ValueError, RuntimeError, OSError):
             pass  # the page went away, or the agent did, or drovr couldn't say: the page reconnects and is told then
 
     def target(self, tid, to):
@@ -1182,12 +1129,7 @@ def screen_patch(old, new):
     return {"drop": drop, "keep": keep, "add": new[keep:]}
 
 
-def role_terminal(tid, role):
-    """The terminal a task's running role is in, or the orchestrator's name, which stays the same."""
-    if role == "orchestrator" or tid == "orchestrator":
-        return ORCH
-    t = task(str(tid)) if tid else None
-    return next((a["terminal"] for a in reversed((t or {}).get("agents") or []) if a["role"] == role and not a.get("ended")), None)
+
 
 
 def model_who(tid, role):
