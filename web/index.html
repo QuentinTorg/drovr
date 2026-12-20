@@ -49,7 +49,6 @@
   .shellbtn button { padding:10px 12px; }
   .shellbtn button + button { border-left:1px solid var(--bg); }
   .mono { font-family:ui-monospace,monospace; }
-  .mname { font-size:12px; color:var(--dim); padding-left:4px; }
   .group { padding:14px 14px 4px; font-size:12px; font-weight:600; display:flex; justify-content:space-between; text-transform:uppercase; letter-spacing:.04em; }
   .task { display:block; width:100%; text-align:left; padding:10px 14px; border-radius:10px; }
   .task:hover { background:var(--hover); }
@@ -430,7 +429,7 @@ function tabled(p) {
 function route() {
   const h = location.hash.slice(1).split("/").map(decodeURIComponent);
   if (h[0] === "orchestrator") return { task: "orchestrator", role: "orchestrator" };
-  // A machine's shells, as the desktop panel's Shells button shows them: "" is this computer.
+  // A machine's shells, as the desktop panel's Shells button shows them: "" is this computer, the only one listed now.
   if (h[0] === "shells") return { task: ":shells", on: h[1] || null, role: h[2] || null };
   if (h[0] === "t" && h[1]) return { task: h[1], role: h[2] || null };
   if (h[0] === "pr" && h[1] && h[2]) return { task: h[1], pr: h[2] };
@@ -555,7 +554,7 @@ function renderList() {
       .map(([label, color, key]) => [label, color, sorted(tasks.filter((t) => stage(t) === key && !stale(t))), true, key === "done" && older.length]);
   }
   const o = S.orch;
-  // A machine's shells: Shells goes to them, + opens another, as the desktop panel's buttons do.
+  // This computer's shells: Shells goes to them, + opens another, as the desktop panel's buttons do.
   const shellBtn = (m) => `<span class="shellbtn ${route()?.task === ":shells" && route().on === (m.on ?? null) ? "sel" : ""}"><button data-act="shells" data-on="${esc(m.on ?? "")}"><span class="mono">&gt;_</span> Shells</button><button data-act="newshell" data-on="${esc(m.on ?? "")}" aria-label="a new shell"${S.opening ? " disabled" : ""}>+</button></span>`;
   const html = `
     <header><h1>Tasks</h1></header>
@@ -565,7 +564,6 @@ function renderList() {
         <span style="font-size:12px;color:var(--dim)">${o.live ? esc(o.state ?? "") : "not running"}</span></button>
       ${shellBtn(S.shells.find((m) => !m.on) ?? { on: null })}
     </div>
-    ${S.shells.filter((m) => m.on).map((m) => `<div class="bar launch" style="padding-top:0"><span class="mname">${esc(m.on)}</span><span style="flex:1"></span>${shellBtn(m)}</div>`).join("")}
     <div class="bar">sort <button class="pill ${S.sort === "status" ? "on" : ""}" data-act="sort" data-sort="status">status</button>
       <button class="pill ${S.sort === "repo" ? "on" : ""}" data-act="sort" data-sort="repo">repo</button></div>
     ${[S.err, S.actErr].filter(Boolean).map((x) => `<div class="err">${esc(x)}</div>`).join("")}
