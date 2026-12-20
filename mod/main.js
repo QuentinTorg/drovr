@@ -2835,10 +2835,15 @@ export default class Tasks extends View {
     if (!ok) { this.held = [{ to: h.to, text: h.text, failed: !!h.failed || ok === false }, ...this.held]; cx.notify(); } // drawn again: deliver's own drawing came before it was back
   }
 
-  // Send what is held for one terminal (see sendHeld), picked when its turn has come: one dropped or taken back
-  // while it waited behind another delivery does not go.
+  // Send what is held for one terminal (see sendHeld). Whether it can take them, and what goes, are settled when its
+  // turn has come, not when the look asked: behind another delivery the agent may have begun a turn, or a message
+  // been dropped or taken back.
   async release(to, cx) {
-    await this.inTurn(() => sendHeld(this.heldKey(), to, (text) => this.typeNow(text, cx, to)));
+    await this.inTurn(async () => {
+      let state = this.herdrState(to);
+      if (state === "working" && await shellsOnly(this.view.on ?? null, to)) state = "idle"; // asked now: the look's answer may be old
+      if (state === "idle" || state === "done") await sendHeld(this.heldKey(), to, (text) => this.typeNow(text, cx, to));
+    });
     cx.notify();
   }
 
