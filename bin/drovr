@@ -688,6 +688,9 @@ def start_agent(task, role, prompt, model=None, resume=False, kind=None, effort=
     if not model and not before:  # a new one: the model and effort set for agents, if it runs that tool
         dm, de = job_default("agent", kind)
         model, effort = dm, effort or de
+    # A Claude agent recorded with a permission mode (from when its model was switched by restarting it) is brought
+    # back in that mode, and stays recorded so.
+    mode = was.get("mode")
     # Both name their log by session id, which is what resuming takes.
     session = re.search(r"([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$", old or "")
     if resume and not session:
@@ -709,7 +712,8 @@ def start_agent(task, role, prompt, model=None, resume=False, kind=None, effort=
         sys.exit(f"drovr: could not record that Claude Code trusts {task['repo']}: {why}")
     if kind == "claude":  # given its session id up front, so its log is known without searching
         sid = session[1] if session else str(uuid.uuid4())
-        cmd = [*CLAUDE, *(["--resume", sid] if session else ["--session-id", sid])] + model_args(kind, model, effort) + ([prompt] if prompt else [])
+        cmd = ([*CLAUDE, *(["--resume", sid] if session else ["--session-id", sid])] + model_args(kind, model, effort)
+               + (["--permission-mode", mode] if mode else []) + ([prompt] if prompt else []))
     else:
         cmd = [*CODEX, *(["resume", session[1]] if session else [])] + model_args(kind, model, effort) + ([prompt] if prompt else [])
     started = time.time()
@@ -720,6 +724,7 @@ def start_agent(task, role, prompt, model=None, resume=False, kind=None, effort=
     # The first prompt is not sent through hc, so note here who gave it.
     agent = {"role": role, "terminal": terminal, "name": name, "started": started, "log": old, "kind": kind,
              **({"session": sid} if sid else {}), **({"model": model} if model else {}), **({"effort": effort} if effort else {}),
+             **({"mode": mode} if mode else {}),
              "first_from": "the orchestrator" if os.environ.get("DROVR_FROM") == "orchestrator" else "the person"}
 
     def change(t):
@@ -1911,7 +1916,7 @@ def launch_orchestrator(a):
     old = read_json(ORCH / "record.json") or {}
     for t in here_terminals():
         if t.get("name") == "drovr-orchestrator" and t.get("status"):  # one runs that its starter died before recording
-            write_orch_record(old, {**{k: old[k] for k in ("model", "effort", "kind", "session", "switched", "chosen", "default") if k in old},
+            write_orch_record(old, {**{k: old[k] for k in ("model", "effort", "mode", "kind", "session", "switched", "chosen", "default") if k in old},
                                     "terminal": t["address"], "started": time.time()})
             return
     kind = settings()["orchestrator"]  # the tool it runs
@@ -1957,7 +1962,7 @@ def launch_orchestrator(a):
         "- Where their guidance says which tool, model or effort suits a kind of work, start agents that way with "
         "`--agent`, `--model` and `--effort` on `drovr new` and `drovr add` (`drovr models` lists the choices); otherwise "
         "leave those off and drovr's settings apply.\n")
-    sid = None
+    sid = mode = None
     if kind == "claude":
         # The same approvals the Codex rule file gives, in this folder's own settings so nothing else gets them:
         # its drovr, and looking at and messaging terminals. Starting, killing and keys still ask.
@@ -1966,7 +1971,9 @@ def launch_orchestrator(a):
         # Back in its last session when there is one (after a reboot, say), so it keeps what it was told.
         last = None if a.fresh or old.get("kind") != "claude" else old.get("session")
         sid = last if last and claude_log(last) else str(uuid.uuid4())
-        cmd = [*CLAUDE, *(["--resume", sid] if sid == last else ["--session-id", sid])] + model_args(kind, model, effort)
+        mode = old.get("mode") if same else None  # one recorded with a permission mode comes back in it
+        cmd = ([*CLAUDE, *(["--resume", sid] if sid == last else ["--session-id", sid])] + model_args(kind, model, effort)
+               + (["--permission-mode", mode] if mode else []))
     else:
         last, log = (None, None) if a.fresh or old.get("kind", "codex") != "codex" else last_orchestrator_session()
         cmd = [*CODEX, *(["resume", last] if last else [])] + model_args(kind, model, effort)
@@ -1976,6 +1983,7 @@ def launch_orchestrator(a):
     # A resumed Codex session keeps its old log, which the search by start time would never find: record it.
     write_orch_record(old, {"terminal": terminal, "started": started, "model": model, "kind": kind, **({"effort": effort} if effort else {}),
                             **({"default": True} if from_default else {}), **({"chosen": chosen} if chosen else {}),
+                            **({"mode": mode} if kind == "claude" and mode else {}),
                             **({"session": sid} if sid else {}), **({"log": log} if kind == "codex" and last else {})})
     print(f"orchestrator started ({terminal})")
 
