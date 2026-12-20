@@ -239,8 +239,8 @@ function popOrchestrator(on, mode = "chat") {
 // Messages held for an orchestrator whose window may be closed: kept by machine, sent by the task list once it's idle.
 const orchHeld = (on) => `drovr-held:orch:${on ?? ""}`;
 // A held message being sent now carries when that began, so no other look or pane sends it too. The note lapses by
-// itself, after longer than two sends can take (one waiting behind another), so one whose pane went away mid-send
-// is not left waiting for good.
+// itself, after longer than a send can take (it gives up at 40 s), so one whose pane went away mid-send is not
+// left waiting for good.
 const trying = (h) => h.trying > Date.now() - 90000;
 const sameHeld = (a, b) => a.to === b.to && a.text === b.text && !a.failed === !b.failed;
 
@@ -248,7 +248,8 @@ const sameHeld = (a, b) => a.to === b.to && a.text === b.text && !a.failed === !
 // typed: it waits on, and is tried again at the next look) or false (it may have gone in before the send failed:
 // marked, and not sent again unasked). The messages stay in the list while they are tried, so their cards stay on
 // screen with × and the rest working: taken out and put back, a card came and went at every try, and the end of
-// the chat with it.
+// the chat with it. Call it when the send can begin at once: what goes is what waits then, and the note is no older
+// than the send.
 async function sendHeld(key, to, send) {
   const due = (h) => h.to === to && !h.failed && !trying(h), list = shared(key) ?? [], at = Date.now();
   if (!list.some(due)) return;
@@ -2834,19 +2835,27 @@ export default class Tasks extends View {
     if (!ok) { this.held = [{ to: h.to, text: h.text, failed: !!h.failed || ok === false }, ...this.held]; cx.notify(); } // drawn again: deliver's own drawing came before it was back
   }
 
-  // Send what is held for one terminal (see sendHeld).
+  // Send what is held for one terminal (see sendHeld), picked when its turn has come: one dropped or taken back
+  // while it waited behind another delivery does not go.
   async release(to, cx) {
-    await sendHeld(this.heldKey(), to, (text) => this.deliver(text, cx, to));
+    await this.inTurn(() => sendHeld(this.heldKey(), to, (text) => this.typeNow(text, cx, to)));
     cx.notify();
   }
 
-  async deliver(message, cx, to = this.to) {
-    // One delivery at a time from this pane (Enter, held ones released, "send now"): two pastes into one agent's
-    // box at once could run together.
+  // One delivery at a time from this pane (Enter, held ones released, "send now"): two pastes into one agent's
+  // box at once could run together. What f does begins when its turn has come.
+  async inTurn(f) {
     const before = this.lane ?? Promise.resolve();
     let done;
     this.lane = new Promise((r) => { done = r; });
     await before;
+    try { return await f(); } finally { done(); }
+  }
+
+  deliver(message, cx, to = this.to) { return this.inTurn(() => this.typeNow(message, cx, to)); }
+
+  // True if it went, null if drovr refused it (nothing was typed), false if the send failed (it may have gone in).
+  async typeNow(message, cx, to) {
     try {
       const about = this.view.kind === "task" && to === "drovr-orchestrator";
       const text = about ? `About task ${this.view.id} (${this.view.name}): ${message}` : message;
@@ -2856,9 +2865,8 @@ export default class Tasks extends View {
       return true;
     } catch (e) {
       this.say(to, String(e?.message ?? e));
-      return e?.typed === false ? null : false; // null: refused, nothing was typed
+      return e?.typed === false ? null : false;
     } finally {
-      done();
       cx.notify();
     }
   }
