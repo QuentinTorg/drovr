@@ -4,7 +4,7 @@
 One file per task in the state folder. Everything else (viewer, orchestrator)
 only reads those files. No dependencies beyond Python and the hc and codex CLIs (claude too, for Claude agents).
 """
-import argparse, contextlib, errno, fcntl, functools, glob, json, os, re, shlex, shutil, signal, subprocess, sys, tempfile, time, urllib.parse, uuid
+import argparse, contextlib, errno, fcntl, glob, json, os, re, shlex, shutil, signal, subprocess, sys, tempfile, time, urllib.parse, uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -192,7 +192,6 @@ def settled(status):
 
 def cut(s, n):
     """s in at most n characters, cut at a word boundary, so a name is never left mid-word."""
-    n = max(n, 1)
     if len(s) > n:
         s = s[:n + 1].rsplit("-", 1)[0] if "-" in s[:n + 1] else s[:n]
     return s.strip("-")
@@ -467,8 +466,7 @@ def record_trust(repo):
 
 def process_started(pid):
     ticks = int(open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[19])
-    booted = time.time() - float(open("/proc/uptime").read().split()[0])
-    return booted + ticks / os.sysconf("SC_CLK_TCK")
+    return booted().timestamp() + ticks / os.sysconf("SC_CLK_TCK")
 
 
 def claude_session(pid, since=None):
@@ -664,7 +662,7 @@ def launch(name, cwd, space, tab, labels, cmd, agent=True, replace=False, trust=
     return t["address"]
 
 
-def start_agent(task, role, prompt, model=None, resume=False, kind=None, effort=None, mode=None):
+def start_agent(task, role, prompt, model=None, resume=False, kind=None, effort=None):
     """Start an agent on a task. With resume, it picks up the session the last agent in that role left.
 
     kind is codex or claude; unset, a resumed agent keeps what it ran and a new one gets the setting.
@@ -676,13 +674,13 @@ def start_agent(task, role, prompt, model=None, resume=False, kind=None, effort=
     if any(x["role"] == role and x["terminal"] in running and not x.get("ended") for x in task["agents"]):
         sys.exit(f"drovr: '{task['id']}' already has a running {role}; give the new agent another role name")
     # hc allows 32 characters: shorten the task, never the role. Cut exactly, not at a word, so roles of up to 11
-    # characters keep the 20 that cmd_new makes unique among tasks.
+    # characters keep the 20 that own_id makes unique among tasks.
     name = f"{task['id'][:31 - len(role)].rstrip('-')}-{role}"
     # Claude's log is known by its session id before the record has caught up with it (a first turn a moment ago).
     log_of = lambda x: x.get("log") or (x.get("session") and claude_log(x["session"])) or None
     before = next((x for x in task["agents"] if x["role"] == role and log_of(x)), None) if resume else None
     old = before and log_of(before)
-    kind = (before or {}).get("kind", "codex") if before else kind or settings()["agent"]
+    kind = before.get("kind", "codex") if before else kind or settings()["agent"]
     # Back on the model and effort it was switched to, not the tool's default (after a reboot, say).
     # An effort belongs to its model: kept only when the model is too (a new one starts on its own default).
     was = before or {}
@@ -690,7 +688,9 @@ def start_agent(task, role, prompt, model=None, resume=False, kind=None, effort=
     if not model and not before:  # a new one: the model and effort set for agents, if it runs that tool
         dm, de = job_default("agent", kind)
         model, effort = dm, effort or de
-    mode = mode or was.get("mode")
+    # A Claude agent recorded with a permission mode (from when its model was switched by restarting it) is brought
+    # back in that mode, and stays recorded so.
+    mode = was.get("mode")
     # Both name their log by session id, which is what resuming takes.
     session = re.search(r"([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$", old or "")
     if resume and not session:
@@ -758,7 +758,7 @@ def start_agent(task, role, prompt, model=None, resume=False, kind=None, effort=
     else:
         agent["log"] = find_session_log(task["worktree"], started, taken, wait=30 if prompt else 0)
     if agent["log"]:
-        update(task["id"], lambda t: [x.update(log=agent["log"]) for x in t["agents"] if x["terminal"] == terminal] or None)
+        update(task["id"], lambda t: [x.update(log=agent["log"]) for x in t["agents"] if x["terminal"] == terminal])
     return agent
 
 
@@ -1059,7 +1059,7 @@ def orchestrator_sends():
             # the terminal is the first word after the command and any options
             targets = set(re.findall(r"hc\s+send\s+(?:--?[\w-]+\s+)*[\\\"']*(?:[\w-]+/)?([\w-]+)", text))
             # The task may be a quoted name with spaces. Looked up by its file first: resolving every old line
-            # of a log that keeps growing would read all records each time. Only a numbered id (see cmd_new),
+            # of a log that keeps growing would read all records each time. Only a numbered id (see own_id),
             # which isn't its name made into an id, needs all records read.
             for m in re.finditer(SEND_RE, text):
                 task_name, role = m["quoted"] or m["bare"], m["role"]
@@ -1406,7 +1406,7 @@ def refresh(task_id, settle, tries=2, force=False):
     # going on, not it taking the task back from you.
     # A window runs from the wake to the end of the orchestrator's turn on that step (see retry_wakes); one still open
     # runs to now.
-    windows = [w for w in task.get("loop_sends") or []] + ([[task["loop_open"]["at"], time.time()]] if task.get("loop_open") else [])
+    windows = list(task.get("loop_sends") or []) + ([[task["loop_open"]["at"], time.time()]] if task.get("loop_open") else [])
     by_loop = lambda m: m["from"] == "orchestrator" and any(a <= _epoch(m["ts"] or "") <= b for a, b in windows)
     asks = [m for t in turns for m in t["msgs"] if m["kind"] == "to" and m["to"] != "orchestrator" and m["from"] in ("person", "orchestrator")
             and not by_loop(m)]
@@ -1454,7 +1454,7 @@ def refresh(task_id, settle, tries=2, force=False):
 def cmd_status(a):
     # A reading asked for by refresh_prs is forced: nothing new in the chat, which is the point. Taken off only once
     # it has been read, so one that fails is asked for again (the watcher's pass retries tasks with the mark).
-    asked = bool((load(a.task) or {}).get("recheck"))
+    asked = bool(load(a.task).get("recheck"))
     try:
         refresh(a.task, a.settle, force=a.force or asked)
         if asked:
@@ -1919,12 +1919,11 @@ def launch_orchestrator(a):
             write_orch_record(old, {**{k: old[k] for k in ("model", "effort", "mode", "kind", "session", "switched", "chosen", "default") if k in old},
                                     "terminal": t["address"], "started": time.time()})
             return
-    # The tool it runs: the setting, unless the caller names one.
-    kind = getattr(a, "kind", None) or settings()["orchestrator"]
+    kind = settings()["orchestrator"]  # the tool it runs
     same = old.get("kind", "codex") == kind  # a model name is one tool's, and an effort its model's
     # Named by the caller; else what it ran before, if the person chose that (switched or named it) since last choosing
     # the setting; else the model and effort set for the orchestrator, so a change to that setting takes at its next start.
-    told = getattr(a, "effort", None)
+    told = a.effort
     from_default = False
     # When the person chose what it runs, to set against when they last chose its setting: a switch, or a start that
     # named it, carried over restarts that kept it (a restart is not a choice). Taken now, before the setting's time
@@ -1970,13 +1969,13 @@ def launch_orchestrator(a):
         (ORCH / ".claude").mkdir(exist_ok=True)
         write_json(ORCH / ".claude/settings.json", {"permissions": {"allow": [f"Bash({mine}:*)"] + [f"Bash(hc {c}:*)" for c in ("ls", "get", "read", "send")]}})
         # Back in its last session when there is one (after a reboot, say), so it keeps what it was told.
-        last = None if getattr(a, "fresh", False) or old.get("kind") != "claude" else old.get("session")
+        last = None if a.fresh or old.get("kind") != "claude" else old.get("session")
         sid = last if last and claude_log(last) else str(uuid.uuid4())
-        mode = getattr(a, "mode", None) or (old.get("mode") if same else None)
+        mode = old.get("mode") if same else None  # one recorded with a permission mode comes back in it
         cmd = ([*CLAUDE, *(["--resume", sid] if sid == last else ["--session-id", sid])] + model_args(kind, model, effort)
                + (["--permission-mode", mode] if mode else []))
     else:
-        last, log = (None, None) if getattr(a, "fresh", False) or old.get("kind", "codex") != "codex" else last_orchestrator_session()
+        last, log = (None, None) if a.fresh or old.get("kind", "codex") != "codex" else last_orchestrator_session()
         cmd = [*CODEX, *(["resume", last] if last else [])] + model_args(kind, model, effort)
     started = time.time()
     # Space and tab ids no repo or task can get.
@@ -2067,11 +2066,6 @@ def model_choices(kind):
              "efforts": (m.get("runtime") or {}).get("effort_levels") or [o["id"] for o in (m.get("thinking") or {}).get("effort_options") or [] if o.get("id")],
              "default": (m.get("runtime") or {}).get("default_effort"), "more": m.get("section") != "main",
              "auto": m.get("auto_permission_mode") != "unavailable"} for m in main if m.get("id")]
-
-
-# Claude Code's permission mode as its footer words it, and as --permission-mode takes it.
-MODES = {"auto mode on": "auto", "manual mode on": "manual", "accept edits on": "acceptEdits", "plan mode on": "plan",
-         "bypass permissions on": "bypassPermissions"}
 
 
 def footer(terminal):
@@ -2333,7 +2327,7 @@ def cmd_model(a):
     if a.orchestrator:  # the person's choice now, kept over the orchestrator setting at its next start
         write_json(ORCH / "record.json", {k: v for k, v in {**(read_json(ORCH / "record.json") or {}), **note}.items() if k != "default"})
     else:
-        update(a.task, lambda t: [x.update(note) for x in t["agents"] if x["terminal"] == terminal] or None)
+        update(a.task, lambda t: [x.update(note) for x in t["agents"] if x["terminal"] == terminal])
     print(f"{'orchestrator' if a.orchestrator else a.task + ' ' + a.role}: {pick['id']}{' ' + want if want else ''}")
 
 
@@ -2590,7 +2584,7 @@ def cmd_ls(a):
         return
     if tasks and not live:
         print("● nothing is watching, so these are not kept up to date; start it with: drovr orchestrator")
-    state = terminals().get(orch, {}).get("state") if orch else None
+    state = states.get(orch, {}).get("state") if orch else None
     if state in ("blocked", "error"):
         print(f"● orchestrator is {state}; its steps are waiting")
     by_repo = {}
@@ -3335,9 +3329,9 @@ def cmd_merge(a):
     task = load(a.task)
     if "merge" not in (task.get("allow") or []):
         sys.exit(f"drovr: merging is not allowed on '{task['id']}'; the person decides")
-    if a.pr not in {p["url"] for p in task.get("prs") or []} | {str(p["number"]) for p in task.get("prs") or []}:
+    urls = [p["url"] for p in task.get("prs") or [] if a.pr in (p["url"], str(p["number"]))]
+    if not urls:
         sys.exit(f"drovr: {a.pr} is not one of '{task['id']}''s pull requests")
-    urls = [p["url"] for p in task["prs"] if a.pr in (p["url"], str(p["number"]))]
     if len(urls) > 1:  # the same number in the repo and a submodule: a merge can't be undone, so never guess
         sys.exit(f"drovr: '{task['id']}' has more than one #{a.pr}; give its URL: {', '.join(urls)}")
     url = urls[0]
@@ -3372,12 +3366,7 @@ def cmd_merge(a):
     readied = (task.get("readied") or {}).get(url)
     rollup = pr.get("statusCheckRollup") or []
     if readied:
-        def started(c):
-            at = c.get("startedAt") or c.get("createdAt") or c.get("completedAt")
-            try:
-                return datetime.fromisoformat(at.replace("Z", "+00:00")).timestamp()
-            except (AttributeError, ValueError):
-                return 0
+        started = lambda c: _epoch(c.get("startedAt") or c.get("createdAt") or c.get("completedAt") or "")
         # Unfinished ones always count (as running): a queued check may carry no start time yet. Finished ones count
         # if they started once it had left draft (both times GitHub's; see above).
         rollup = [c for c in rollup if (c.get("conclusion") or c.get("state") or c.get("status")) in RUNNING or started(c) >= readied]
