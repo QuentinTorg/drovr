@@ -2399,7 +2399,12 @@ def cmd_type(a):
         codex = rec.get("kind") == "codex"
     else:
         codex = any(ag["terminal"] == a.terminal and not ag.get("ended") and ag.get("kind") == "codex" for t in all_tasks() for ag in t["agents"])
-    if not codex and (why := asking(a.terminal)):
+    why = None if codex else asking(a.terminal)
+    # A permission prompt, either tool's, hc does count as blocked, and hc send would refuse it in hc's own words:
+    # said here as the other two are, so a message held for later is known not to have been typed.
+    if not why and ((hc_json("get", a.terminal) or {}).get("status") or {}).get("state") == "blocked":
+        why = "it is asking something; answer that first"
+    if why:
         print(f"drovr: {why}", file=sys.stderr)
         sys.exit(2)
     os.execvp("hc", ["hc", "send", a.terminal, "--", a.text])
