@@ -238,13 +238,36 @@ function popOrchestrator(on, mode = "chat") {
 
 // Messages held for an orchestrator whose window may be closed: kept by machine, sent by the task list once it's idle.
 const orchHeld = (on) => `drovr-held:orch:${on ?? ""}`;
+// A held message being sent now carries when that began, so no other look or pane sends it too. The note lapses by
+// itself, after longer than a send can take (it gives up at 40 s), so one whose pane went away mid-send is not
+// left waiting for good.
+const trying = (h) => h.trying > Date.now() - 90000;
+const sameHeld = (a, b) => a.to === b.to && a.text === b.text && !a.failed === !b.failed;
+
+// Send what waits under `key` for one terminal, as one message. `send` answers true (it went), null (refused, nothing
+// typed: it waits on, and is tried again at the next look) or false (it may have gone in before the send failed:
+// marked, and not sent again unasked). The messages stay in the list while they are tried, so their cards stay on
+// screen with × and the rest working: taken out and put back, a card came and went at every try, and the end of
+// the chat with it. Call it when the send can begin at once: what goes is what waits then, and the note is no older
+// than the send.
+async function sendHeld(key, to, send) {
+  const due = (h) => h.to === to && !h.failed && !trying(h), list = shared(key) ?? [], at = Date.now();
+  if (!list.some(due)) return;
+  const text = list.filter(due).map((h) => h.text).join("\n\n");
+  setShared(key, list.map((h) => (due(h) ? { ...h, trying: at } : h)));
+  const ok = await send(text);
+  // Only those still there: one dropped, or taken back into the box, while it was tried stays gone.
+  const mine = (h) => h.to === to && h.trying === at, now = shared(key) ?? [];
+  setShared(key, ok ? now.filter((h) => !mine(h)) : now.map((h) => (mine(h) ? { to: h.to, text: h.text, failed: ok === false } : h)));
+}
 
 // Type a message into an agent's terminal and press Enter, through drovr on its machine: it decides whether the
 // terminal can take one now (a question or Claude's model picker on its screen), for the phone page too. Throws what
-// went wrong.
+// went wrong, with typed: false when drovr refused it (exit 2), so nothing went in; any other failure may have come
+// after the text did.
 async function deliverText(on, to, text) {
   const r = await exec("drovr", ["type", to, "--", text], { on, timeout: 40000 });
-  if (r.code !== 0) throw new Error(r.stderr.trim().replace(/^drovr: /, "") || "hc send failed");
+  if (r.code !== 0) throw Object.assign(new Error(r.stderr.trim().replace(/^drovr: /, "") || "hc send failed"), { typed: r.code !== 2 });
 }
 
 // Show a tab with one agent's terminal filling it: the live view, the chat pane's bar still under it (./header).
@@ -723,19 +746,19 @@ export default class Tasks extends View {
   async releaseOrchHeld(cx) {
     for (const t of terminals().filter((x) => x.name === "drovr-orchestrator")) {
       const addr = String(t.address ?? ""), on = addr.includes("/") ? addr.split("/")[0] : null;
-      // Not one that failed to send: it may have gone in before hc gave up, so it goes again only when you say.
-      const all = shared(orchHeld(on)) ?? [], list = all.filter((h) => !h.failed);
       let state = t.status ?? t.state;
       // Asked on every look while it says working, as the task list's spinner goes by it too.
       ORCH_SHELLS[on ?? ""] = state === "working" && await shellsOnly(on, "drovr-orchestrator");
       if (state === "working" && ORCH_SHELLS[on ?? ""]) state = "idle";
-      if (!list.length || (state !== "idle" && state !== "done")) continue;
-      setShared(orchHeld(on), all.filter((h) => h.failed));
-      // Said at once, and gone once a later one goes through: it stood until something else replaced it.
-      try {
-        await deliverText(on, "drovr-orchestrator", list.map((h) => h.text).join("\n\n"));
-        if (this.said?.startsWith("orchestrator: ")) { this.said = null; cx.notify(); }
-      } catch (e) { setShared(orchHeld(on), [...list.map((h) => ({ ...h, failed: true })), ...(shared(orchHeld(on)) ?? [])]); this.said = `orchestrator: ${e?.message ?? e}`; cx.notify(); }
+      if (state !== "idle" && state !== "done") continue;
+      await sendHeld(orchHeld(on), "drovr-orchestrator", async (text) => {
+        // Said at once, and gone once a later one goes through: it stood until something else replaced it.
+        try {
+          await deliverText(on, "drovr-orchestrator", text);
+          if (this.said?.startsWith("orchestrator: ")) { this.said = null; cx.notify(); }
+          return true;
+        } catch (e) { this.said = `orchestrator: ${e?.message ?? e}`; cx.notify(); return e?.typed === false ? null : false; }
+      });
     }
   }
 
@@ -2765,16 +2788,17 @@ export default class Tasks extends View {
         // those aren't kept waiting for it.
         if (ok && m.typed && !/^[/!]/.test(m.typed)) this.sent = [...this.sent, { to: m.to, text: m.text, typed: m.typed, after: m.after, at: Date.now() }];
         if (ok) { this.atEnd = false; continue; }
-        // It failed: it and everything queued behind it for that agent stay together and in order.
+        // It failed: it and everything queued behind it for that agent stay together and in order. Marked failed
+        // unless it was refused (nothing typed): those go by themselves once the agent can take them.
         const rest = this.outbox.filter((x) => x.to === m.to);
         this.outbox = this.outbox.filter((x) => x.to !== m.to);
-        if (rest.length) this.held = [...this.held, ...[m, ...rest].map((x) => ({ to: x.to, text: x.text, failed: true }))];
+        if (rest.length) this.held = [...this.held, ...[m, ...rest].map((x) => ({ to: x.to, text: x.text, failed: ok === false }))];
         else if (m.to === this.to && !this.input.value().trim() && !this.images.length) {
           this.input.set_value(m.raw ?? m.typed); this.images = m.images; // back in the box, to change and send again
         } else {
           // You have moved on (another agent, or a new message): it waits with the held ones, where "send now",
           // × and a click to change it all work, rather than in a box now meant for something else.
-          this.held = [...this.held, { to: m.to, text: m.text, failed: true }];
+          this.held = [...this.held, { to: m.to, text: m.text, failed: ok === false }];
         }
         cx.notify();
       }
@@ -2783,10 +2807,11 @@ export default class Tasks extends View {
     });
   }
 
-  // Take one held message out of the list, found by what it is, not where it was drawn: release() may have sent
-  // and removed others since. False if it is gone (sent already).
+  // Take one held message out of the list, found by what it is (its mark too: the same words may wait twice, once
+  // marked), not where it was drawn: release() may have sent and removed others since. False if it is gone (sent
+  // already).
   takeHeld(h) {
-    const list = this.held, i = list.findIndex((x) => x.to === h.to && x.text === h.text);
+    const list = this.held, i = list.findIndex((x) => sameHeld(x, h));
     if (i < 0) return false;
     this.held = list.filter((_x, j) => j !== i);
     return true;
@@ -2802,28 +2827,40 @@ export default class Tasks extends View {
     cx.notify();
   }
 
-  // One held message, sent at once; kept if the send fails.
+  // One held message, sent at once; kept if the send fails, with the mark it had unless this try may have typed it.
   async releaseOne(h, cx) {
+    if (this.held.some((x) => sameHeld(x, h) && trying(x))) return; // it is being sent this moment
     if (!this.takeHeld(h)) return;
-    if (!(await this.deliver(h.text, cx, h.to))) this.held = [{ ...h, failed: true }, ...this.held];
+    const ok = await this.deliver(h.text, cx, h.to);
+    if (!ok) { this.held = [{ to: h.to, text: h.text, failed: !!h.failed || ok === false }, ...this.held]; cx.notify(); } // drawn again: deliver's own drawing came before it was back
   }
 
-  // Send what is held for one terminal; kept if the send fails.
+  // Send what is held for one terminal (see sendHeld). Whether it can take them, and what goes, are settled when its
+  // turn has come, not when the look asked: behind another delivery the agent may have begun a turn, or a message
+  // been dropped or taken back.
   async release(to, cx) {
-    // Not one that failed to send: it may have gone in before hc gave up, so it goes again only when you say.
-    const mine = this.held.filter((h) => h.to === to && !h.failed);
-    if (!mine.length) return;
-    this.held = this.held.filter((h) => !(h.to === to && !h.failed)); // by what it is: shared state hands out copies
-    if (!(await this.deliver(mine.map((h) => h.text).join("\n\n"), cx, to))) this.held = [...mine.map((h) => ({ ...h, failed: true })), ...this.held];
+    await this.inTurn(async () => {
+      let state = this.herdrState(to);
+      if (state === "working" && await shellsOnly(this.view.on ?? null, to)) state = "idle"; // asked now: the look's answer may be old
+      if (state === "idle" || state === "done") await sendHeld(this.heldKey(), to, (text) => this.typeNow(text, cx, to));
+    });
+    cx.notify();
   }
 
-  async deliver(message, cx, to = this.to) {
-    // One delivery at a time from this pane (Enter, held ones released, "send now"): two pastes into one agent's
-    // box at once could run together.
+  // One delivery at a time from this pane (Enter, held ones released, "send now"): two pastes into one agent's
+  // box at once could run together. What f does begins when its turn has come.
+  async inTurn(f) {
     const before = this.lane ?? Promise.resolve();
     let done;
     this.lane = new Promise((r) => { done = r; });
     await before;
+    try { return await f(); } finally { done(); }
+  }
+
+  deliver(message, cx, to = this.to) { return this.inTurn(() => this.typeNow(message, cx, to)); }
+
+  // True if it went, null if drovr refused it (nothing was typed), false if the send failed (it may have gone in).
+  async typeNow(message, cx, to) {
     try {
       const about = this.view.kind === "task" && to === "drovr-orchestrator";
       const text = about ? `About task ${this.view.id} (${this.view.name}): ${message}` : message;
@@ -2833,9 +2870,8 @@ export default class Tasks extends View {
       return true;
     } catch (e) {
       this.say(to, String(e?.message ?? e));
-      return false;
+      return e?.typed === false ? null : false;
     } finally {
-      done();
       cx.notify();
     }
   }
