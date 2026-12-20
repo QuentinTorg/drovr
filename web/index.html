@@ -57,15 +57,13 @@
   .mark { width:12px; flex:none; text-align:center; }
   .bub.mine.held { background:transparent; border:1px dashed var(--line); color:var(--dim); }
   .heldbar { display:flex; justify-content:flex-end; gap:4px; margin:-2px -4px 4px 0; }
-  .spin { display:inline-block; width:8px; height:8px; border:1.5px solid currentColor; border-right-color:transparent; border-radius:50%; animation:spin .9s linear infinite; }
-  @keyframes spin { to { transform:rotate(360deg); } }
   .name { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .repo { flex:none; max-width:40%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; color:var(--dim); }
   .ask { padding-left:20px; font-size:13px; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .open .ask { white-space:normal; }
   .prs { padding-left:20px; display:flex; gap:8px; flex-wrap:wrap; font-size:13px; }
   .prs a { text-decoration:none; }
-  .prs .donebtn { background:none; border:0; padding:0; font:inherit; font-size:12.5px; color:var(--accent); cursor:pointer; }
+  .prs .donebtn { font-size:12.5px; color:var(--accent); }
   /* A folded task shows its numbers when they fit on one line, else a dot per pull request. */
   .prs .dots { display:none; align-items:center; gap:4px; } .prs .dots i { width:7px; height:7px; border-radius:50%; background:var(--muted); }
   .prs .dots i.ready { background:var(--done); } .prs .dots i.bad { background:var(--bad); } .prs .dots i.wait { background:var(--dim); }
@@ -166,7 +164,6 @@
   .asking .qfoot span { flex:1; min-width:0; } .asking .qfoot .btn, .asking .controls .btn { min-height:40px; min-width:40px; }
   body.kb .compose { padding-bottom:6px !important; }
   .compose { padding:8px 10px; padding-bottom:max(10px, env(safe-area-inset-bottom)); background:var(--panel); border-top:1px solid var(--line); }
-  .compose .to { font-size:12px; color:var(--dim); margin:0 2px 6px; display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
   /* The message gets the full width; the chip and the buttons sit under it. */
   .compose form { position:relative; display:flex; flex-direction:column; gap:6px; }
   /* flex:none: in this column, flex:1 would size the box itself and undo the height it grows to as you type. */
@@ -175,9 +172,8 @@
   .working { display:flex; align-items:center; gap:8px; padding:3px 12px; font-size:13px; color:var(--muted); border-top:1px solid var(--line); }
   .working[hidden] { display:none; }
   .working .who { margin:0; font-size:inherit; color:inherit; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; } /* not the chat's .who: its margins pushed this down */
-  .working .elapsed { flex:none; white-space:nowrap; }
-  .working .elapsed { color:var(--dim); font-variant-numeric:tabular-nums; }
-  .spin { flex:none; width:12px; height:12px; border:2px solid var(--line); border-top-color:var(--accent); border-radius:50%; animation:spin .8s linear infinite; }
+  .working .elapsed { flex:none; white-space:nowrap; color:var(--dim); font-variant-numeric:tabular-nums; }
+  .spin { display:inline-block; flex:none; width:12px; height:12px; border:2px solid var(--line); border-top-color:var(--accent); border-radius:50%; animation:spin .8s linear infinite; }
   @keyframes spin { to { transform:rotate(360deg); } }
   .working .stop { padding:8px 12px; font-size:12px; }
   .stop { flex:none; padding:9px 10px; border-radius:8px; background:var(--hover); color:var(--fg); display:flex; align-items:center; gap:6px; font-size:13px; white-space:nowrap; }
@@ -239,10 +235,10 @@
   .mlist { margin-top:6px; font-size:13px; } .mlist div { padding:2px 0; display:flex; gap:6px; }
   details.fold > summary { list-style:none; cursor:pointer; } details.fold > summary::-webkit-details-marker { display:none; }
   .ok { color:#3fb950; } .bad { color:#f85149; } .wait { color:#d29922; } .dim { color:var(--dim); font-size:13px; }
-  .fstat { display:flex; align-items:center; gap:8px; padding:6px 0; font-size:13px; border-bottom:1px solid var(--line); }
+  .fstat { display:flex; align-items:center; gap:8px; margin:0 -12px; padding:6px 12px; font-size:13px; border-bottom:1px solid var(--line); cursor:pointer; }
   .who .bad { color:var(--bad); }
   .fstat:last-child { border-bottom:0; }
-  .fstat { cursor:pointer; margin:0 -12px; padding:6px 12px; } .fstat:hover { background:var(--hover); }
+  .fstat:hover { background:var(--hover); }
   .pin { direction:ltr; unicode-bidi:embed; } .pdir { color:var(--dim); } .pname { color:var(--fg); font-weight:600; }
   .fstat .dpath { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; direction:rtl; text-align:left; }
   .blocks { display:inline-flex; gap:1px; } .blocks i { width:8px; height:8px; border-radius:1px; background:#30363d; }
@@ -607,8 +603,9 @@ const shownRole = (r) => (r.task === ":shells" && !chatAgents(r).some((a) => a.r
 // agents aren't known and the default tab would look like the orchestrator's.
 const chatKey = (r) => (r.task === "orchestrator" || (shownRole(r) === "orchestrator" && S.tasks.some((t) => t.id === r.task)) ? "orchestrator" : r.task);
 
-// ---------- an agent's own terminal ----------
-// The screen as hc reads it, a strip of the keys a phone keyboard lacks, and a box that sends a whole line.
+// ---------- a shell's terminal ----------
+// The terminal itself (xterm.js; its screen as text where that can't be had), a strip of the keys a phone keyboard
+// lacks, and a box that sends a whole line.
 // ctrl and alt stay down for the next key: one from the strip, or one typed in the box.
 // Two ways to type, as in Herdr's app: "line" sends the whole box at once with Enter (a pasted password works:
 // the program reads the bytes); "keys" sends each key as it's pressed, for prompts that react key by key.
@@ -646,7 +643,6 @@ function termEl() {
     S.termEl.addEventListener("click", () => {
       if (S.term && S.direct && !String(getSelection() ?? "")) $("#box")?.focus({ preventScroll: true });
     });
-    S.lines = [];
   }
   return S.termEl;
 }
@@ -660,8 +656,6 @@ function patchScreen(p) {
   for (const n of old) n.remove();
   while (scr.childNodes.length > p.keep) scr.lastChild.remove();
   for (const l of p.add) { const d = document.createElement("div"); d.textContent = l || " "; scr.appendChild(d); }
-  S.lines = [...S.lines.slice(p.drop, p.drop + p.keep), ...p.add];
-  S.screen = S.lines.join("\n");
   // Moved up only by what scrolled off above lines still there; a screen replaced whole stays where it was.
   if (atEnd || S.jump) { el.scrollTop = el.scrollHeight; S.jump = false; } else el.scrollTop = top - (p.keep > 0 ? gone : 0);
 }
@@ -680,7 +674,7 @@ function syncStream() {
   stream?.close(); stream = null; streamKey = key;
   if (live && live.key !== key) closeLive();
   // Another terminal than the view shows: a fresh view, put where the old one is so it shows at once. The same one
-  // again (the page shown again, or the terminal view turned back on) keeps it.
+  // again (the page shown again) keeps it.
   const shows = a && r ? `${r.task}\n${a.terminal}` : null;
   if (shows && shows !== S.termOf) { const old = S.termEl; S.termEl = null; if (old?.isConnected) old.replaceWith(termEl()); S.termOf = shows; }
   if (!key) return;
@@ -827,7 +821,7 @@ function openLive(key, r, a) {
       const bin = atob(ev.data), bytes = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
       me.got = true;
-      t.write(bytes, liveText);
+      t.write(bytes);
     };
     // Ended (the server's time limit, the terminal gone): the view goes, and is opened afresh on the next redraw.
     const ended = () => { if (live === me) { closeLive(); streamKey = null; } };
@@ -836,18 +830,6 @@ function openLive(key, r, a) {
   });
   return true;
 }
-// The screen as text, for the question card (askCard): from what xterm.js shows, now and then.
-let liveTextAt = 0, liveTextLater = null;
-function liveText() {
-  if (!live?.term) return;
-  // At most every 300 ms, and once more after the last write: a question is the last thing drawn before it goes quiet.
-  if (Date.now() - liveTextAt < 300) { liveTextLater ??= setTimeout(() => { liveTextLater = null; liveText(); }, 300); return; }
-  liveTextAt = Date.now();
-  const b = live.term.buffer.active, lines = [];
-  for (let y = Math.max(0, b.length - 200); y < b.length; y++) lines.push(b.getLine(y)?.translateToString(true) ?? "");
-  S.screen = lines.join("\n").replace(/\s+$/, "");
-}
-
 // Only without a stream: the whole screen, fetched.
 async function loadScreen() {
   const a = termAgent(), r = route();
@@ -855,7 +837,7 @@ async function loadScreen() {
   let text = "";
   try { text = (await api(`/api/screen?task=${encodeURIComponent(r.task)}&to=${encodeURIComponent(a.terminal)}&lines=200`)).screen; } catch {}
   if (stream || !S.term || termAgent()?.terminal !== a.terminal) return; // shown elsewhere, or streaming, by now
-  patchScreen({ drop: S.lines?.length ?? 0, keep: 0, add: text.replace(/\s+$/, "").split("\n") });
+  patchScreen({ drop: 0, keep: 0, add: text.replace(/\s+$/, "").split("\n") });
 }
 
 // The question an agent is stuck on, read from the end of its terminal: what it asks, its numbered options (the one
@@ -1265,7 +1247,7 @@ function renderChat(leave = false) {
     const whose = box && !box.disabled && (S.listed || r.task === "orchestrator" || r.task === ":shells"); // see below
     if (kept) kept.focus({ preventScroll: true });
     else if (ask && (onAsk || !hadAsk && !focused && !draft.replaceAll(ZW, "").trim())) ask.focus({ preventScroll: true });
-    else if (onAsk && box && window.matchMedia("(pointer: fine)").matches) box.focus({ preventScroll: true }); // answered: back to the box, but not a phone's keyboard
+    else if (onAsk && box && fine()) box.focus({ preventScroll: true }); // answered: back to the box, but not a phone's keyboard
     // Arriving in a chat (or at another of its tabs) with a mouse and a real keyboard: the cursor is in the box, as in
     // the desktop panel, unless a question is showing. Never on a touch screen: its keyboard would come up over the chat.
     // And not before it is known whose box it is: until the task list has come, a task's chat is drawn with the
@@ -1301,9 +1283,7 @@ async function loadPR(r) {
   } catch (e) { S.prData = { error: e.message }; S.prKey = key; S.prAt = Date.now(); }
 }
 
-const CHECK = { SUCCESS: ["✓", "var(--done)"], NEUTRAL: ["–", "var(--dim)"], SKIPPED: ["–", "var(--dim)"], FAILURE: ["✗", "var(--bad)"],
-  CANCELLED: ["✗", "var(--bad)"], TIMED_OUT: ["✗", "var(--bad)"], ACTION_REQUIRED: ["!", "var(--bad)"], ERROR: ["✗", "var(--bad)"],
-  PENDING: ["…", "var(--muted)"], EXPECTED: ["…", "var(--muted)"] };
+
 
 // Five little blocks of green and red, as GitHub shows a file's share of additions and deletions.
 function blocks(add, del) {
@@ -1821,7 +1801,7 @@ async function loadChat() {
     if (S.chatKey !== key) S.jump = true;
     S.chat = turns; S.chatKey = key;
     const agent = chatAgents(r).find((a) => a.role === shownRole(r));
-    if (!S.term) S.screen = agent?.state === "blocked" ? (await api(`/api/screen?task=${encodeURIComponent(r.task)}&to=${encodeURIComponent(agent.terminal)}`)).screen : "";
+    S.screen = agent?.state === "blocked" ? (await api(`/api/screen?task=${encodeURIComponent(r.task)}&to=${encodeURIComponent(agent.terminal)}`)).screen : "";
   } catch (e) { S.err = e.message; }
 }
 
@@ -2145,7 +2125,7 @@ document.addEventListener("keydown", (ev) => {
 });
 // Enter sends on a keyboard; Shift+Enter is a new line. On a phone, return is a new line and the Send button sends.
 document.addEventListener("keydown", (ev) => {
-  if (ev.target.id === "box" && ev.key === "Enter" && !ev.shiftKey && !ev.isComposing && window.matchMedia("(pointer: fine)").matches) {
+  if (ev.target.id === "box" && ev.key === "Enter" && !ev.shiftKey && !ev.isComposing && fine()) {
     ev.preventDefault(); $("#sendform").requestSubmit();
   }
 });
@@ -2163,7 +2143,10 @@ function sendLift(ev) {
   if (!s || ev.pointerId !== s.id) return;
   sendTouch = null; // once, whichever of the two listeners hears it first
   const [x, y] = seen(ev);
-  if (Math.hypot(x - s.x, y - s.y) > 12) return;
+  if (Math.hypot(x - s.x, y - s.y) <= 12) sendPressed(s);
+}
+// The button the finger went down on, found again by its value if it was redrawn since.
+function sendPressed(s) {
   const form = $("#sendform"), b = s.b.isConnected ? s.b : [...(form?.querySelectorAll("button[type=submit]") ?? [])].find((x) => x.value === s.value);
   if (!form || !b || b.disabled) return;
   sentByTouch = Date.now();
@@ -2188,10 +2171,7 @@ document.addEventListener("focusout", (ev) => {
   const s = sendTouch;
   if (ev.target.id !== "box" || !s || Date.now() - s.at > 1500) return;
   sendTouch = null;
-  const form = $("#sendform"), b = s.b.isConnected ? s.b : [...(form?.querySelectorAll("button[type=submit]") ?? [])].find((x) => x.value === s.value);
-  if (!form || !b || b.disabled) return;
-  sentByTouch = Date.now();
-  form.requestSubmit(b);
+  sendPressed(s);
 });
 document.addEventListener("pointercancel", (ev) => { if (ev.pointerId === sendTouch?.id) sendTouch = null; });
 // The click that may still follow that tap would send it a second time.
@@ -2215,7 +2195,7 @@ document.addEventListener("compositionend", (ev) => { if (ev.target.id === "box"
 async function boxText(always) {
   const box = $("#box");
   if (!box) return { text: "" };
-  if (document.activeElement === box && (composing || (always && !window.matchMedia("(pointer: fine)").matches))) {
+  if (document.activeElement === box && (composing || (always && !fine()))) {
     const taking = S.taking = { at: S.boxAt };
     box.blur();
     await new Promise((ok) => setTimeout(ok, 80));
@@ -2535,13 +2515,13 @@ function routed() {
   if (typing()) renderChat();
   tick(); if (S.term) loadScreen(); }
 window.addEventListener("popstate", routed);
-// In-page links (pull requests, files) go through nav too, so they record what is behind them.
 // A file folded from its name held at the top of the screen: to that file, not to whatever comes up from below.
 document.addEventListener("click", (ev) => {
   const head = ev.target.closest?.(".dfile > summary"), f = head?.parentElement;
   if (!f?.open || ev.target.closest("[data-act]") || head.getBoundingClientRect().top - f.getBoundingClientRect().top < 4) return;
   setTimeout(() => { if (!f.open) f.scrollIntoView({ block: "start" }); }, 0); // once the click has folded it
 });
+// In-page links (pull requests, files) go through nav too, so they record what is behind them.
 document.addEventListener("click", (ev) => {
   const a = ev.target.closest?.('a[href^="#"]');
   if (!a || ev.metaKey || ev.ctrlKey || ev.shiftKey) return;
@@ -2554,14 +2534,14 @@ document.addEventListener("click", (ev) => {
 // a terminal, and not from inside something that scrolls sideways itself (a wide code block or table). At either end
 // it only gives a little.
 const SWIPE_GAP = 20, SWIPE_EASE = "cubic-bezier(.2,.85,.25,1)"; // between the chats; a quick start easing to a stop
-function swipeTo(sw, dx) {
+function swipeTo(dx) {
   const r = route(), agents = r ? chatAgents(r) : [], i = agents.findIndex((a) => a.role === shownRole(r));
   return i < 0 ? null : agents[i + (dx < 0 ? 1 : -1)] ?? null;
 }
 // The chat on one side (1: the next, to the right; -1: the one before), over the same place as the shown one and
 // moved with it. From what is at hand (see loadChat); its newest messages in view, as it will open.
 function swipePane(sw, side) {
-  const r = route(), to = swipeTo(sw, -side);
+  const r = route(), to = swipeTo(-side);
   if (!to) return null;
   const turns = S.chats[r.task === "orchestrator" || to.role === "orchestrator" ? "orchestrator" : r.task];
   // Inside the chat's own area, which cuts it off at its edge: beside a task list on a wide screen, it isn't drawn over that.
@@ -2617,7 +2597,7 @@ document.addEventListener("pointermove", (ev) => {
     sw.before = swipePane(sw, -1); sw.after = swipePane(sw, 1);
     const strip = $("#chat .tabs"), tab = strip?.querySelector(".tab.on"), by = (a) => a && [...strip.querySelectorAll(".tab")].find((x) => x.dataset.role === a.role);
     if (tab) {
-      const before = by(swipeTo(sw, 1)), after = by(swipeTo(sw, -1)), view = (x) => (x ? tabInView(strip, x) : 0);
+      const before = by(swipeTo(1)), after = by(swipeTo(-1)), view = (x) => (x ? tabInView(strip, x) : 0);
       sw.tabs = { strip, lid: strip.querySelector(".lid"), tab, before, after, at: strip.scrollLeft, beforeAt: view(before), afterAt: view(after) };
     }
   }
@@ -2637,7 +2617,7 @@ function swipeEnd(ev, cancelled) {
   const v = t1 - t0 > 0 && performance.now() - t1 < 80 ? (d1 - d0) / (t1 - t0) : 0;
   const w = sw.sc.clientWidth + SWIPE_GAP, carried = sw.dx + v * 180;
   const side = carried < 0 ? -1 : 1, pane = side < 0 ? sw.after : sw.before, r = route();
-  const to = !cancelled && pane && r && Math.abs(carried) > w / 2 ? swipeTo(sw, side) : null;
+  const to = !cancelled && pane && r && Math.abs(carried) > w / 2 ? swipeTo(side) : null;
   // The rest of the way at about the speed it had, within what still reads as one movement.
   const left = to ? w - Math.abs(sw.dx) : Math.abs(sw.dx), ms = Math.round(Math.min(420, Math.max(200, left / Math.max(Math.abs(v), 0.9) * 1.6)));
   swipe = { ...sw, leaving: true }; // not drawn again, and no new swipe, until it is in place
