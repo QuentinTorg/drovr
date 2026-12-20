@@ -213,44 +213,12 @@ def task(tid):
 held, held_lock = {}, threading.Lock()
 
 
-def codex(to):
-    """Whether the terminal runs a Codex agent, which never shows the Claude questions refused() looks for (and might
-    show the words, say in a diff of this file). Unknown counts as not Codex, so the check stays."""
-    try:
-        if to == ORCH:
-            rec = json.loads((STATE / "orchestrator" / "record.json").read_text())
-            return rec.get("kind", "codex") == "codex"
-        return any(a.get("terminal") == to and not a.get("ended") and a.get("kind", "codex") == "codex" for t in tasks() for a in t.get("agents") or [])
-    except (OSError, ValueError, RuntimeError):
-        return False
-
-
-def refused(to):
-    """Why a message can't be typed to this terminal now, or None. Nothing has been typed when this says no."""
-    # Claude shows some questions without hc counting it as blocked; typed text and Enter would answer them.
-    code, screen, _ = hc_read(to)
-    if code == 0 and "enter to confirm" in screen[-800:].lower() and not codex(to):  # any case: "Switch model?" says it lower
-        return "it is showing a question; answer it in its terminal first"
-    # Claude's model picker left open (a switch that failed): Enter there would save a model as the person's default.
-    # Its heading or its hint below the prompt box's last rule, as a narrow terminal folds the hint and a short one cuts
-    # it off: see claude_picker in bin/drovr, which this follows.
-    lines = screen.rstrip().splitlines()
-    lines = lines[max((i for i, x in enumerate(lines) if x.strip() and not x.strip().strip("─")), default=-1) + 1:]
-    hint = " ".join(x.strip() for x in lines[max((i for i, x in enumerate(lines) if not x.strip()), default=-1) + 1:])
-    head = any(x.strip() == "Select model" and (i == 0 or set(lines[i - 1].strip()) == {"▔"}) for i, x in enumerate(lines))
-    if code == 0 and (head or "enter to save" in hint and "esc to cancel" in hint):
-        return "its model picker is open; close it in its terminal first"
-    return None
-
-
-def typed(to, text):
-    """Types the message; an error here may come after the text went in."""
-    code, _, err = run("hc", "send", to, "--", text, timeout=120)
-    return None if code == 0 else (err or "hc send failed")
-
-
 def send(to, text):
-    return refused(to) or typed(to, text)
+    """Types the message, through drovr: it says whether the terminal can take one now (see cmd_type in bin/drovr).
+    Returns the error or None, and whether anything was typed: not when drovr said no (exit 2, a question on its
+    screen); otherwise it went in, or may have before hc gave up."""
+    code, _, err = run(DROVR, "type", to, "--", text, timeout=120)
+    return (None if code == 0 else err or "hc send failed"), code != 2
 
 
 # A pull request as the page draws it, fetched by this computer (which can reach GitHub) and kept a minute.
@@ -494,11 +462,10 @@ def task_file(t, path):
 def send_held(to, msgs):
     """Sends messages taken off the held list as one. Puts them back if they did not go: as they were if nothing was
     typed (a question on its screen), marked as tried if it failed after typing. Returns the error, or None."""
-    why = refused(to)
-    err = why or typed(to, "\n\n".join(m["text"] for m in msgs))
+    err, went = send(to, "\n\n".join(m["text"] for m in msgs))
     if err:
         with held_lock:
-            if not why:
+            if went:
                 for m in msgs:
                     m["tried"] = True
             held[to] = msgs + held.get(to, [])
@@ -726,7 +693,7 @@ class Handler(BaseHTTPRequestHandler):
                     with held_lock:
                         held.setdefault(to, []).append({"text": text, "tried": False})
                     return self.reply(200, {"held": True})
-                err = send(to, text)
+                err, _ = send(to, text)
                 return self.reply(200, {"ok": True}) if not err else self.reply(400, {"error": err})
             if path == "/api/held":  # send now, or drop
                 to = self.target(body.get("task"), body.get("to"))

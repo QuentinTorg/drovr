@@ -1999,14 +1999,17 @@ def last_reply(agent):
 
 
 def asking(terminal):
-    """Whether the terminal shows a question hc doesn't count as blocked (Claude's own popups, its model picker left
-    open by a switch that failed): typing would answer it, and Enter in the picker would save a default."""
+    """Why a message can't be typed into this Claude terminal now, or None: it shows a question hc doesn't count as
+    blocked (Claude's own popups), which typing would answer, or its model picker left open by a switch that failed,
+    where Enter would save a default."""
     try:
         screen = hc_read(terminal)
     except subprocess.TimeoutExpired:
-        return False
+        return None
     # Any case: its questions say "Enter to confirm", its "Switch model?" warning "enter to confirm".
-    return "enter to confirm" in screen[-800:].lower() or claude_picker(screen) is not None
+    if "enter to confirm" in screen[-800:].lower():
+        return "it is showing a question; answer it in its terminal first"
+    return "its model picker is open; close it in its terminal first" if claude_picker(screen) is not None else None
 
 
 CLAUDE_ROW = re.compile(r"^\s*(❯)?\s*(?:\d+\.|([▸▾]))\s+(.+?)(?:\s{2,}|$)")
@@ -2381,6 +2384,25 @@ def cmd_send(a):
         sys.exit(f"drovr: hc send failed: {(r.stderr or r.stdout).strip()[-300:]}")
     handed()
     print(f"{a.task}: sent to {a.role} ({to['terminal']})")
+
+
+def cmd_type(a):
+    """Type what the person wrote into an agent's terminal and press Enter. The panel and the phone page both send
+    through this, so whether a terminal can take a message now is decided in one place. Exit 2 with why not, when it
+    can't: nothing was typed. Otherwise this becomes `hc send`, so the waiting and the result are hc's own.
+    """
+    # Only Claude has these questions; a Codex agent showing the words (in a diff of this file, say) is not asking.
+    # Only one recorded as Codex is let off: no record, one that can't be read, or one that doesn't say (an orchestrator
+    # found running that its starter died before recording) counts as Claude, so the check stays.
+    rec = read_json(ORCH / "record.json") or {}
+    if a.terminal in ("drovr-orchestrator", rec.get("terminal")):
+        codex = rec.get("kind") == "codex"
+    else:
+        codex = any(ag["terminal"] == a.terminal and not ag.get("ended") and ag.get("kind") == "codex" for t in all_tasks() for ag in t["agents"])
+    if not codex and (why := asking(a.terminal)):
+        print(f"drovr: {why}", file=sys.stderr)
+        sys.exit(2)
+    os.execvp("hc", ["hc", "send", a.terminal, "--", a.text])
 
 
 def cmd_chat(a):
@@ -3505,6 +3527,8 @@ def main():
     s.add_argument("--forward", metavar="ROLE", help="append this agent's last reply, word for word, and what the person told it since")
     s.add_argument("--file", help="append this file's text")
     s.set_defaults(fn=cmd_send)
+    s = sub.add_parser("type", help="type a message into an agent's terminal, as the panel and the phone page do with what you write")
+    s.add_argument("terminal"); s.add_argument("text"); s.set_defaults(fn=cmd_type)
 
     s = sub.add_parser("diagram", help="draw a Mermaid diagram as an SVG file (for the panel); prints its size")
     s.add_argument("out"); s.add_argument("source"); s.add_argument("--theme", default="dark", choices=["dark", "default"])
