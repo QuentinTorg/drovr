@@ -2446,6 +2446,14 @@ export default class Tasks extends View {
   // on the view, so a reload of the panel (an update, say) doesn't lose them.
   // The orchestrator's window keeps them by machine, where the task list sends them (see releaseOrchHeld).
   heldKey() { return this.view.popout ? orchHeld(this.view.on) : `drovr-held:${this.view.tab}`; }
+  // Why your last send, stop or image didn't go: kept by the agent it was for, so it shows above the box only while
+  // the box writes to that agent, and apart from what a look said (lookSaid): a look follows every send, and wiped it
+  // within a second of it showing. What takes a while (a send, a stop, an image on its way) names its agent with say:
+  // you may be writing to another by the time it is over. (The task list is this class too, and writes to no one: it
+  // has the one.)
+  get said() { return this.saidTo?.[this.to] ?? null; }
+  set said(text) { this.say(this.to, text); }
+  say(to, text) { (this.saidTo ??= {})[to] = text; }
   get held() { return shared(this.heldKey()) ?? []; }
   set held(list) { setShared(this.heldKey(), list); }
 
@@ -2491,7 +2499,7 @@ export default class Tasks extends View {
 
   // The clipboard's image, read on this computer and sent beside the agent (on its machine) with hc put.
   pasteImage(cx) {
-    const to = this.to === "drovr-orchestrator" ? this.orchTerminal() : this.to;
+    const who = this.to, to = who === "drovr-orchestrator" ? this.orchTerminal() : who;
     if (!to) return;
     // Its marker where the cursor is, at once, so the image goes out at the place you pasted it (see send), not wherever
     // the cursor has got to by the time it reaches the agent's machine. Taken out again if no image arrives there.
@@ -2526,9 +2534,9 @@ export default class Tasks extends View {
         this.images.push(there);
         this.marks[there] = mark;
         if (out[0]) this.previews[there] = out[0];
-        this.said = null;
+        this.say(who, null);
       } catch (e) {
-        this.said = String(e?.message ?? e);
+        this.say(who, String(e?.message ?? e));
         this.input.set_value(this.input.value().replace(new RegExp(` ?${mark.replace(/[[\]]/g, "\\$&")}`), "")); // no image: no marker
       } finally {
         this.uploading--;
@@ -2633,7 +2641,7 @@ export default class Tasks extends View {
             this.turns = turns;
           }
         }
-        this.said = chat.code === 0 ? null : chat.stderr.trim();
+        this.lookSaid = chat.code === 0 ? null : chat.stderr.trim();
         const t = (fresh ?? (ls?.code === 0 ? JSON.parse(ls.stdout) : [])).find((x) => x.id === id) ?? null;
         if (t) {
           this.task = t;
@@ -2663,7 +2671,7 @@ export default class Tasks extends View {
           if (state === "idle" || state === "done") this.release(to, cx); // not awaited: it may wait its turn behind a send
         }
       } catch (e) {
-        this.said = String(e?.message ?? e);
+        this.lookSaid = String(e?.message ?? e);
       }
       this.loading = false;
       // You switched between an agent and the orchestrator while it loaded (or it switched you back to the author):
@@ -2675,7 +2683,7 @@ export default class Tasks extends View {
       const state = this.to ? this.state(this.to) : null;
       // While an agent works, its "Working for 3m…" line moves on once a minute (not every few seconds: see above).
       const ticking = (this.agents ?? []).some((a) => this.state(a.terminal) === "working") ? Math.floor(Date.now() / 60000) : 0;
-      const seen = JSON.stringify([this.turns, this.said, this.task, this.agents, this.to, state, this.held.length, this.sent.length, this.outbox.length,
+      const seen = JSON.stringify([this.turns, this.said, this.lookSaid, this.task, this.agents, this.to, state, this.held.length, this.sent.length, this.outbox.length,
         state === "blocked" ? this.screen : modelOf(this.screen), ticking]);
       if (seen !== this.seen) { this.seen = seen; cx.notify(); }
     });
@@ -2821,10 +2829,10 @@ export default class Tasks extends View {
       const text = about ? `About task ${this.view.id} (${this.view.name}): ${message}` : message;
       await deliverText(this.view.on, to, text);
       if (this.shellsIdle) delete this.shellsIdle[to]; // it has a turn to take now, so it is working until the next look
-      this.said = null;
+      this.say(to, null);
       return true;
     } catch (e) {
-      this.said = String(e?.message ?? e);
+      this.say(to, String(e?.message ?? e));
       return false;
     } finally {
       done();
@@ -2858,7 +2866,7 @@ export default class Tasks extends View {
         if (r.code === 0 && JSON.parse(r.stdout)?.status?.state === "working" && !(await shellsOnly(on, to))) {
           const out = await exec("hc", ["interrupt", "--json", to], { on, timeout: 20000 });
           // Claude takes Esc with a message queued as "send that now" and carries on; a second stop ends it.
-          this.said = JSON.parse(out.stdout || "{}")?.outcome === "still_working" ? "still working: it took in a message you queued instead; stop again to end it" : null;
+          this.say(to, JSON.parse(out.stdout || "{}")?.outcome === "still_working" ? "still working: it took in a message you queued instead; stop again to end it" : null);
         }
       } catch {}
       this.loadView(cx);
@@ -3337,7 +3345,7 @@ export default class Tasks extends View {
         .when(!!q, (el) => el.child(h_flex().pt(sz(2)).gap(sz(8)).items_center().text_size(sz(11)).text_color(c.dim)
           .child(div().flex_1().min_w(0).child(q.hint))
           .child(small("key-esc", "esc", (cx) => this.keys("esc", cx))))))(parseAsk(this.screen))))
-      .when(!!this.said, (el) => el.child(div().px(12).py(4).text_size(sz(12)).text_color(c.blocked).child(this.said)))
+      .when(!!(this.lookSaid || this.said), (el) => el.child(div().px(12).py(4).text_size(sz(12)).text_color(c.blocked).child(this.lookSaid || this.said))) // a chat that can't be read comes first
       .when(!!this.paneSaid, (el) => el.child(div().px(12).py(4).text_size(sz(12)).text_color(c.blocked).child(this.paneSaid)))
       .when(!!this.models[this.to]?.said, (el) => el.child(div().px(12).py(4).text_size(sz(12)).text_color(c.blocked).child(this.models[this.to].said)))
       // The box, as the agent's own prompt: a shaded bar that grows, and a status line under it with who it goes to
