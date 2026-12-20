@@ -2392,12 +2392,13 @@ def cmd_type(a):
     can't: nothing was typed. Otherwise this becomes `hc send`, so the waiting and the result are hc's own.
     """
     # Only Claude has these questions; a Codex agent showing the words (in a diff of this file, say) is not asking.
-    # One drovr doesn't know (no record of it, or one it can't read) counts as Claude, so the check stays.
+    # Only one recorded as Codex is let off: no record, one that can't be read, or one that doesn't say (an orchestrator
+    # found running that its starter died before recording) counts as Claude, so the check stays.
     rec = read_json(ORCH / "record.json") or {}
     if a.terminal in ("drovr-orchestrator", rec.get("terminal")):
-        codex = bool(rec) and rec.get("kind", "codex") == "codex"
+        codex = rec.get("kind") == "codex"
     else:
-        codex = any(ag["terminal"] == a.terminal and not ag.get("ended") and ag.get("kind", "codex") == "codex" for t in all_tasks() for ag in t["agents"])
+        codex = any(ag["terminal"] == a.terminal and not ag.get("ended") and ag.get("kind") == "codex" for t in all_tasks() for ag in t["agents"])
     if not codex and (why := asking(a.terminal)):
         print(f"drovr: {why}", file=sys.stderr)
         sys.exit(2)
