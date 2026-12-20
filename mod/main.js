@@ -2633,7 +2633,9 @@ export default class Tasks extends View {
             this.turns = turns;
           }
         }
-        this.said = chat.code === 0 ? null : chat.stderr.trim();
+        // In a field of its own: said is why your last send, stop or image didn't go, and a look that read the chat
+        // fine wiped it within a second of it showing (a look follows every send).
+        this.lookSaid = chat.code === 0 ? null : chat.stderr.trim();
         const t = (fresh ?? (ls?.code === 0 ? JSON.parse(ls.stdout) : [])).find((x) => x.id === id) ?? null;
         if (t) {
           this.task = t;
@@ -2663,7 +2665,7 @@ export default class Tasks extends View {
           if (state === "idle" || state === "done") this.release(to, cx); // not awaited: it may wait its turn behind a send
         }
       } catch (e) {
-        this.said = String(e?.message ?? e);
+        this.lookSaid = String(e?.message ?? e);
       }
       this.loading = false;
       // You switched between an agent and the orchestrator while it loaded (or it switched you back to the author):
@@ -2675,7 +2677,7 @@ export default class Tasks extends View {
       const state = this.to ? this.state(this.to) : null;
       // While an agent works, its "Working for 3m…" line moves on once a minute (not every few seconds: see above).
       const ticking = (this.agents ?? []).some((a) => this.state(a.terminal) === "working") ? Math.floor(Date.now() / 60000) : 0;
-      const seen = JSON.stringify([this.turns, this.said, this.task, this.agents, this.to, state, this.held.length, this.sent.length, this.outbox.length,
+      const seen = JSON.stringify([this.turns, this.said, this.lookSaid, this.task, this.agents, this.to, state, this.held.length, this.sent.length, this.outbox.length,
         state === "blocked" ? this.screen : modelOf(this.screen), ticking]);
       if (seen !== this.seen) { this.seen = seen; cx.notify(); }
     });
@@ -3337,7 +3339,7 @@ export default class Tasks extends View {
         .when(!!q, (el) => el.child(h_flex().pt(sz(2)).gap(sz(8)).items_center().text_size(sz(11)).text_color(c.dim)
           .child(div().flex_1().min_w(0).child(q.hint))
           .child(small("key-esc", "esc", (cx) => this.keys("esc", cx))))))(parseAsk(this.screen))))
-      .when(!!this.said, (el) => el.child(div().px(12).py(4).text_size(sz(12)).text_color(c.blocked).child(this.said)))
+      .when(!!(this.said || this.lookSaid), (el) => el.child(div().px(12).py(4).text_size(sz(12)).text_color(c.blocked).child(this.said || this.lookSaid)))
       .when(!!this.paneSaid, (el) => el.child(div().px(12).py(4).text_size(sz(12)).text_color(c.blocked).child(this.paneSaid)))
       .when(!!this.models[this.to]?.said, (el) => el.child(div().px(12).py(4).text_size(sz(12)).text_color(c.blocked).child(this.models[this.to].said)))
       // The box, as the agent's own prompt: a shaded bar that grows, and a status line under it with who it goes to
