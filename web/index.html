@@ -166,8 +166,22 @@
   .compose { padding:8px 10px; padding-bottom:max(10px, env(safe-area-inset-bottom)); background:var(--panel); border-top:1px solid var(--line); }
   /* The message gets the full width; the chip and the buttons sit under it. */
   .compose form { position:relative; display:flex; flex-direction:column; gap:6px; }
-  /* flex:none: in this column, flex:1 would size the box itself and undo the height it grows to as you type. */
-  .compose form textarea { width:100%; box-sizing:border-box; flex:none; }
+  /* The browser makes the box as tall as its text (field-sizing), in the same layout that wraps the line, which is
+     what iOS's autocorrect follows: no script measures it. Up to a third of what the keyboard leaves visible (--seen,
+     see fit; iOS keeps 100vh full height under the keyboard, and a cap on that put Send under it). A browser without
+     field-sizing gets a box four lines high that scrolls. */
+  .compose form textarea { width:100%; box-sizing:border-box; flex:none; field-sizing:content; }
+  @supports not (field-sizing:content) { #box:not(.direct) { height:5.5em; overflow-y:auto; } }
+  /* The box (a chat's, and a shell's command line: one build for both, so the box you are typing in stays as you go
+     from one to the other) never scrolls inside itself; past the cap it is this frame that scrolls, and it wears the
+     border. On an iPhone, with a long message scrolled inside the box, the phone's recorded taps show Send out of
+     reach right after iOS corrected a word, until another key or the keyboard going cleared it; and the marks iOS
+     draws under corrected words sat off the words. Whether a frame that scrolls cures that is still to be seen on the
+     phone: no browser here has iOS's keyboard. */
+  .boxwrap { flex:none; max-height:max(60px, calc(var(--seen, 100dvh) / 3)); overflow-y:auto; overscroll-behavior:contain; scroll-padding-block:10px; background:var(--bg); border:1px solid var(--line); border-radius:12px; }
+  .boxwrap:has(> .direct) { display:contents; } /* keys mode: no box to frame (see #box.direct) */
+  .boxwrap:focus-within { outline:auto 1px Highlight; outline:auto 1px -webkit-focus-ring-color; }
+  .boxwrap textarea { display:block; border:0; border-radius:0; background:none; max-height:none; overflow:hidden; outline:none; }
   .sendrow { position:relative; display:flex; gap:8px; align-items:center; justify-content:flex-end; }
   .working { display:flex; align-items:center; gap:8px; padding:3px 12px; font-size:13px; color:var(--muted); border-top:1px solid var(--line); }
   .working[hidden] { display:none; }
@@ -1176,7 +1190,7 @@ function renderChat(leave = false) {
     : S.term ? `<div id="termslot"></div>
     ${S.err ? `<div class="err">${esc(S.err)}</div>` : ""}
     <div class="keys">${TKEYS.map(([k, label]) => `<button class="${S.mod === k ? "on" : ""}" data-act="${k === "ctrl" || k === "alt" ? "mod" : "tkey"}" data-key="${esc(k)}">${esc(label)}</button>`).join("")}</div>
-    <div class="compose"><form id="sendform"><textarea id="box" class="${S.direct ? "direct" : ""}" rows="1" placeholder="${S.mod ? `${S.mod} + a key` : "Command"}" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" ${agent ? "" : "disabled"}></textarea>
+    <div class="compose"><form id="sendform"><div class="boxwrap"><textarea id="box" class="${S.direct ? "direct" : ""}" rows="1" placeholder="${S.mod ? `${S.mod} + a key` : "Command"}" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" ${agent ? "" : "disabled"}></textarea></div>
       <div class="sendrow"><div class="mode"><button type="button" class="${S.direct ? "" : "on"}" data-act="direct" data-on="">line</button><button type="button" class="${S.direct ? "on" : ""}" data-act="direct" data-on="1">keys</button></div>
         ${S.direct ? `<button type="button" class="kbd" data-act="kbd" title="keyboard" ${agent ? "" : "disabled"}><svg width="18" height="12" viewBox="0 0 18 12" fill="none" stroke="currentColor" stroke-width="1.4"><rect x=".7" y=".7" width="16.6" height="10.6" rx="2"/><path d="M4 4h1M7 4h1M10 4h1M13 4h1M5 8h8"/></svg></button>`
           : `<button class="send" type="submit" ${agent ? "" : "disabled"}>Send</button>`}</div></form></div>`
@@ -1189,7 +1203,7 @@ function renderChat(leave = false) {
 
       <form id="sendform">
         ${S.attach.length ? `<div class="atts">${S.attach.map((a, i) => `<span class="att ${a.path ? "" : "up"}"><img alt="" src="${a.url}"><button type="button" data-act="unattach" data-i="${i}" aria-label="remove">×</button></span>`).join("")}</div>` : ""}
-        <textarea id="box" rows="1" placeholder="Message" ${agent ? "" : "disabled"}></textarea>
+        <div class="boxwrap"><textarea id="box" rows="1" placeholder="Message" ${agent ? "" : "disabled"}></textarea></div>
         <div class="sendrow">
         <span class="attachers"><button type="button" class="attach" data-act="att-pick" aria-label="add a photo or file" ${agent ? "" : "disabled"}><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.8"/><path d="M21 16l-5.5-5.5L5 20"/></svg></button></span>
         ${modelPick(r, agent)}
@@ -1222,7 +1236,7 @@ function renderChat(leave = false) {
       if (was.matches(".scroll")) fill(was.firstElementChild, now.firstElementChild);
       // With a mouse, the buttons under the box are drawn again too (Queue comes when the agent starts working). Not on
       // a phone: iOS drops a tap on a button that changed under the finger, and Send is where the finger is heading.
-      else if (fine()) redraw(was.firstElementChild, now.firstElementChild, ["#box"]);
+      else if (fine()) redraw(was.firstElementChild, now.firstElementChild, [".boxwrap"]);
     }
     S.chatHtml = html; S.boxLeft = leave;
     // The tabs stay scrolled where they were; another one chosen comes into view.
@@ -1239,9 +1253,10 @@ function renderChat(leave = false) {
     if (slot) { slot.replaceWith(termEl()); if (termTop != null) S.termEl.scrollTop = termTop; }
     const box = $("#box");
     if (box && S.term && S.direct) { resetBox(box); if (focused) box.focus({ preventScroll: true }); }
-    else if (box && !leave) { box.value = draft.replaceAll(ZW, ""); grow(box); if (focused) { box.focus({ preventScroll: true }); box.setSelectionRange(...focused); } }
+    else if (box && !leave) { box.value = draft.replaceAll(ZW, ""); if (focused) { box.focus({ preventScroll: true }); box.setSelectionRange(...focused); } }
     // A question takes the keyboard when it appears, so it can be answered with the arrows and Enter, but never from
     // the box while you are writing in it; and keeps it across a redraw.
+    watchBox();
     const ask = $("#chat .asking");
     const kept = onKey != null && [...(ask?.querySelectorAll('[data-act="key"]') ?? [])].find((b) => b.dataset.key === onKey);
     const whose = box && !box.disabled && (S.listed || r.task === "orchestrator" || r.task === ":shells"); // see below
@@ -1659,10 +1674,10 @@ function renderFile(r) {
 // Fit the app to the part of the screen the keyboard leaves, and keep it pinned there.
 if (window.visualViewport) {
   const fit = () => {
-    // Keep the chat's end in view when the keyboard opens (the chat gets shorter) and the box within its new room.
+    // Keep the chat's end in view when the keyboard opens (the chat gets shorter), and the box within its new room.
     const sc = $("#chat .scroll"), atEnd = sc && sc.scrollHeight - sc.scrollTop - sc.clientHeight < 60;
     $("#app").style.height = `${visualViewport.height}px`; home();
-    const box = $("#box"); if (box) grow(box);
+    document.documentElement.style.setProperty("--seen", `${visualViewport.height}px`);
     if (atEnd) sc.scrollTop = sc.scrollHeight;
     // With the keyboard up the home-bar margin sits above the keyboard as a gap; drop it then. On the Home Screen iOS
     // shrinks innerHeight with the keyboard too, so there it is told by a text field having the keyboard and the view
@@ -1699,44 +1714,16 @@ if (window.visualViewport) {
   visualViewport.addEventListener("scroll", home);
 }
 
-// The text's height plus the border (the box is border-box), so a few lines never show a scrollbar.
-// At most a third of what the keyboard leaves visible (iOS keeps innerHeight full height under the keyboard, so a cap
-// on that let the box cover the screen and push Send under the keyboard); past that the box scrolls inside.
-// A chat that was at its end stays there as the box grows, so the last message stays right above it.
-// Measured on a hidden copy, and the box touched only when its height is to change: collapsing the box itself to
-// measure it moved the text under iOS's autocorrect on every key, which left its underlines and suggestions behind.
-let ruler = null;
-const NATIVE_GROW = !!window.CSS?.supports?.("field-sizing", "content") && !!window.ResizeObserver, sized = new WeakSet();
-function grow(el) {
-  if (el.classList.contains("direct")) { el.style.height = ""; return; } // keys mode: kept 1 px, out of the way
-  const room = window.visualViewport?.height ?? window.innerHeight;
-  // Where the browser can size the box to its text itself (field-sizing: Safari 26.2 on), it does: the box then grows
-  // as part of the same layout that wraps the line, which iOS's autocorrect follows. Grown from here, a step later,
-  // the text moved up under its underlines and suggestions, which stayed where the line had been.
-  if (NATIVE_GROW) {
-    el.style.height = ""; el.style.fieldSizing = "content"; el.style.maxHeight = Math.round(Math.max(room / 3, 60)) + "px";
-    if (!sized.has(el)) {
-      sized.add(el);
-      let was = el.offsetHeight;
-      // A chat that was at its end stays there as the box grows.
-      new ResizeObserver(() => {
-        const sc = $("#chat .scroll"), dh = el.offsetHeight - was; was = el.offsetHeight;
-        if (sc && dh > 0 && sc.scrollHeight - sc.scrollTop - sc.clientHeight < 60 + dh) sc.scrollTop = sc.scrollHeight;
-      }).observe(el);
-    }
-    return;
-  }
-  const cs = getComputedStyle(el);
-  if (!ruler) { ruler = document.createElement("textarea"); ruler.setAttribute("aria-hidden", "true"); ruler.tabIndex = -1; document.body.append(ruler); }
-  // Its exact width, not offsetWidth (whole pixels): half a pixel more and a word that only just fits in the box fits
-  // in the copy, so the box never grows for the line it wrapped onto.
-  ruler.style.cssText = `position:absolute;left:-9999px;top:0;visibility:hidden;height:0;overflow:hidden;box-sizing:${cs.boxSizing};width:${el.getBoundingClientRect().width}px;font:${cs.font};letter-spacing:${cs.letterSpacing};padding:${cs.padding};border:${cs.borderWidth} solid;white-space:${cs.whiteSpace};word-break:${cs.wordBreak}`;
-  ruler.value = el.value || " ";
-  const want = Math.round(Math.min(ruler.scrollHeight + el.offsetHeight - el.clientHeight, Math.max(room / 3, 60)));
-  if (Math.abs(want - el.offsetHeight) < 1) return;
-  const sc = $("#chat .scroll"), atEnd = sc && sc.scrollHeight - sc.scrollTop - sc.clientHeight < 60;
-  el.style.height = want + "px";
-  if (atEnd) sc.scrollTop = sc.scrollHeight;
+// A chat that was at its end stays there as the box under it grows, so the last message stays right above it.
+let boxHigh = 0;
+const boxGrew = new ResizeObserver(([e]) => {
+  const sc = $("#chat .scroll"), dh = e.target.offsetHeight - boxHigh; boxHigh += dh;
+  if (sc && dh > 0 && sc.scrollHeight - sc.scrollTop - sc.clientHeight < 60 + dh) sc.scrollTop = sc.scrollHeight;
+});
+function watchBox() {
+  const frame = $("#chat .boxwrap");
+  boxGrew.disconnect();
+  if (frame) { boxHigh = frame.offsetHeight; boxGrew.observe(frame); }
 }
 
 // ---------- loading ----------
@@ -1906,7 +1893,7 @@ document.addEventListener("click", async (ev) => {
     case "att-pick": $("#pick").click(); break; // the phone's own menu: photo library, camera, files
     case "unattach": {
       const a = S.attach[d.i], box = $("#box");
-      if (box && a?.mark) { box.value = unmark(box.value, a.mark); grow(box); } // its marker goes with it
+      if (box && a?.mark) box.value = unmark(box.value, a.mark); // its marker goes with it
       URL.revokeObjectURL(a?.url); S.attach.splice(Number(d.i), 1); renderChat(); break;
     }
     case "out-retry": { const o = S.outbox.find((x) => x.id === Number(d.id)); if (o) { o.state = "going"; o.err = null; S.chatHtml = null; render(); renderChat(); pump(); } break; }
@@ -1921,7 +1908,7 @@ document.addEventListener("click", async (ev) => {
       if (!o || !$("#box")) break;
       S.outbox = S.outbox.filter((x) => x !== o); S.attach.push(...o.atts);
       S.chatHtml = null; render(); renderChat();
-      const now = $("#box"); if (now) { now.value = was ? `${was}\n${o.typed}` : o.typed; grow(now); now.focus(); }
+      const now = $("#box"); if (now) { now.value = was ? `${was}\n${o.typed}` : o.typed; now.focus(); }
       break;
     }
     case "direct": S.direct = !!d.on; S.mod = null; S.err = null; renderChat(); $("#box")?.focus(); break;
@@ -2020,7 +2007,7 @@ document.addEventListener("click", async (ev) => {
         const box = $("#box"), was = keptText(at);
         // Taking it back took a moment, and you may be elsewhere by now: then it waits where it was taken from.
         if (S.boxAt !== at) keep(at, was ? `${was}\n${text}` : text);
-        else if (box) { box.value = box.value ? `${box.value}\n${text}` : text; grow(box); box.focus(); }
+        else if (box) { box.value = box.value ? `${box.value}\n${text}` : text; box.focus(); }
       }
       await tick(); break;
     }
@@ -2036,19 +2023,8 @@ document.addEventListener("pointerdown", (ev) => {
 }, true);
 document.addEventListener("keydown", (ev) => { if (S.pick && ev.key === "Escape") closePick(); });
 window.addEventListener("hashchange", () => { if (S.pick) closePick(); });
-document.addEventListener("input", (ev) => { if (ev.target.id === "box") { grow(ev.target); keepBox(); } });
+document.addEventListener("input", (ev) => { if (ev.target.id === "box") keepBox(); });
 window.addEventListener("pagehide", keepBox); // what was put in the box without a key (a message taken back to change)
-// iOS doesn't always say when it changes the text itself (a predicted word, dictation, autocorrect taking a word onto
-// the next line), so the box stayed a line short until the next key, and grew under the finger tapping Send, which
-// lost the tap. Checked often while you type: only a box that is short of its text and of its cap grows.
-const behind = () => {
-  const b = $("#box");
-  if (!b || document.activeElement !== b || sendTouch) return;
-  const room = window.visualViewport?.height ?? window.innerHeight;
-  if (b.scrollHeight > b.clientHeight + 1 && b.offsetHeight < Math.max(room / 3, 60) - 1) grow(b);
-};
-document.addEventListener("selectionchange", behind);
-setInterval(behind, 150);
 // Dragging the chat down into the box puts the keyboard away, for more room to read: iOS lets an app's keyboard follow
 // the finger down, but not a page's, so it goes once the finger reaches the box. Only a drag that started in the chat.
 let dragFrom = null;
@@ -2057,7 +2033,7 @@ document.addEventListener("touchmove", (ev) => {
   const box = $("#box"), t = ev.touches[0];
   if (dragFrom === null || !t || !box || document.activeElement !== box || t.clientY - dragFrom < 30) return;
   // In the window as seen, the box's top edge: clientY and the box's rect are both in the page's own terms.
-  if (t.clientY >= box.getBoundingClientRect().top) { dragFrom = null; box.blur(); }
+  if (t.clientY >= box.parentElement.getBoundingClientRect().top) { dragFrom = null; box.blur(); }
 }, { passive: true });
 document.addEventListener("touchend", () => { dragFrom = null; }, { passive: true });
 // With ctrl or alt held in the terminal view, the next character typed goes with it instead of into the box.
@@ -2316,7 +2292,7 @@ document.addEventListener("submit", async (ev) => {
       // not this line's, and the line goes from where it waits; nor is a line written here since emptied.
       const now = $("#box");
       if (S.boxAt !== ":shells") unkeep(":shells", text);
-      else if (now?.value === text) { now.value = ""; grow(now); keepBox(); }
+      else if (now?.value === text) { now.value = ""; keepBox(); }
       S.err = null;
     } catch (e) { S.err = e.message; renderChat(); }
     setTimeout(loadScreen, 300);
@@ -2343,7 +2319,7 @@ document.addEventListener("submit", async (ev) => {
     if (left) unkeep(at, text);
     else if (box) {
       const mine = keptText(at) === S.boxSeen; // not another tab's newer words: those stay
-      box.value = ""; grow(box);
+      box.value = "";
       if (mine) keepBox(); else S.boxSeen = "";
       if (!fine()) box.blur();
     }
@@ -2379,7 +2355,6 @@ function attach(file) {
     const at = box.selectionStart ?? box.value.length, end = box.selectionEnd ?? at, v = box.value;
     const text = `${at && !/\s$/.test(v.slice(0, at)) ? " " : ""}${a.mark}${!/^\s/.test(v.slice(end)) ? " " : ""}`;
     box.setRangeText(text, at, end, "end");
-    grow(box);
   }
   a.done = (async () => {
     const blob = await asUploadable(file);
@@ -2392,7 +2367,7 @@ function attach(file) {
   a.done.catch((e) => {
     if (!S.attach.includes(a)) return; // already dropped by leaving the chat: its marker went then, and this is another chat
     S.attach = S.attach.filter((x) => x !== a); S.err = e.message;
-    const box = $("#box"); if (box) { box.value = unmark(box.value, a.mark); grow(box); } // not left to go out as text
+    const box = $("#box"); if (box) box.value = unmark(box.value, a.mark); // not left to go out as text
     renderChat();
   });
   S.attach.push(a); renderChat();
