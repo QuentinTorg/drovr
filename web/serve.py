@@ -106,7 +106,7 @@ def terminals():
     return states
 
 
-# Plain shells, no task's: the terminals in each machine's "Shells" space, as the desktop panel's Shells buttons open
+# Plain shells, no task's: the terminals in this computer's "Shells" space, as the desktop panel's Shells button opens
 # them. A space is a Shells space once Herdr has placed one of its shells there ("where": "Shells / 2"; a terminal
 # with a name is drovr's, never a plain shell) or drovr made it (drovr's own id, until the panel names it). Its id is
 # then remembered, and its shells are listed by that label too, since a shell just opened has no "where" until
@@ -150,13 +150,11 @@ def labels(addr):
 
 
 def shells():
-    """Each machine hc reaches (None: this one) and the shells on it: [{on, shells: [{terminal, tab, state}]}]."""
-    code, out, _ = run("hc", "machine", "ls", timeout=15)
-    try:
-        ms = [m["name"] for m in json.loads(out).get("machines", []) if m.get("state") == "connected"] if code == 0 else []
-    except (ValueError, AttributeError, KeyError, TypeError):
-        ms = []
-    found = {t["address"]: t for t in hc_ls() if placed(t)}
+    """This computer's shells: [{on: None, name, shells: [{terminal, tab, state}]}]. Only its own: the page is one
+    computer's, its tasks and its shells, and another machine hc reaches is opened at its own page. hc lists those
+    machines' terminals too (as "desk/t74"); they are left out here, so a shell can't be opened on them either."""
+    mine = lambda t: machine_of(t["address"]) is None
+    found = {t["address"]: t for t in hc_ls() if mine(t) and placed(t)}
     for addr in found:  # each machine's Shells space id, read once from one of its shells
         on = machine_of(addr)
         if on not in shell_spaces and (lb := labels(addr)) and lb.get("herdr.space"):
@@ -164,9 +162,9 @@ def shells():
     for sid in {SHELLS_ID, *shell_spaces.values()}:
         for t in hc_ls("--label", f"herdr.space={sid}"):
             on = machine_of(t["address"])
-            if t["address"] not in found and not t.get("name") and (sid == SHELLS_ID or shell_spaces.get(on) == sid):
+            if mine(t) and t["address"] not in found and not t.get("name") and (sid == SHELLS_ID or shell_spaces.get(on) == sid):
                 found[t["address"]] = t
-    machines = {None: [], **{m: [] for m in ms}}
+    machines = {None: []}
     for addr, t in found.items():
         if t.get("state") not in (None, "live"):
             continue
