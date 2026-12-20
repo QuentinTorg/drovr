@@ -238,6 +238,27 @@ function popOrchestrator(on, mode = "chat") {
 
 // Messages held for an orchestrator whose window may be closed: kept by machine, sent by the task list once it's idle.
 const orchHeld = (on) => `drovr-held:orch:${on ?? ""}`;
+// A held message being sent now carries when that began, so no other look or pane sends it too. The note lapses by
+// itself, after longer than two sends can take (one waiting behind another), so one whose pane went away mid-send
+// is not left waiting for good.
+const trying = (h) => h.trying > Date.now() - 90000;
+const sameHeld = (a, b) => a.to === b.to && a.text === b.text && !a.failed === !b.failed;
+
+// Send what waits under `key` for one terminal, as one message. `send` answers true (it went), null (refused, nothing
+// typed: it waits on, and is tried again at the next look) or false (it may have gone in before the send failed:
+// marked, and not sent again unasked). The messages stay in the list while they are tried, so their cards stay on
+// screen with × and the rest working: taken out and put back, a card came and went at every try, and the end of
+// the chat with it.
+async function sendHeld(key, to, send) {
+  const due = (h) => h.to === to && !h.failed && !trying(h), list = shared(key) ?? [], at = Date.now();
+  if (!list.some(due)) return;
+  const text = list.filter(due).map((h) => h.text).join("\n\n");
+  setShared(key, list.map((h) => (due(h) ? { ...h, trying: at } : h)));
+  const ok = await send(text);
+  // Only those still there: one dropped, or taken back into the box, while it was tried stays gone.
+  const mine = (h) => h.to === to && h.trying === at, now = shared(key) ?? [];
+  setShared(key, ok ? now.filter((h) => !mine(h)) : now.map((h) => (mine(h) ? { to: h.to, text: h.text, failed: ok === false } : h)));
+}
 
 // Type a message into an agent's terminal and press Enter, through drovr on its machine: it decides whether the
 // terminal can take one now (a question or Claude's model picker on its screen), for the phone page too. Throws what
@@ -724,19 +745,19 @@ export default class Tasks extends View {
   async releaseOrchHeld(cx) {
     for (const t of terminals().filter((x) => x.name === "drovr-orchestrator")) {
       const addr = String(t.address ?? ""), on = addr.includes("/") ? addr.split("/")[0] : null;
-      // Not one that failed to send: it may have gone in before hc gave up, so it goes again only when you say.
-      const all = shared(orchHeld(on)) ?? [], list = all.filter((h) => !h.failed);
       let state = t.status ?? t.state;
       // Asked on every look while it says working, as the task list's spinner goes by it too.
       ORCH_SHELLS[on ?? ""] = state === "working" && await shellsOnly(on, "drovr-orchestrator");
       if (state === "working" && ORCH_SHELLS[on ?? ""]) state = "idle";
-      if (!list.length || (state !== "idle" && state !== "done")) continue;
-      setShared(orchHeld(on), all.filter((h) => h.failed));
-      // Said at once, and gone once a later one goes through: it stood until something else replaced it.
-      try {
-        await deliverText(on, "drovr-orchestrator", list.map((h) => h.text).join("\n\n"));
-        if (this.said?.startsWith("orchestrator: ")) { this.said = null; cx.notify(); }
-      } catch (e) { setShared(orchHeld(on), [...list.map((h) => ({ ...h, failed: e?.typed !== false })), ...(shared(orchHeld(on)) ?? [])]); this.said = `orchestrator: ${e?.message ?? e}`; cx.notify(); }
+      if (state !== "idle" && state !== "done") continue;
+      await sendHeld(orchHeld(on), "drovr-orchestrator", async (text) => {
+        // Said at once, and gone once a later one goes through: it stood until something else replaced it.
+        try {
+          await deliverText(on, "drovr-orchestrator", text);
+          if (this.said?.startsWith("orchestrator: ")) { this.said = null; cx.notify(); }
+          return true;
+        } catch (e) { this.said = `orchestrator: ${e?.message ?? e}`; cx.notify(); return e?.typed === false ? null : false; }
+      });
     }
   }
 
@@ -2785,10 +2806,11 @@ export default class Tasks extends View {
     });
   }
 
-  // Take one held message out of the list, found by what it is, not where it was drawn: release() may have sent
-  // and removed others since. False if it is gone (sent already).
+  // Take one held message out of the list, found by what it is (its mark too: the same words may wait twice, once
+  // marked), not where it was drawn: release() may have sent and removed others since. False if it is gone (sent
+  // already).
   takeHeld(h) {
-    const list = this.held, i = list.findIndex((x) => x.to === h.to && x.text === h.text);
+    const list = this.held, i = list.findIndex((x) => sameHeld(x, h));
     if (i < 0) return false;
     this.held = list.filter((_x, j) => j !== i);
     return true;
@@ -2804,25 +2826,18 @@ export default class Tasks extends View {
     cx.notify();
   }
 
-  // One held message, sent at once; kept if the send fails.
+  // One held message, sent at once; kept if the send fails, with the mark it had unless this try may have typed it.
   async releaseOne(h, cx) {
+    if (this.held.some((x) => sameHeld(x, h) && trying(x))) return; // it is being sent this moment
     if (!this.takeHeld(h)) return;
     const ok = await this.deliver(h.text, cx, h.to);
-    if (!ok) { this.held = [{ ...h, failed: !!h.failed || ok === false }, ...this.held]; cx.notify(); } // drawn again: deliver's own drawing came before it was back
+    if (!ok) { this.held = [{ to: h.to, text: h.text, failed: !!h.failed || ok === false }, ...this.held]; cx.notify(); } // drawn again: deliver's own drawing came before it was back
   }
 
-  // Send what is held for one terminal; kept if the send fails.
+  // Send what is held for one terminal (see sendHeld).
   async release(to, cx) {
-    // Not one that failed to send: it may have gone in before hc gave up, so it goes again only when you say.
-    const mine = this.held.filter((h) => h.to === to && !h.failed);
-    if (!mine.length) return;
-    this.held = this.held.filter((h) => !(h.to === to && !h.failed)); // by what it is: shared state hands out copies
-    // Still drawn while they are tried: one refused is tried again at every look, and out of the list and back in,
-    // its card came and went, and the end of the chat moved with it.
-    this.going = mine;
-    const ok = await this.deliver(mine.map((h) => h.text).join("\n\n"), cx, to);
-    this.going = null;
-    if (!ok) { this.held = [...mine.map((h) => ({ ...h, failed: ok === false })), ...this.held]; cx.notify(); } // as in releaseOne
+    await sendHeld(this.heldKey(), to, (text) => this.deliver(text, cx, to));
+    cx.notify();
   }
 
   async deliver(message, cx, to = this.to) {
@@ -3300,7 +3315,7 @@ export default class Tasks extends View {
           .when(!drawn[i], (x) => x.h(this.itemH.get(k))).when(drawn[i], (x) => x.when(floor(k) != null, (y) => y.min_h(floor(k))).child(bubble(m, k))); }))
         // Held messages where they will land, at the end: shaped like what was asked but hollow and muted, since they
         // have not gone yet. Over each, who it waits for and "send now"; click the text to take it back and change it.
-        .children([...(this.going ?? []), ...this.held].map((h, n) => v_flex().id(`held-${n}`).mt(sz(14)).px(sz(8)).py(sz(6)).gap(sz(4)).rounded(4)
+        .children(this.held.map((h, n) => v_flex().id(`held-${n}`).mt(sz(14)).px(sz(8)).py(sz(6)).gap(sz(4)).rounded(4)
           .border_1().border_color(c.input).text_color(c.dim)
           .child(h_flex().gap(sz(6)).items_center().text_size(sz(11))
             .child(div().flex_1().when(!!h.failed, (x) => x.text_color(c.blocked)).child(h.failed ? `not sent to ${role(h.to)}` : `⏸ waiting for ${role(h.to)} to finish`))
