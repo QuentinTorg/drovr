@@ -1,12 +1,12 @@
 // drovr's task list: tasks by repo, each with one short ask and its pull requests. What
 // needs you is on top and marked; parked tasks are folded at the bottom. Click a task to
-// open it: its tab shows its chat, and the row unfolds its summary. Click it again to fold it: a blank page shows,
-// so no task looks picked. Each chat is a pane filling its tab, with one box to write and a chat | terminal switch.
+// open it: its tab shows its chat, and the row unfolds its summary. Each chat is a pane filling its tab, with one box
+// to write and a chat | terminal switch.
 // The orchestrator shows only when you click it, in a window of its own over everything, named with its machine.
 // The data is `drovr ls --json`, asked of this computer and every connected machine.
 
-import { View, div, image, svg, list } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, ScrollHandle, Popover } from "gpui-base";
+import { View, div, image, svg } from "gpui-kit";
+import { v_flex, h_flex, TextareaState, Textarea, TextView, ScrollHandle, Popover } from "gpui-base";
 import { exec, spaces, machines, focused, run as herdrRun, theme, window, checking, props, panes as herdrPanes, terminals as herdrTerminals, terminalRows, shared, setShared, settings, layout, openOverlay, closeOverlay, home, appHome, notify } from "herdr";
 
 // Herdr's panes and terminals, asked at most ten times a second for all of drovr's views here together: each answer
@@ -344,7 +344,6 @@ const mergeGate = async (url, on) => {
 const mergeMethod = async (on) => {
   try { const x = await exec("drovr", ["set", "--json"], { on, timeout: 15000 }); return (x.code === 0 && JSON.parse(x.stdout).method) || "squash"; } catch { return "squash"; }
 };
-// A check's result as the phone page reads it: ok, bad, or still waiting.
 // A PR's diff (its lines) as rows to draw: a header per file with its counts, its hunks, and each line with its old and
 // new line numbers, as the phone page numbers them. A cut diff ends with a note.
 // The lines a diff leaves out, before each hunk and after a file's last one, as rows that show them (kind "gap"):
@@ -443,6 +442,7 @@ const ALL = 400; // the longest run of them shown at once
 // A file in the pull request view: the space above its card, and the height of its header.
 const FILE_GAP = 16, FILE_HEAD = 40;
 const PR_STEP = 400; // a file's lines drawn at a time: a huge one (a lockfile) opened whole would stall the view
+// A check's result as the phone page reads it: ok, bad, or still waiting.
 const checkResult = (k) => k.__typename === "StatusContext" ? (k.state === "SUCCESS" ? "ok" : k.state === "FAILURE" || k.state === "ERROR" ? "bad" : "wait")
   : k.status !== "COMPLETED" ? "wait" : ["SUCCESS", "NEUTRAL", "SKIPPED"].includes(k.conclusion) ? "ok" : "bad";
 
@@ -613,14 +613,13 @@ export default class Tasks extends View {
       const heard = {};
       const failed = [];
       const said = new Set(); // the machines that answered this time, by key
-      let answered = 0; // machines that answered this time; kept old lists don't count
       await Promise.all((ms.length ? ms : [null]).map(async (on) => {
         const key = on ?? "";
         try {
           const r = await exec("drovr", ["ls", "--json"], { on, timeout: 10000 });
           if (r.code !== 0) throw new Error(r.stderr.trim() || `drovr exited ${r.code}`);
           heard[key] = JSON.parse(r.stdout).map((t) => ({ ...t, on }));
-          answered++; said.add(key);
+          said.add(key);
         } catch (e) {
           // A machine that did not answer keeps what it last said; one without drovr is not a problem.
           if (this.byMachine[key]) heard[key] = this.byMachine[key];
@@ -643,7 +642,7 @@ export default class Tasks extends View {
       this.noteStages();
       // A computer that is only a window onto others needs no drovr of its own: complain only if no machine answered,
       // even while an old list is still shown (drovr broken by an update, say, would otherwise go unnoticed).
-      this.problem = answered === 0 && failed.length ? failed[0] : null;
+      this.problem = said.size === 0 && failed.length ? failed[0] : null;
       this.busy = false;
       // Redraw only when something changed (see spinner for why that matters).
       // A task first heard of now starts as seen: only what comes in after this makes it bold.
@@ -971,7 +970,6 @@ export default class Tasks extends View {
     });
   }
 
-  // Fetched on the machine that named it, once; "↻" fetches again.
   // Shows a gap's lines (see diffRows) from the file as the pull request has it, at the commit the diff is of: fetched
   // once per file and commit. Lines after the change above go before the gap, ones before the change below after it;
   // once all are shown, the change's @@ line under it goes too, as on GitHub.
@@ -1014,6 +1012,7 @@ export default class Tasks extends View {
     });
   }
 
+  // Fetched on the machine that named it, once; "↻" fetches again.
   async loadPR(cx) {
     if (!this.pr) return;
     if (ISSUE_LINK.test(this.pr.url)) return this.loadIssue(cx);
@@ -1393,7 +1392,6 @@ export default class Tasks extends View {
       }
     }
     const folded = this.prFolded, dfiles = this.prFiles, shown = this.prShown;
-    const STEP = PR_STEP;
     // GitHub's diff colours (its dark theme's, as see-through tints so a light theme works too), in the terminal's font.
     const GD = { add: "#2ea04326", addNum: "#3fb9504d", addWord: "#2ea04380", addMark: "#3fb950",
       del: "#f8514926", delNum: "#f851494d", delWord: "#f8514980", delMark: "#f85149", hunk: "#388bfd1a", hunkNum: "#388bfd33", none: "#6e768114" };
@@ -1469,7 +1467,7 @@ export default class Tasks extends View {
     };
     const fileDiff = (f, i) => {
       const all = split ? (f.split ??= splitRows(f.rows)) : f.rows; // (made once per fetch: prFiles is made anew)
-      const shut = folded.has(f.path), upto = shown[f.path] ?? STEP, part = all.slice(0, upto);
+      const shut = folded.has(f.path), upto = shown[f.path] ?? PR_STEP, part = all.slice(0, upto);
       const longest = (split ? f.rows : part).reduce((m, r) => Math.max(m, split ? cols(r.text) : (r.text ?? "").length), 0);
       // Split: each side as wide as the longest line and a margin (a side clips what passes its edge), so both scroll
       // together and pairs stay side by side.
@@ -1483,8 +1481,8 @@ export default class Tasks extends View {
               .children(f.rows.length ? part.map(split ? pairLine(sideW) : line) : [line({ kind: "note", text: "No text changes" })])))
           .when(all.length > upto, (x) => x.child(div().id(`pr-fm-${i}`).h(36).flex().items_center().justify_center().border_t_1().border_color(c.border)
             .bg(GD.hunk).text_size(12).text_color(c.accent).cursor_pointer().hover((y) => y.bg(GD.hunkNum))
-            .on_click((_e, cx) => { shown[f.path] = upto + STEP; cx.notify(); })
-            .child(`Show ${Math.min(STEP, all.length - upto)} more of ${all.length - upto} lines`))));
+            .on_click((_e, cx) => { shown[f.path] = upto + PR_STEP; cx.notify(); })
+            .child(`Show ${Math.min(PR_STEP, all.length - upto)} more of ${all.length - upto} lines`))));
     };
     const fileDiffs = () => {
       const out = dfiles.map(fileDiff);
@@ -1669,11 +1667,11 @@ export default class Tasks extends View {
       .on_click((e, cx) => follow(t, p.url, cx, withCtrl(e)))
       .on_mouse_up("middle", (_e, cx) => follow(t, p.url, cx, true))
       .child(label(t, p));
-    // The whole word is the target, not just its text: padding all round, and the press is kept from the row.
     // A small, plain button for what is rarely done.
     const quiet = (id, text, color, fn) => div().id(id).flex_none().px(7).py(1).rounded(4).bg(c.hover).cursor_pointer().text_size(11).text_color(color)
       .hover((el) => el.bg(c.selected)).on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => { this.linked = Date.now(); cx.stop_propagation(); fn(cx); }).child(text);
+    // The whole word is the target, not just its text: padding all round, and the press is kept from the row.
     const word = (id, text, fn) => div().id(id).flex_none().px(6).py(2).rounded(4).cursor_pointer().text_size(11).text_color(c.accent)
       .hover((el) => el.bg(c.hover)).on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => { this.linked = Date.now(); cx.stop_propagation(); fn(cx); }).child(text);
@@ -1697,8 +1695,6 @@ export default class Tasks extends View {
       const shown = here === place(t)?.tab;
       const open = this.open === t.key;
       const s = t.status ?? {};
-      // Merged and closed ones only when the task is open. Folded, not ones its line already names: the number would
-      // only repeat, unless it is red (something to fix), which the line doesn't show.
       const line = t.error ? `status failed: ${t.error}`
         // While an agent works, what it does now says more than the ask it is answering.
         : blocked(t) ? `${t.doing.split(" ")[0]} is asking something — open it to answer`
@@ -1941,8 +1937,6 @@ export default class Tasks extends View {
       .bg(isOn ? c.accent : c.border).when(isOn, (x) => x.justify_end()).when(mixed, (x) => x.justify_center()).hover((x) => x.opacity(0.85))
       .on_click((_e, cx) => { cx.stop_propagation(); fn(cx); })
       .child(div().size(14).rounded(7).bg("#ffffff"));
-    // The settings of the machines given (one, or all), each control showing their shared value; where they differ,
-    // nothing picked and "differs" under the label, and a change sets it on all of them.
     // The guidance sections, folded until opened: next to the settings they go with, or, with a card per machine, together
     // in the last card (the guidance is one text for every machine).
     const gms = this.guideMachines();
@@ -1983,6 +1977,8 @@ export default class Tasks extends View {
               : div()))
         .child(Textarea.new(b.st).w_full().bg(c.background).text_size(13).text_color(c.foreground));
     };
+    // The settings of the machines given (one, or all), each control showing their shared value; where they differ,
+    // nothing picked and "differs" under the label, and a change sets it on all of them.
     const settingsCard = (ms, several, inCard) => {
         const methods = ["squash", "merge", "rebase"];
         const named = (m) => m || "this computer";
@@ -2468,8 +2464,7 @@ export default class Tasks extends View {
   get held() { return shared(this.heldKey()) ?? []; }
   set held(list) { setShared(this.heldKey(), list); }
 
-  // This view's own pane, found by its tab: there is one chat pane per tab. None for the orchestrator's window.
-  // This chat's own pane: named so (see openChat), not merely the tab's first drovr pane, which might be another.
+  // This chat's own pane (none for the orchestrator's window): named so (see openChat), not merely the tab's first drovr pane, which might be another.
   mine() {
     if (this.view.popout) return null;
     const ours = panes().filter((p) => p.tab === this.view.tab && p.mod === "drovr");
@@ -3089,7 +3084,6 @@ export default class Tasks extends View {
     // Mods size their own text; the chat follows Herdr's text size (14 by default) so it reads like the terminals.
     const k = (Number(settings()?.font_size) || 14) / 14, sz = (n) => Math.round(n * k * 10) / 10;
     const role = (to) => this.agents.find((a) => a.terminal === to)?.role ?? "it";
-    const target = this.agents.find((a) => a.terminal === this.to);
     const state = this.to ? this.state(this.to) : null;
     const lines = this.screen.split("\n").filter((l) => l.trim());
     const model = modelOf(this.screen);
