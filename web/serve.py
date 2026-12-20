@@ -176,8 +176,11 @@ def shells():
 
 
 def is_shell(addr):
-    """Whether this one terminal is a live shell in a Shells space: one hc call, for each key typed into it. None when
-    hc can't say right now."""
+    """Whether this one terminal is a live shell in this computer's Shells space: one hc call, for each key typed into
+    it. None when hc can't say right now. Never another machine's (see shells), whatever the page asks for: one left
+    open in a browser from before, or an address written by hand."""
+    if machine_of(addr) is not None:
+        return False
     code, out, _ = run("hc", "get", "--json", addr, timeout=15)
     try:
         t = json.loads(out) if code == 0 else None
@@ -189,7 +192,7 @@ def is_shell(addr):
     if t.get("state") != "live" or t.get("name"):
         return False
     sid = lb.get("herdr.space")
-    return shell_tab(lb.get("where"), addr) is not None or sid == SHELLS_ID or (sid is not None and shell_spaces.get(machine_of(addr)) == sid)
+    return shell_tab(lb.get("where"), addr) is not None or sid == SHELLS_ID or (sid is not None and shell_spaces.get(None) == sid)
 
 
 def new_shell(on):
