@@ -2446,6 +2446,11 @@ export default class Tasks extends View {
   // on the view, so a reload of the panel (an update, say) doesn't lose them.
   // The orchestrator's window keeps them by machine, where the task list sends them (see releaseOrchHeld).
   heldKey() { return this.view.popout ? orchHeld(this.view.on) : `drovr-held:${this.view.tab}`; }
+  // Why your last send, stop or image didn't go: kept by the agent it was for, so it shows above the box only while
+  // the box writes to that agent, and apart from what a look said (lookSaid): a look follows every send, and wiped it
+  // within a second of it showing. (The task list is this class too, and writes to no one: it has the one.)
+  get said() { return this.saidTo?.[this.to] ?? null; }
+  set said(text) { (this.saidTo ??= {})[this.to] = text; }
   get held() { return shared(this.heldKey()) ?? []; }
   set held(list) { setShared(this.heldKey(), list); }
 
@@ -2633,8 +2638,6 @@ export default class Tasks extends View {
             this.turns = turns;
           }
         }
-        // In a field of its own: said is why your last send, stop or image didn't go, and a look that read the chat
-        // fine wiped it within a second of it showing (a look follows every send).
         this.lookSaid = chat.code === 0 ? null : chat.stderr.trim();
         const t = (fresh ?? (ls?.code === 0 ? JSON.parse(ls.stdout) : [])).find((x) => x.id === id) ?? null;
         if (t) {
@@ -2823,10 +2826,10 @@ export default class Tasks extends View {
       const text = about ? `About task ${this.view.id} (${this.view.name}): ${message}` : message;
       await deliverText(this.view.on, to, text);
       if (this.shellsIdle) delete this.shellsIdle[to]; // it has a turn to take now, so it is working until the next look
-      this.said = null;
+      (this.saidTo ??= {})[to] = null;
       return true;
     } catch (e) {
-      this.said = String(e?.message ?? e);
+      (this.saidTo ??= {})[to] = String(e?.message ?? e);
       return false;
     } finally {
       done();
@@ -3339,7 +3342,7 @@ export default class Tasks extends View {
         .when(!!q, (el) => el.child(h_flex().pt(sz(2)).gap(sz(8)).items_center().text_size(sz(11)).text_color(c.dim)
           .child(div().flex_1().min_w(0).child(q.hint))
           .child(small("key-esc", "esc", (cx) => this.keys("esc", cx))))))(parseAsk(this.screen))))
-      .when(!!(this.said || this.lookSaid), (el) => el.child(div().px(12).py(4).text_size(sz(12)).text_color(c.blocked).child(this.said || this.lookSaid)))
+      .when(!!(this.lookSaid || this.said), (el) => el.child(div().px(12).py(4).text_size(sz(12)).text_color(c.blocked).child(this.lookSaid || this.said))) // a chat that can't be read comes first
       .when(!!this.paneSaid, (el) => el.child(div().px(12).py(4).text_size(sz(12)).text_color(c.blocked).child(this.paneSaid)))
       .when(!!this.models[this.to]?.said, (el) => el.child(div().px(12).py(4).text_size(sz(12)).text_color(c.blocked).child(this.models[this.to].said)))
       // The box, as the agent's own prompt: a shaded bar that grows, and a status line under it with who it goes to
