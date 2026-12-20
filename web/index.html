@@ -168,6 +168,14 @@
   .compose form { position:relative; display:flex; flex-direction:column; gap:6px; }
   /* flex:none: in this column, flex:1 would size the box itself and undo the height it grows to as you type. */
   .compose form textarea { width:100%; box-sizing:border-box; flex:none; }
+  /* The message box is as tall as its text and never scrolls inside itself; past the cap (see grow) it is this frame
+     that scrolls, and it wears the border. On an iPhone, with a long message scrolled inside the box, the phone's
+     recorded taps show Send out of reach right after iOS corrected a word, until another key or the keyboard going
+     cleared it; and the marks iOS draws under corrected words sat off the words. Whether a frame that scrolls cures
+     that is still to be seen on the phone: no browser here has iOS's keyboard. */
+  .boxwrap { flex:none; overflow-y:auto; overscroll-behavior:contain; scroll-padding-block:10px; background:var(--bg); border:1px solid var(--line); border-radius:12px; }
+  .boxwrap:focus-within { outline:auto 1px Highlight; outline:auto 1px -webkit-focus-ring-color; }
+  .boxwrap textarea { display:block; border:0; border-radius:0; background:none; max-height:none; overflow:hidden; outline:none; }
   .sendrow { position:relative; display:flex; gap:8px; align-items:center; justify-content:flex-end; }
   .working { display:flex; align-items:center; gap:8px; padding:3px 12px; font-size:13px; color:var(--muted); border-top:1px solid var(--line); }
   .working[hidden] { display:none; }
@@ -1189,7 +1197,7 @@ function renderChat(leave = false) {
 
       <form id="sendform">
         ${S.attach.length ? `<div class="atts">${S.attach.map((a, i) => `<span class="att ${a.path ? "" : "up"}"><img alt="" src="${a.url}"><button type="button" data-act="unattach" data-i="${i}" aria-label="remove">×</button></span>`).join("")}</div>` : ""}
-        <textarea id="box" rows="1" placeholder="Message" ${agent ? "" : "disabled"}></textarea>
+        <div class="boxwrap"><textarea id="box" rows="1" placeholder="Message" ${agent ? "" : "disabled"}></textarea></div>
         <div class="sendrow">
         <span class="attachers"><button type="button" class="attach" data-act="att-pick" aria-label="add a photo or file" ${agent ? "" : "disabled"}><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.8"/><path d="M21 16l-5.5-5.5L5 20"/></svg></button></span>
         ${modelPick(r, agent)}
@@ -1222,7 +1230,7 @@ function renderChat(leave = false) {
       if (was.matches(".scroll")) fill(was.firstElementChild, now.firstElementChild);
       // With a mouse, the buttons under the box are drawn again too (Queue comes when the agent starts working). Not on
       // a phone: iOS drops a tap on a button that changed under the finger, and Send is where the finger is heading.
-      else if (fine()) redraw(was.firstElementChild, now.firstElementChild, ["#box"]);
+      else if (fine()) redraw(was.firstElementChild, now.firstElementChild, ["#box", ".boxwrap"]);
     }
     S.chatHtml = html; S.boxLeft = leave;
     // The tabs stay scrolled where they were; another one chosen comes into view.
@@ -1699,30 +1707,31 @@ if (window.visualViewport) {
   visualViewport.addEventListener("scroll", home);
 }
 
-// The text's height plus the border (the box is border-box), so a few lines never show a scrollbar.
-// At most a third of what the keyboard leaves visible (iOS keeps innerHeight full height under the keyboard, so a cap
-// on that let the box cover the screen and push Send under the keyboard); past that the box scrolls inside.
-// A chat that was at its end stays there as the box grows, so the last message stays right above it.
-// Measured on a hidden copy, and the box touched only when its height is to change: collapsing the box itself to
-// measure it moved the text under iOS's autocorrect on every key, which left its underlines and suggestions behind.
+// The box as tall as its text. In a chat it holds all of it, and its frame (.boxwrap) scrolls past the cap; a shell's
+// command box has no frame and scrolls inside past the cap itself. The cap is a third of what the keyboard leaves
+// visible (iOS keeps innerHeight full height under the keyboard, so a cap on that let the box cover the screen and
+// push Send under the keyboard). A chat that was at its end stays there as the box grows, so the last message stays
+// right above it.
+// Where the browser can size the box to its text itself (field-sizing: Safari 26.2 on), it does: the box then grows as
+// part of the same layout that wraps the line, which iOS's autocorrect follows. Elsewhere it is measured on a hidden
+// copy, and touched only when its height is to change: collapsing the box itself to measure it moved the text under
+// iOS's autocorrect on every key, which left its underlines and suggestions behind.
 let ruler = null;
 const NATIVE_GROW = !!window.CSS?.supports?.("field-sizing", "content") && !!window.ResizeObserver, sized = new WeakSet();
+const boxCap = () => Math.round(Math.max((window.visualViewport?.height ?? window.innerHeight) / 3, 60));
 function grow(el) {
   if (el.classList.contains("direct")) { el.style.height = ""; return; } // keys mode: kept 1 px, out of the way
-  const room = window.visualViewport?.height ?? window.innerHeight;
-  // Where the browser can size the box to its text itself (field-sizing: Safari 26.2 on), it does: the box then grows
-  // as part of the same layout that wraps the line, which iOS's autocorrect follows. Grown from here, a step later,
-  // the text moved up under its underlines and suggestions, which stayed where the line had been.
+  const frame = el.closest(".boxwrap") ?? el, cap = boxCap();
+  frame.style.maxHeight = cap + "px";
   if (NATIVE_GROW) {
-    el.style.height = ""; el.style.fieldSizing = "content"; el.style.maxHeight = Math.round(Math.max(room / 3, 60)) + "px";
+    el.style.height = ""; el.style.fieldSizing = "content";
     if (!sized.has(el)) {
       sized.add(el);
-      let was = el.offsetHeight;
-      // A chat that was at its end stays there as the box grows.
+      let was = frame.offsetHeight;
       new ResizeObserver(() => {
-        const sc = $("#chat .scroll"), dh = el.offsetHeight - was; was = el.offsetHeight;
+        const sc = $("#chat .scroll"), dh = frame.offsetHeight - was; was = frame.offsetHeight;
         if (sc && dh > 0 && sc.scrollHeight - sc.scrollTop - sc.clientHeight < 60 + dh) sc.scrollTop = sc.scrollHeight;
-      }).observe(el);
+      }).observe(frame);
     }
     return;
   }
@@ -1732,11 +1741,13 @@ function grow(el) {
   // in the copy, so the box never grows for the line it wrapped onto.
   ruler.style.cssText = `position:absolute;left:-9999px;top:0;visibility:hidden;height:0;overflow:hidden;box-sizing:${cs.boxSizing};width:${el.getBoundingClientRect().width}px;font:${cs.font};letter-spacing:${cs.letterSpacing};padding:${cs.padding};border:${cs.borderWidth} solid;white-space:${cs.whiteSpace};word-break:${cs.wordBreak}`;
   ruler.value = el.value || " ";
-  const want = Math.round(Math.min(ruler.scrollHeight + el.offsetHeight - el.clientHeight, Math.max(room / 3, 60)));
+  const full = ruler.scrollHeight + el.offsetHeight - el.clientHeight, want = Math.round(frame === el ? Math.min(full, cap) : full);
   if (Math.abs(want - el.offsetHeight) < 1) return;
   const sc = $("#chat .scroll"), atEnd = sc && sc.scrollHeight - sc.scrollTop - sc.clientHeight < 60;
   el.style.height = want + "px";
   if (atEnd) sc.scrollTop = sc.scrollHeight;
+  // The browser brought the cursor into view before the box grew: at the text's end, the frame follows it there.
+  if (frame !== el && document.activeElement === el && el.selectionStart === el.value.length) frame.scrollTop = frame.scrollHeight;
 }
 
 // ---------- loading ----------
@@ -2044,8 +2055,7 @@ window.addEventListener("pagehide", keepBox); // what was put in the box without
 const behind = () => {
   const b = $("#box");
   if (!b || document.activeElement !== b || sendTouch) return;
-  const room = window.visualViewport?.height ?? window.innerHeight;
-  if (b.scrollHeight > b.clientHeight + 1 && b.offsetHeight < Math.max(room / 3, 60) - 1) grow(b);
+  if (b.scrollHeight > b.clientHeight + 1 && (b.closest(".boxwrap") || b.offsetHeight < boxCap() - 1)) grow(b);
 };
 document.addEventListener("selectionchange", behind);
 setInterval(behind, 150);
@@ -2057,7 +2067,7 @@ document.addEventListener("touchmove", (ev) => {
   const box = $("#box"), t = ev.touches[0];
   if (dragFrom === null || !t || !box || document.activeElement !== box || t.clientY - dragFrom < 30) return;
   // In the window as seen, the box's top edge: clientY and the box's rect are both in the page's own terms.
-  if (t.clientY >= box.getBoundingClientRect().top) { dragFrom = null; box.blur(); }
+  if (t.clientY >= (box.closest(".boxwrap") ?? box).getBoundingClientRect().top) { dragFrom = null; box.blur(); }
 }, { passive: true });
 document.addEventListener("touchend", () => { dragFrom = null; }, { passive: true });
 // With ctrl or alt held in the terminal view, the next character typed goes with it instead of into the box.
