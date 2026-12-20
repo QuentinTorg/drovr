@@ -2448,9 +2448,12 @@ export default class Tasks extends View {
   heldKey() { return this.view.popout ? orchHeld(this.view.on) : `drovr-held:${this.view.tab}`; }
   // Why your last send, stop or image didn't go: kept by the agent it was for, so it shows above the box only while
   // the box writes to that agent, and apart from what a look said (lookSaid): a look follows every send, and wiped it
-  // within a second of it showing. (The task list is this class too, and writes to no one: it has the one.)
+  // within a second of it showing. What takes a while (a send, a stop, an image on its way) names its agent with say:
+  // you may be writing to another by the time it is over. (The task list is this class too, and writes to no one: it
+  // has the one.)
   get said() { return this.saidTo?.[this.to] ?? null; }
-  set said(text) { (this.saidTo ??= {})[this.to] = text; }
+  set said(text) { this.say(this.to, text); }
+  say(to, text) { (this.saidTo ??= {})[to] = text; }
   get held() { return shared(this.heldKey()) ?? []; }
   set held(list) { setShared(this.heldKey(), list); }
 
@@ -2496,7 +2499,7 @@ export default class Tasks extends View {
 
   // The clipboard's image, read on this computer and sent beside the agent (on its machine) with hc put.
   pasteImage(cx) {
-    const to = this.to === "drovr-orchestrator" ? this.orchTerminal() : this.to;
+    const who = this.to, to = who === "drovr-orchestrator" ? this.orchTerminal() : who;
     if (!to) return;
     // Its marker where the cursor is, at once, so the image goes out at the place you pasted it (see send), not wherever
     // the cursor has got to by the time it reaches the agent's machine. Taken out again if no image arrives there.
@@ -2531,9 +2534,9 @@ export default class Tasks extends View {
         this.images.push(there);
         this.marks[there] = mark;
         if (out[0]) this.previews[there] = out[0];
-        this.said = null;
+        this.say(who, null);
       } catch (e) {
-        this.said = String(e?.message ?? e);
+        this.say(who, String(e?.message ?? e));
         this.input.set_value(this.input.value().replace(new RegExp(` ?${mark.replace(/[[\]]/g, "\\$&")}`), "")); // no image: no marker
       } finally {
         this.uploading--;
@@ -2826,10 +2829,10 @@ export default class Tasks extends View {
       const text = about ? `About task ${this.view.id} (${this.view.name}): ${message}` : message;
       await deliverText(this.view.on, to, text);
       if (this.shellsIdle) delete this.shellsIdle[to]; // it has a turn to take now, so it is working until the next look
-      (this.saidTo ??= {})[to] = null;
+      this.say(to, null);
       return true;
     } catch (e) {
-      (this.saidTo ??= {})[to] = String(e?.message ?? e);
+      this.say(to, String(e?.message ?? e));
       return false;
     } finally {
       done();
@@ -2863,7 +2866,7 @@ export default class Tasks extends View {
         if (r.code === 0 && JSON.parse(r.stdout)?.status?.state === "working" && !(await shellsOnly(on, to))) {
           const out = await exec("hc", ["interrupt", "--json", to], { on, timeout: 20000 });
           // Claude takes Esc with a message queued as "send that now" and carries on; a second stop ends it.
-          this.said = JSON.parse(out.stdout || "{}")?.outcome === "still_working" ? "still working: it took in a message you queued instead; stop again to end it" : null;
+          this.say(to, JSON.parse(out.stdout || "{}")?.outcome === "still_working" ? "still working: it took in a message you queued instead; stop again to end it" : null);
         }
       } catch {}
       this.loadView(cx);
