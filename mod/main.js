@@ -241,10 +241,11 @@ const orchHeld = (on) => `drovr-held:orch:${on ?? ""}`;
 
 // Type a message into an agent's terminal and press Enter, through drovr on its machine: it decides whether the
 // terminal can take one now (a question or Claude's model picker on its screen), for the phone page too. Throws what
-// went wrong.
+// went wrong, with typed: false when drovr refused it (exit 2), so nothing went in; any other failure may have come
+// after the text did.
 async function deliverText(on, to, text) {
   const r = await exec("drovr", ["type", to, "--", text], { on, timeout: 40000 });
-  if (r.code !== 0) throw new Error(r.stderr.trim().replace(/^drovr: /, "") || "hc send failed");
+  if (r.code !== 0) throw Object.assign(new Error(r.stderr.trim().replace(/^drovr: /, "") || "hc send failed"), { typed: r.code !== 2 });
 }
 
 // Show a tab with one agent's terminal filling it: the live view, the chat pane's bar still under it (./header).
@@ -735,7 +736,7 @@ export default class Tasks extends View {
       try {
         await deliverText(on, "drovr-orchestrator", list.map((h) => h.text).join("\n\n"));
         if (this.said?.startsWith("orchestrator: ")) { this.said = null; cx.notify(); }
-      } catch (e) { setShared(orchHeld(on), [...list.map((h) => ({ ...h, failed: true })), ...(shared(orchHeld(on)) ?? [])]); this.said = `orchestrator: ${e?.message ?? e}`; cx.notify(); }
+      } catch (e) { setShared(orchHeld(on), [...list.map((h) => ({ ...h, failed: e?.typed !== false })), ...(shared(orchHeld(on)) ?? [])]); this.said = `orchestrator: ${e?.message ?? e}`; cx.notify(); }
     }
   }
 
@@ -2765,16 +2766,17 @@ export default class Tasks extends View {
         // those aren't kept waiting for it.
         if (ok && m.typed && !/^[/!]/.test(m.typed)) this.sent = [...this.sent, { to: m.to, text: m.text, typed: m.typed, after: m.after, at: Date.now() }];
         if (ok) { this.atEnd = false; continue; }
-        // It failed: it and everything queued behind it for that agent stay together and in order.
+        // It failed: it and everything queued behind it for that agent stay together and in order. Marked failed
+        // unless it was refused (nothing typed): those go by themselves once the agent can take them.
         const rest = this.outbox.filter((x) => x.to === m.to);
         this.outbox = this.outbox.filter((x) => x.to !== m.to);
-        if (rest.length) this.held = [...this.held, ...[m, ...rest].map((x) => ({ to: x.to, text: x.text, failed: true }))];
+        if (rest.length) this.held = [...this.held, ...[m, ...rest].map((x) => ({ to: x.to, text: x.text, failed: ok === false }))];
         else if (m.to === this.to && !this.input.value().trim() && !this.images.length) {
           this.input.set_value(m.raw ?? m.typed); this.images = m.images; // back in the box, to change and send again
         } else {
           // You have moved on (another agent, or a new message): it waits with the held ones, where "send now",
           // × and a click to change it all work, rather than in a box now meant for something else.
-          this.held = [...this.held, { to: m.to, text: m.text, failed: true }];
+          this.held = [...this.held, { to: m.to, text: m.text, failed: ok === false }];
         }
         cx.notify();
       }
@@ -2805,7 +2807,8 @@ export default class Tasks extends View {
   // One held message, sent at once; kept if the send fails.
   async releaseOne(h, cx) {
     if (!this.takeHeld(h)) return;
-    if (!(await this.deliver(h.text, cx, h.to))) this.held = [{ ...h, failed: true }, ...this.held];
+    const ok = await this.deliver(h.text, cx, h.to);
+    if (!ok) { this.held = [{ ...h, failed: !!h.failed || ok === false }, ...this.held]; cx.notify(); } // drawn again: deliver's own drawing came before it was back
   }
 
   // Send what is held for one terminal; kept if the send fails.
@@ -2814,7 +2817,12 @@ export default class Tasks extends View {
     const mine = this.held.filter((h) => h.to === to && !h.failed);
     if (!mine.length) return;
     this.held = this.held.filter((h) => !(h.to === to && !h.failed)); // by what it is: shared state hands out copies
-    if (!(await this.deliver(mine.map((h) => h.text).join("\n\n"), cx, to))) this.held = [...mine.map((h) => ({ ...h, failed: true })), ...this.held];
+    // Still drawn while they are tried: one refused is tried again at every look, and out of the list and back in,
+    // its card came and went, and the end of the chat moved with it.
+    this.going = mine;
+    const ok = await this.deliver(mine.map((h) => h.text).join("\n\n"), cx, to);
+    this.going = null;
+    if (!ok) { this.held = [...mine.map((h) => ({ ...h, failed: ok === false })), ...this.held]; cx.notify(); } // as in releaseOne
   }
 
   async deliver(message, cx, to = this.to) {
@@ -2833,7 +2841,7 @@ export default class Tasks extends View {
       return true;
     } catch (e) {
       this.say(to, String(e?.message ?? e));
-      return false;
+      return e?.typed === false ? null : false; // null: refused, nothing was typed
     } finally {
       done();
       cx.notify();
@@ -3292,7 +3300,7 @@ export default class Tasks extends View {
           .when(!drawn[i], (x) => x.h(this.itemH.get(k))).when(drawn[i], (x) => x.when(floor(k) != null, (y) => y.min_h(floor(k))).child(bubble(m, k))); }))
         // Held messages where they will land, at the end: shaped like what was asked but hollow and muted, since they
         // have not gone yet. Over each, who it waits for and "send now"; click the text to take it back and change it.
-        .children(this.held.map((h, n) => v_flex().id(`held-${n}`).mt(sz(14)).px(sz(8)).py(sz(6)).gap(sz(4)).rounded(4)
+        .children([...(this.going ?? []), ...this.held].map((h, n) => v_flex().id(`held-${n}`).mt(sz(14)).px(sz(8)).py(sz(6)).gap(sz(4)).rounded(4)
           .border_1().border_color(c.input).text_color(c.dim)
           .child(h_flex().gap(sz(6)).items_center().text_size(sz(11))
             .child(div().flex_1().when(!!h.failed, (x) => x.text_color(c.blocked)).child(h.failed ? `not sent to ${role(h.to)}` : `⏸ waiting for ${role(h.to)} to finish`))
