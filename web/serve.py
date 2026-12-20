@@ -256,8 +256,11 @@ def refused(to):
     if code == 0 and "enter to confirm" in screen[-800:].lower() and not codex(to):  # any case: "Switch model?" says it lower
         return "it is showing a question; answer it in its terminal first"
     # Claude's model picker left open (a switch that failed): Enter there would save a model as the person's default.
-    last = next((x for x in reversed(screen.splitlines()) if x.strip()), "")
-    if code == 0 and "to navigate" in last and "esc to cancel" in last and "Select model" in "\n".join(screen.splitlines()[-30:]):
+    # Its hint is what follows the last empty line, folded onto two lines in a narrow terminal: see claude_picker in
+    # bin/drovr, which this follows.
+    lines = screen.rstrip().splitlines()
+    gap = max((i for i, x in enumerate(lines) if not x.strip()), default=-1)
+    if code == 0 and "esc to cancel" in " ".join(x.strip() for x in lines[gap + 1:]) and any(x.strip() == "Select model" for x in lines[-60:]):
         return "its model picker is open; close it in its terminal first"
     return None
 
