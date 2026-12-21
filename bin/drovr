@@ -232,10 +232,25 @@ def locked():
         yield
 
 
+def no_task(task_id):
+    """What to say when a task isn't there, with the way on in it: the tasks there are, and whether this one was
+    closed. An agent holding a name from earlier (its session was summarized since, say) otherwise stops at the error."""
+    was = closed_tasks()
+    closed = was.get(task_id) or was.get(slug(task_id))  # asked for by its name, as resolve allows
+    names = ", ".join(t["id"] for t in all_tasks()) or "none"
+    return f"drovr: no task '{task_id}'" + (f" (closed {closed})" if closed else "") + f"\nThe tasks here: {names}"
+
+
+def closed_tasks():
+    """When each task closed lately was closed, by id. A file that isn't that (edited by hand, damaged) counts as empty."""
+    d = read_json(STATE / "closed.json")
+    return d if isinstance(d, dict) else {}
+
+
 def load(task_id):
     task = read_json(TASKS / f"{task_id}.json")
     if task is None:
-        sys.exit(f"drovr: no task '{task_id}'")
+        sys.exit(no_task(task_id))
     return task
 
 
@@ -1498,7 +1513,7 @@ def cmd_flag(a):
         t["status"] = {"summary": "", "upto": {}, **prev, "ask": a.ask, "next": "you", "updated": now(), "handed": False, "flagged": True, "ready": False}
         t["unseen"] = 0
     if not update(a.task, change):
-        sys.exit(f"drovr: no task '{a.task}'")
+        sys.exit(no_task(a.task))
     print(f"{a.task}: flagged for the person")
 
 
@@ -3285,7 +3300,7 @@ def end_agents(task):
 def cmd_pin(a):
     """Keep a task at the head of the list in every viewer, whatever its state. Only where it is listed changes."""
     if not update(a.task, lambda t: t.pop("pinned", None) if a.off else t.update(pinned=True)):
-        sys.exit(f"drovr: no task {a.task}")
+        sys.exit(no_task(a.task))
 
 
 def cmd_park(a):
@@ -3669,6 +3684,14 @@ def close_problems(task):
     return sorted(set(problems))
 
 
+def forget(task):
+    """Drop a closed task's record, and note when it was closed (the last 50), for whoever asks for it by name later."""
+    with locked():
+        (TASKS / f"{task['id']}.json").unlink(missing_ok=True)
+        closed = {k: v for k, v in closed_tasks().items() if k != task["id"]} | {task["id"]: now()}
+        write_json(STATE / "closed.json", dict(list(closed.items())[-50:]))
+
+
 def cmd_close(a):
     task = load(a.task)
     if a.check:  # what closing would lose, one to a line, for a viewer to ask about before it closes anything
@@ -3676,8 +3699,7 @@ def cmd_close(a):
     if task.get("adopted"):  # its folder was there before the task and stays, with whatever is in it
         if left := end_agents(task):
             sys.exit(f"drovr: could not end its {' and '.join(left)}; not closing '{task['id']}'")
-        with locked():
-            (TASKS / f"{task['id']}.json").unlink(missing_ok=True)
+        forget(task)
         return print(f"closed {task['id']} (its folder is untouched)")
     wt = task["worktree"]
     if os.path.isdir(wt) and not a.force:
@@ -3694,8 +3716,7 @@ def cmd_close(a):
         removed = sh("git", "worktree", "remove", *(["--force"] if a.force or has_subs else []), wt, cwd=task["repo"], check=False)
         if removed.returncode:
             sys.exit(f"drovr: agents ended, but the worktree was not removed ({removed.stderr.strip()}); record kept.")
-    with locked():
-        (TASKS / f"{task['id']}.json").unlink(missing_ok=True)
+    forget(task)
     print(f"closed {task['id']}")
 
 
