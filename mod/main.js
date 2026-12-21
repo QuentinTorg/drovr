@@ -1049,7 +1049,7 @@ export default class Tasks extends View {
       } catch (e) { if (this.pr === me) this.prActErr = String(e?.message ?? e); }
       // Only on the PR it was for: put away or replaced meanwhile (beside a chat), what it did isn't this one's.
       if (this.pr !== me) return;
-      this.prConfirm = false; this.prApproveAt = 0;
+      this.prConfirm = false; this.prApprove = false;
       try { await this.loadPR(cx); } // still acting until it shows what happened: nothing to click on the old state meanwhile
       finally { if (this.pr === me) { this.prActing = null; cx.notify(); } }
     });
@@ -1251,7 +1251,7 @@ export default class Tasks extends View {
       if (this.prReady !== undefined && this.prReady !== ready) this.prConfirm = false; // a confirm asked under other rules goes
       this.prReady = ready;
       if (g && (ready || !g.admin)) this.prAdmin = false; // nothing to bypass, or not allowed: a box ticked before doesn't carry over
-      const ask = (kind) => (cx) => { this.prConfirm = kind; this.prConfirmAt = Date.now(); this.prActErr = null; cx.notify(); };
+      const ask = (kind) => (cx) => { this.prConfirm = kind; this.prActErr = null; cx.notify(); };
       const adminBox = () => h_flex().id("pr-admin").gap(5).items_center().cursor_pointer().text_size(12).text_color(this.prAdmin ? c.blocked : c.dim)
         .on_click((_e, cx) => { this.prAdmin = !this.prAdmin; this.prConfirm = false; cx.notify(); })
         .child(div().size(12).rounded(3).border_1().border_color(this.prAdmin ? c.blocked : c.border).when(this.prAdmin, (x) => x.bg(c.blocked)))
@@ -1268,12 +1268,14 @@ export default class Tasks extends View {
         : !d.defaultBranch ? [pill("pr-merge", this.prBusy ? verb : `${verb} · base unknown, ↻`, null, "off")]
         : stacked ? [pill("pr-merge", below ? `Merge #${below.number} first` : `${verb} → ${d.baseRefName}`, null, "off")]
         : d.mergeable === "CONFLICTING" ? [pill("pr-merge", verb, null, "off")]
-        : this.prConfirm === "auto" ? [pill("pr-auto-go", acting === "auto" ? "Turning on…" : "Confirm auto-merge",
-          (cx) => { if (Date.now() - this.prConfirmAt > 600) this.prAct("auto", cx); }, acting ? "off" : "go"),
+        // The button that was clicked stays where it was, greyed, and Confirm comes beside it: Confirm works at once,
+        // and a double-click's second click lands on nothing.
+        : this.prConfirm === "auto" ? [pill("pr-auto", "Enable auto-merge", null, "off"),
+          pill("pr-auto-go", acting === "auto" ? "Turning on…" : "Confirm auto-merge", (cx) => this.prAct("auto", cx), acting ? "off" : "go"),
           pill("pr-merge-cancel", "Cancel", (cx) => { this.prConfirm = false; cx.notify(); }, "plain")]
-        // Confirm takes Merge's place: a click there in the first moment is the same double-click, not a decision.
-        : this.prConfirm ? [pill("pr-merge-go", acting === "merge" ? "Merging…" : `Confirm ${this.prAdmin ? "bypass" : verb.toLowerCase()}`,
-          (cx) => { if (Date.now() - this.prConfirmAt > 600) this.prAct("merge", cx); }, acting ? "off" : this.prAdmin ? "danger" : "go"),
+        : this.prConfirm ? [pill("pr-merge", g && !ready ? "Bypass rules and merge" : verb, null, "off"),
+          pill("pr-merge-go", acting === "merge" ? "Merging…" : `Confirm ${this.prAdmin ? "bypass" : verb.toLowerCase()}`,
+            (cx) => this.prAct("merge", cx), acting ? "off" : this.prAdmin ? "danger" : "go"),
           pill("pr-merge-cancel", "Cancel", (cx) => { this.prConfirm = false; cx.notify(); }, "plain")]
         // GitHub would merge it now: the merge alone, nothing to bypass.
         : g && ready ? [pill("pr-merge", verb, ask(true), "go")]
@@ -1302,8 +1304,8 @@ export default class Tasks extends View {
       .children(reviews.map((v) => sub(v.state === "APPROVED" ? "ok" : v.state === "CHANGES_REQUESTED" ? "bad" : "none", v.author?.login ?? "someone", v.state === "APPROVED" || v.state === "CHANGES_REQUESTED" ? undefined : "💬")))
       .when(known?.review === "passed", (x) => x.child(sub("ok", "reviewer agent"))) : null;
     // Your approving review, where GitHub would take one (not your own pull request, not approved by you already), at
-    // the review row's end. Asked twice, as the merge is: Confirm takes Approve's place, and a click there in the
-    // first moment is the same double-click, not a decision.
+    // the review row's end. Asked twice, as the merge is: Approve stays where it was, greyed, with Confirm beside
+    // it, so Confirm works at once and a double-click's second click lands on nothing.
     const lite = (id, text, fn, go) => div().id(id).flex_none().px(10).h(26).flex().items_center().rounded(5).text_size(12)
       .when(!fn, (x) => x.bg(c.hover).text_color(c.dim))
       .when(!!fn, (x) => x.cursor_pointer().hover((y) => y.opacity(0.85)).bg(go ? c.accent : c.hover).text_color(go ? "#ffffff" : c.foreground)
@@ -1311,10 +1313,11 @@ export default class Tasks extends View {
       .child(text);
     const approve = !d.gate?.approve ? null
       : this.prActing === "approve" ? lite("pr-approve", "Approving…")
-      : this.prApproveAt && !this.prActing ? h_flex().gap(6)
-        .child(lite("pr-approve-cancel", "Cancel", (cx) => { this.prApproveAt = 0; cx.notify(); }))
-        .child(lite("pr-approve-go", "Confirm approve", (cx) => { if (Date.now() - this.prApproveAt > 600) this.prAct("approve", cx); }, true))
-      : lite("pr-approve", "Approve", this.prActing ? null : (cx) => { this.prApproveAt = Date.now(); this.prActErr = null; cx.notify(); });
+      : this.prApprove && !this.prActing ? h_flex().gap(6)
+        .child(lite("pr-approve-go", "Confirm approve", (cx) => this.prAct("approve", cx), true))
+        .child(lite("pr-approve-cancel", "Cancel", (cx) => { this.prApprove = false; cx.notify(); }))
+        .child(lite("pr-approve", "Approve"))
+      : lite("pr-approve", "Approve", this.prActing ? null : (cx) => { this.prApprove = true; this.prActErr = null; cx.notify(); });
     const approveErr = this.prActErr && this.prErrOf === "approve" ? div().text_size(12).text_color(c.blocked).child(this.prActErr) : null;
     const files = d.files ?? [];
     // Each file's changes under the Files list, as on the phone page: one card per file, a header that folds it (a big
@@ -2936,7 +2939,7 @@ export default class Tasks extends View {
   showPR(url, cx) {
     if (this.pr?.url === url) return;
     this.pr = { url, on: this.view.on ?? null, prs: this.task?.prs ?? [] };
-    Object.assign(this, { prData: null, prErr: null, prConfirm: false, prApproveAt: 0, prAdmin: false, prActErr: null,
+    Object.assign(this, { prData: null, prErr: null, prConfirm: false, prApprove: false, prAdmin: false, prActErr: null,
       prReady: undefined, prUnknownRetried: false, prChecksOpen: false, prActing: null, prBusy: false });
     this.prOverScroll?.scroll_to_item(0); // a PR starts at its top, not where the last one was left
     cx.spawn(async (cx) => this.loadPR(cx));
