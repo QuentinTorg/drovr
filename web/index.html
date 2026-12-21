@@ -539,7 +539,7 @@ function taskRow(t, showRepo) {
           doing === first[0] ? `<span class="spin"></span> ${{ resume: "Resuming…", continue: "Continuing…" }[doing]}` : first[1]}</button>
           ${first[0] !== "chat" ? `<button class="btn" data-act="chat" data-task="${esc(t.id)}">Chat</button>` : ""}</div>
         <div class="tiers"><span>${sw("review", "auto review")}${sw("merge", "may merge")}</span>
-          <span class="quiet">${away.length ? `<button data-act="resume" data-task="${esc(t.id)}" ${off}>${doing === "resume" ? "Resuming…" : `resume ${away.length > 1 ? `${away.length} agents` : esc(away[0].role)}`}</button>` : ""}${live && t.mark !== "parked" ? `<button data-act="park" data-task="${esc(t.id)}" ${off}>${doing === "park" ? "parking…" : "park"}</button>` : ""}${S.confirm?.task !== t.id ? `<button class="bad" data-act="close?" data-task="${esc(t.id)}">close…</button>`
+          <span class="quiet">${away.length ? `<button data-act="resume" data-task="${esc(t.id)}" ${off}>${doing === "resume" ? "Resuming…" : `resume ${away.length > 1 ? `${away.length} agents` : esc(away[0].role)}`}</button>` : ""}<button data-act="pin" data-off="${t.pinned ? 1 : ""}" data-task="${esc(t.id)}" ${off}>${t.pinned ? "unpin" : "pin"}</button>${live && t.mark !== "parked" ? `<button data-act="park" data-task="${esc(t.id)}" ${off}>${doing === "park" ? "parking…" : "park"}</button>` : ""}${S.confirm?.task !== t.id ? `<button class="bad" data-act="close?" data-task="${esc(t.id)}">close…</button>`
             : S.confirm.checking ? `<button class="bad" disabled>checking…</button>` : "" /* the question below has taken its place */}</span></div>`;
       })()}
       ${S.confirm?.task === t.id && !S.confirm.checking ? `<div class="confirm">${esc(S.confirm.text)}
@@ -558,7 +558,9 @@ function taskRow(t, showRepo) {
 }
 
 function renderList() {
-  const tasks = S.tasks.filter((t) => t.mark !== "parked"), parked = S.tasks.filter((t) => t.mark === "parked");
+  // Pinned ones first, by name, whatever their state: so they are where you left them. Each is in no other group.
+  const pinned = S.tasks.filter((t) => t.pinned).sort((a, b) => a.name.localeCompare(b.name)), rest = S.tasks.filter((t) => !t.pinned);
+  const tasks = rest.filter((t) => t.mark !== "parked"), parked = rest.filter((t) => t.mark === "parked");
   // As in the desktop panel: what could not be refreshed first, then what needs you, then by name.
   const ORDER = { error: 0, you: 1, waiting: 2, "": 3 };
   const sorted = (ts) => ts.sort((a, b) => (ORDER[a.mark] ?? 3) - (ORDER[b.mark] ?? 3) || a.name.localeCompare(b.name));
@@ -591,6 +593,7 @@ function renderList() {
       <button class="pill ${S.sort === "repo" ? "on" : ""}" data-act="sort" data-sort="repo">repo</button></div>
     ${[S.err, S.actErr].filter(Boolean).map((x) => `<div class="err">${esc(x)}</div>`).join("")}
     <div class="scroll">
+      ${pinned.length ? `<div class="group" style="color:var(--dim)"><span>Pinned</span><span>${pinned.length}</span></div>${pinned.map((t) => taskRow(t, true)).join("")}` : ""}
       ${groups.filter((g) => g[2].length || g[4]).map(([label, color, ts, showRepo, old]) => `<div class="group" style="color:${color}"><span>${esc(label)}</span><span>${ts.length + (old || 0)}</span></div>${ts.map((t) => taskRow(t, showRepo)).join("")}${old ? fold(`${old} older`, "") : ""}`).join("")}
       ${tail}
       ${!S.tasks.length ? `<div class="empty">No tasks</div>` : ""}
@@ -2017,6 +2020,7 @@ document.addEventListener("click", async (ev) => {
     case "showdone": (S.doneShown ??= new Set()).has(d.task) ? S.doneShown.delete(d.task) : S.doneShown.add(d.task); render(); break;
     case "close": act({ verb: "close", task: d.task, force: !!d.force }, () => { if (S.confirm?.task === d.task) S.confirm = null; if (S.open === d.task) S.open = null; }); break;
     case "allow": act({ verb: "allow", task: d.task, what: d.what, off: !!d.off }); break;
+    case "pin": act({ verb: "pin", task: d.task, off: !!d.off }); break;
     case "park": case "resume": case "continue": act({ verb: d.act, task: d.task }); break;
     case "stop": {
       const agent = chatAgents(r).find((a) => a.role === shownRole(r));

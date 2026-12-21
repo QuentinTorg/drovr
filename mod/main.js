@@ -1782,6 +1782,7 @@ export default class Tasks extends View {
               .child(h_flex().flex_none().gap(10).items_center().child(toggle("review", "auto review")).child(toggle("merge", "may merge")))
               .child(h_flex().flex_none().ml_auto().gap(10).items_center()
                 .when(away.length > 0, (x) => x.child(quiet(`back-${t.key}`, doing === "resume" ? DOING.resume : `resume ${away.length > 1 ? `${away.length} agents` : away[0].role}`, c.accent, (cx) => this.act(t, "resume", cx))))
+                .child(quiet(`pin-${t.key}`, t.pinned ? "unpin" : "pin", c.dim, (cx) => this.act(t, "pin", cx, ...(t.pinned ? ["--off"] : []))))
                 .when(live && t.mark !== "parked", (x) => x.child(quiet(`park-${t.key}`, doing === "park" ? DOING.park : "park", c.dim, (cx) => this.act(t, "park", cx))))
                 // Asking takes its place: "checking…" while drovr looks at what closing would lose, then the question below.
                 .when(this.confirming !== t.key, (x) => x.child(quiet(`close-${t.key}`, "close…", c.blocked, (cx) => this.askClose(t, cx))))
@@ -1799,7 +1800,7 @@ export default class Tasks extends View {
     };
 
     const group = (repo) => {
-      const ts = tasks.filter((t) => where(t) === repo && !stale(t))
+      const ts = tasks.filter((t) => where(t) === repo && !stale(t) && !t.pinned)
         .sort((a, b) => (ORDER[a.mark] ?? 3) - (ORDER[b.mark] ?? 3) || a.name.localeCompare(b.name));
       const n = ts.filter((t) => t.mark === "you" || t.mark === "error").length;
       return v_flex().gap(1)
@@ -1831,9 +1832,15 @@ export default class Tasks extends View {
 
     // The list itself, of the tasks given: all shown, or one machine's in its own section.
     const listOf = (sub, sfx) => {
-      const ts = sub.filter((t) => t.mark !== "parked"), pk = sub.filter((t) => t.mark === "parked"), old = ts.filter(stale);
+      // Pinned ones first, by name, whatever their state: so they are where you left them. Each is in no other group.
+      const pins = sub.filter((t) => t.pinned).sort((a, b) => a.name.localeCompare(b.name)), rest = sub.filter((t) => !t.pinned);
+      const ts = rest.filter((t) => t.mark !== "parked"), pk = rest.filter((t) => t.mark === "parked"), old = ts.filter(stale);
       const rs = [...new Set(ts.filter((t) => !stale(t)).map(where))].sort((a, b) => needs(b) - needs(a) || a.localeCompare(b));
       return v_flex()
+        .when(pins.length > 0, (el) => el.child(v_flex().gap(1)
+          .child(h_flex().px(10).pt(8).pb(2).gap(6).text_size(11).text_color(c.dim)
+            .child(div().flex_1().font_semibold().child("Pinned")).child(div().flex_none().child(`${pins.length}`)))
+          .children(pins.map(row))))
         .children(this.sort === "repo" ? rs.map(group) : STAGES.map((g) => stageGroup(g, ts, sfx)).filter(Boolean))
       // By repo, the ones done for over a day fold together at the end, as the parked ones do.
         .when(this.sort === "repo" && old.length > 0, (el) => el
