@@ -65,6 +65,8 @@
   .row1 { display:flex; gap:8px; align-items:baseline; }
   .mark { width:12px; flex:none; text-align:center; }
   .bub.mine.held { background:transparent; border:1px dashed var(--line); color:var(--dim); }
+  /* A held message's text, a real button: a tap on it is its own, and no browser gives it to "send now" beside it. */
+  .heldtext { display:block; width:100%; text-align:left; white-space:inherit; overflow-wrap:inherit; color:inherit; }
   .heldbar { display:flex; justify-content:flex-end; gap:4px; margin:-2px -4px 4px 0; }
   .name { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .repo { flex:none; max-width:40%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; color:var(--dim); }
@@ -1105,12 +1107,13 @@ function historyHtml(r, role, turns) {
       <div class="bub ${m.kind === "reply" ? "reply" : ""} ${you ? "mine" : ""}" ${id}>${m.about ? `<div class="about" style="padding:0 0 2px">▸ ${esc(m.about)}</div>` : ""}${md(m.text, t?.prs, t?.id)}</div>`;
   }).join("");
   // Held messages where they will land, at the end of the chat: hollow and muted, since they have not gone yet,
-  // with who they wait for and "send now" over each. Tap the text to take it back into the box and change it.
+  // with who they wait for and "send now" over each. Tap the text to take it back into the box and change it: the
+  // text is a button, since a browser moves a tap that lands just off a button onto it (and so would send this).
   // One that was tried and may have gone in (the computer could not tell) is not sent again by itself: it says so.
   const unsent = (agent && S.unsent?.[agent.terminal]) || []; // which of them, by their place
   const held = (agent ? S.held[agent.terminal] ?? [] : []).map((text, n) => `<div class="who mine">${unsent[n] ? `not sent to ${esc(agent.role)}, or sent and not confirmed: look at its chat before sending again` : `⏸ waiting for ${esc(agent.role)} to finish`}</div>
       <div class="bub mine held"><div class="heldbar"><button class="pill" data-act="held-send" data-n="${n}">send now</button><button class="pill" data-act="held-drop" data-n="${n}">×</button></div>
-      <div data-act="held-edit" data-n="${n}">${esc(text)}</div></div>`).join("");
+      <button class="heldtext" data-act="held-edit" data-n="${n}">${esc(text)}</button></div>`).join("");
   // Messages on their way (see the outbox): shown at once where they will land, and one that failed says so, with
   // the ways on from there.
   // In any chat that shows that terminal: the orchestrator's is reached from every task.
