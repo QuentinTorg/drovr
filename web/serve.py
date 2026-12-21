@@ -703,6 +703,16 @@ class Handler(BaseHTTPRequestHandler):
                 if outcome == "still_working":
                     return self.reply(409, {"error": "still working: it took in a message you queued instead; stop again to end it"})
                 return self.reply(200, {"ok": True})
+            # ===== BEGIN SEND RECORDER (temporary, issue #200): goes with the block marked the same way in web/index.html =====
+            # What the phone page saw around a Send that looked wrong (touch places and sizes, never text), kept in a
+            # file here that stops growing at 2 MB.
+            if path == "/api/taplog":
+                log = STATE / "web-taps.log"
+                if not log.exists() or log.stat().st_size < 2_000_000:
+                    with log.open("a") as f:
+                        f.write(json.dumps({"at": time.strftime("%Y-%m-%d %H:%M:%S"), **body})[:200_000] + "\n")
+                return self.reply(200, {"ok": True})
+            # ===== END SEND RECORDER (temporary, issue #200) =====
             if path == "/api/run":  # the terminal view: the whole line pasted at once, then Enter
                 to = self.target(body.get("task"), body.get("to"))
                 text = str(body.get("text") or "")

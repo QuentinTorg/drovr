@@ -2184,6 +2184,108 @@ document.addEventListener("keydown", (ev) => {
   }
 });
 
+// ===== BEGIN SEND RECORDER (temporary, issue #200) =====
+// Here only until the phone's blocked Send (#200) is understood; then all of it goes. To remove: delete from this line
+// to END SEND RECORDER below, and the /api/taplog block in web/serve.py marked the same way. Nothing else uses it.
+// What it does: when a Send looks wrong (a tap that sent nothing, a send that failed, a send that worked only after
+// another character), it posts what the page saw around it to /api/taplog: where touches landed, the box's and the
+// button's sizes, how many characters were in the box. Never what was typed. It changes nothing the page does.
+{
+// what the page saw around a tap on the send row that sent nothing, sent to the computer.
+const trail = [];
+const note = (type, ev, more = {}) => {
+  const b = $("#sendform button[type=submit]:last-of-type"), box = $("#box"), vv = window.visualViewport;
+  const r = b?.getBoundingClientRect();
+  trail.push({ t: Math.round(performance.now()), type, tg: ev?.target?.id || ev?.target?.className || ev?.target?.tagName || "", pt: ev?.pointerType,
+    xy: ev?.clientX != null ? [Math.round(ev.clientX), Math.round(ev.clientY)] : undefined,
+    btn: r ? [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height), b.textContent.trim(), b.disabled] : null,
+    box: box ? [box.offsetHeight, box.scrollHeight, box.value.length] : null, vv: vv ? [Math.round(vv.height), Math.round(vv.offsetTop), Math.round(vv.pageTop)] : null,
+    sy: Math.round(window.scrollY), kb: document.body.classList.contains("kb"), st: !!sendTouch,
+    // Where the box is drawn and where its caret is, the window's height, and what has the focus: for a tap that
+    // lands somewhere other than where the button is drawn.
+    bt: box ? Math.round(box.getBoundingClientRect().top) : null, sel: box ? [box.selectionStart, box.selectionEnd] : null,
+    ih: window.innerHeight, ae: document.activeElement?.id || document.activeElement?.tagName || "", ...more });
+  if (trail.length > 80) trail.shift();
+};
+let lastSubmit = 0;
+for (const k of ["pointerdown", "pointerup", "pointercancel", "touchstart", "touchend", "touchcancel", "click", "focusin", "focusout"])
+  document.addEventListener(k, (ev) => note(k, ev), { capture: true, passive: true });
+window.visualViewport?.addEventListener("resize", () => note("vv-resize"));
+window.visualViewport?.addEventListener("scroll", () => note("vv-scroll"));
+document.addEventListener("submit", (ev) => { lastSubmit = performance.now(); note("submit", ev); }, true);
+// a submit that reached neither /api/send nor /api/run (Send read nothing, say), and the
+// keyboard's composing around it.
+let lastSendCall = 0;
+const realFetch = window.fetch.bind(window);
+window.fetch = (url, ...rest) => {
+  if (!/\/api\/(send|run|keys)\b/.test(String(url))) return realFetch(url, ...rest);
+  lastSendCall = performance.now();
+  // A send the server or the network refused: what it said, with what led up to it.
+  const log = (why) => realFetch("/api/taplog", { method: "POST", headers: { "Content-Type": "application/json", "X-Drovr": "1" },
+    body: JSON.stringify({ why, url: String(url), ua: navigator.userAgent, trail: trail.slice() }) }).catch(() => {});
+  return realFetch(url, ...rest).then((r) => { if (!r.ok) r.clone().text().then((t) => log(`${r.status} ${t.slice(0, 300)}`)); return r; },
+    (e) => { log(`network: ${e?.message ?? e}`); throw e; });
+};
+for (const k of ["compositionstart", "compositionend", "beforeinput", "input"])
+  document.addEventListener(k, (ev) => { if (ev.target?.id === "box") note(k, ev, { it: ev.inputType, len: ev.target.value.length, sp: ev.data === " " || undefined }); }, true);
+document.addEventListener("submit", (ev) => {
+  if (ev.target.id !== "sendform") return;
+  const at = performance.now();
+  setTimeout(() => {
+    if (lastSendCall >= at) return;
+    fetch("/api/taplog", { method: "POST", headers: { "Content-Type": "application/json", "X-Drovr": "1" },
+      body: JSON.stringify({ why: "submit sent nothing", ua: navigator.userAgent, trail: trail.slice() }) }).catch(() => {});
+  }, 2500);
+}, true);
+// From the finger going down, so a tap iOS turned into a scroll (pointercancel, no pointerup) is caught too.
+document.addEventListener("pointerdown", (ev) => {
+  const row = ev.target.closest?.("#sendform .sendrow, #sendform button[type=submit]");
+  if (!row || ev.target.closest?.(".attachers, select, .modelpick, .mode")) return;
+  const at = performance.now();
+  setTimeout(() => {
+    if (lastSubmit >= at - 50) return;
+    fetch("/api/taplog", { method: "POST", headers: { "Content-Type": "application/json", "X-Drovr": "1" },
+      body: JSON.stringify({ ua: navigator.userAgent, standalone: !!navigator.standalone, trail: trail.slice() }) }).catch(() => {});
+  }, 1800);
+}, true);
+// a tap iOS kept to itself (with a correction on offer, say) leaves no touch here. What it
+// may leave: the box losing focus, or its last word corrected, with no finger seen and nothing typed or sent after it.
+// And a send that comes long after the last thing typed: what went before it. Lengths only, never the text.
+let lastDown = 0, lastInput = 0;
+const tapLog = (why) => realFetch("/api/taplog", { method: "POST", headers: { "Content-Type": "application/json", "X-Drovr": "1" },
+  body: JSON.stringify({ why, ua: navigator.userAgent, standalone: !!navigator.standalone, trail: trail.slice(-40) }) }).catch(() => {});
+document.addEventListener("pointerdown", () => { lastDown = performance.now(); }, { capture: true, passive: true });
+const noTouch = (why) => {
+  const at = performance.now();
+  if (!$("#box")?.value.trim() || at - lastDown < 1000) return;
+  setTimeout(() => { if (lastInput <= at && lastSubmit < at - 50 && document.visibilityState === "visible") tapLog(why); }, 1500);
+};
+document.addEventListener("input", (ev) => {
+  if (ev.target?.id !== "box") return;
+  lastInput = performance.now();
+  if (ev.inputType === "insertReplacementText") noTouch("corrected, no touch seen");
+}, true);
+document.addEventListener("focusout", (ev) => { if (ev.target?.id === "box") noTouch("left the box, no touch seen"); }, true);
+document.addEventListener("submit", (ev) => {
+  if (ev.target.id === "sendform" && lastInput && performance.now() - lastInput > 4000) tapLog("sent long after the last typing");
+}, true);
+// the send that works after Send did nothing. Taps that never reached the send row leave no
+// record of their own (iOS kept them, or they landed on something else), so the trail is sent with the send that
+// follows: when other touches came before it, or when it came straight after one character typed following a pause
+// (a space to free the button). Which of the two the trail shows says where the lost taps went.
+document.addEventListener("submit", (ev) => {
+  if (ev.target.id !== "sendform") return;
+  const now = performance.now(), recent = trail.filter((e) => now - e.t < 30000);
+  const typed = recent.filter((e) => e.type === "input"), last = typed[typed.length - 1], prev = typed[typed.length - 2];
+  // Touches since the last thing typed but one: the tap that sends is one, and so more than one is a tap that did not.
+  const downs = recent.filter((e) => e.type === "pointerdown" && e.t > (prev?.t ?? 0)).length;
+  if (downs > 1) realFetch("/api/taplog", { method: "POST", headers: { "Content-Type": "application/json", "X-Drovr": "1" },
+    body: JSON.stringify({ why: `sent after ${downs - 1} other touches`, ua: navigator.userAgent, standalone: !!navigator.standalone, trail: trail.slice(-70) }) }).catch(() => {});
+  else if (last && now - last.t < 5000 && (!prev || last.t - prev.t > 3000)) realFetch("/api/taplog", { method: "POST", headers: { "Content-Type": "application/json", "X-Drovr": "1" },
+    body: JSON.stringify({ why: "sent after a pause and one character, no other touch seen", ua: navigator.userAgent, standalone: !!navigator.standalone, trail: trail.slice(-70) }) }).catch(() => {});
+}, true);
+}
+// ===== END SEND RECORDER (temporary, issue #200) =====
 // The send buttons on a phone act when the finger lifts, not on iOS's click. With the keyboard up, iOS drops a tap
 // whose button moved or changed under the finger, and that happens there: the tap commits the word being typed, which
 // can wrap the box onto a new line and push the buttons down; iOS scrolls to the caret and the page scrolls back; and
