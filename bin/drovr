@@ -3474,27 +3474,33 @@ def pr_view(url):
     """The pull request with its diff and what the merge controls need. Each extra on its own: one that fails leaves
     out what needs it, never the pull request."""
     with ThreadPoolExecutor(4) as pool:
-        view, diff, main = pool.submit(gh, "pr", "view", url, "--json", PR_FIELDS), pool.submit(gh, "pr", "diff", url, "--color", "never", timeout=90), pool.submit(pr_main, url)
+        view, main = pool.submit(gh, "pr", "view", url, "--json", PR_FIELDS), pool.submit(pr_main, url)
         code, out, err = view.result()
         if code:
             sys.exit(f"drovr: {err}")
         pr = json.loads(out)
-        code, text, err = diff.result()
+        pr["defaultBranch"], pr["method"], pr["behind"], pr["gate"] = main.result(), settings()["method"], None, None
+        gate = behind = None
+        if pr.get("state") == "OPEN":
+            gate = pool.submit(merge_gate, url)
+            # How many commits the default branch has that this does not. Only for one into the default branch: a
+            # stacked one is brought up to date by rebasing, not from here.
+            if pr["defaultBranch"] and pr.get("baseRefName") == pr["defaultBranch"]:
+                behind = pool.submit(pr_api, url, f"/compare/{pr['baseRefName']}...{pr.get('headRefOid')}", "-q", ".behind_by")
+        # The diff only after the commit it is at is known: fetched beside it, it could be of an older commit than the
+        # one an approval then names. Fetched after, it is of that commit or a newer one, and a newer one's approval
+        # is refused.
+        code, text, err = gh("pr", "diff", url, "--color", "never", timeout=90)
         limit = 600_000  # enough for a reviewable change; the rest is cut, and said so
         pr["diff"], pr["diff_cut"] = (text[:limit], len(text) > limit) if code == 0 else ("", False)
         # A diff that could not be fetched is said so (an empty one reads as "no changes"). diff_final: GitHub refused
         # it for its size (HTTP 406), which no retry changes.
         pr["diff_error"] = err if code else None
         pr["diff_final"] = bool(code) and ("HTTP 406" in err or "maximum number" in err)
-        pr["defaultBranch"], pr["method"], pr["behind"], pr["gate"] = main.result(), settings()["method"], None, None
-        if pr.get("state") == "OPEN":
-            gate = pool.submit(merge_gate, url)
-            # How many commits the default branch has that this does not. Only for one into the default branch: a
-            # stacked one is brought up to date by rebasing, not from here.
-            if pr["defaultBranch"] and pr.get("baseRefName") == pr["defaultBranch"]:
-                code, out, _ = pr_api(url, f"/compare/{pr['baseRefName']}...{pr.get('headRefOid')}", "-q", ".behind_by")
-                pr["behind"] = int(out) if code == 0 and out.strip().isdigit() else None
-            pr["gate"] = gate.result()
+        if behind:
+            code, out, _ = behind.result()
+            pr["behind"] = int(out) if code == 0 and out.strip().isdigit() else None
+        pr["gate"] = gate.result() if gate else None
     return pr
 
 
@@ -3503,6 +3509,8 @@ def cmd_pr(a):
     url, n = a.url, a.url.rstrip("/").split("/")[-1]
     if not PR_URL.fullmatch(url):
         sys.exit(f"drovr: '{url}' is not a pull request URL")
+    if a.do in ("approve", "update") and not re.fullmatch(r"[0-9a-f]{40}", a.oid or ""):
+        sys.exit(f"drovr: {a.do} needs --oid, the commit you were shown")
     if not a.do:
         return print(json.dumps(pr_view(url)))
     if a.do == "gate":
@@ -3515,14 +3523,15 @@ def cmd_pr(a):
         # As GitHub's own Approve, no comment with it: of the commit that was shown, and refused if the pull request
         # has moved on since, so it is never of code that wasn't seen.
         code, head, err = gh("pr", "view", url, "--json", "headRefOid", "-q", ".headRefOid")
-        if code == 0 and (not re.fullmatch(r"[0-9a-f]{40}", a.oid or "") or head.strip() != a.oid):
+        if code == 0 and head.strip() != a.oid:
             sys.exit("drovr: it has new commits: look again, then approve")
         if code == 0:
             code, _, err = pr_api(url, f"/pulls/{n}/reviews", "-X", "POST", "-f", "event=APPROVE", "-f", f"commit_id={a.oid}")
     elif a.do == "update":
         # GitHub's "Update branch": merges the default branch in on GitHub, or changes nothing if that conflicts. A
-        # merge, not a rebase: an agent working on the branch can pull it, and squashing drops it.
-        code, _, err = pr_api(url, f"/pulls/{n}/update-branch", "-X", "PUT", *(["-f", f"expected_head_sha={a.oid}"] if a.oid else []))
+        # merge, not a rebase: an agent working on the branch can pull it, and squashing drops it. Of the commit that
+        # was shown: GitHub refuses it if the branch has moved on.
+        code, _, err = pr_api(url, f"/pulls/{n}/update-branch", "-X", "PUT", "-f", f"expected_head_sha={a.oid}")
     else:  # merge, or auto: GitHub merges it once its rules are met, as its own Enable auto-merge does
         # Read again now. A stacked one merges after the one below it, onto the default branch: merged into the branch
         # below, it would be buried in that pull request.
@@ -3739,7 +3748,7 @@ def main():
 
     s = sub.add_parser("pr", help="a pull request as JSON, as the panel and the phone page draw it; or your own act on it")
     s.add_argument("url"); s.add_argument("do", nargs="?", choices=["gate", "ready", "approve", "update", "merge", "auto", "auto-off"])
-    s.add_argument("--oid", help="the commit you were shown: approve needs it, update is refused if it has moved on")
+    s.add_argument("--oid", help="the commit you were shown: approve and update need it, and are refused if it has moved on")
     s.add_argument("--admin", action="store_true", help="merge past rules that are not met, if you may")
     s.set_defaults(fn=cmd_pr)
 

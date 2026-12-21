@@ -711,7 +711,7 @@ class Handler(BaseHTTPRequestHandler):
                 url = known["url"]
                 do = {"/api/merge": "merge", "/api/ready": "ready", "/api/update": "update", "/api/approve": "approve",
                       "/api/automerge": "auto" if body.get("on") else "auto-off"}[path]
-                more = ["--oid", str(body.get("oid") or "")] if do == "approve" else ["--admin"] if do == "merge" and body.get("admin") else []
+                more = ["--oid", str(body.get("oid") or "")] if do in ("approve", "update") else ["--admin"] if do == "merge" and body.get("admin") else []
                 code, out, err = run(DROVR, "pr", url, do, *more, timeout=240)
                 pr_cache.pop(url, None)
                 threading.Thread(target=run, args=(DROVR, "prs"), kwargs={"timeout": 300}, daemon=True).start()  # the list catches up
