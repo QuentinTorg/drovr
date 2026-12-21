@@ -2604,9 +2604,21 @@ def cmd_ls(a):
         ended = next((ag["role"] for ag in t["agents"] if not ag.get("ended") and ag["terminal"] in seen
                       and states.get(ag["terminal"], {}).get("turn", 0) > seen[ag["terminal"]]), None)
         return f"{ended} finished" if ended else ""
+
+    def stage(t):
+        """Where a task stands, for a viewer's groups: it needs you, only your merge is left, it is under way, or done.
+        A working agent's task is under way even if its last summary asked you something: that summary is a turn behind."""
+        s, m, d = t.get("status") or {}, mark(t), doing(t)
+        return ("you" if m == "error" or d.endswith(" blocked") else "busy" if d else ("merge" if s.get("ready") else "you") if m == "you"
+                else "done" if s.get("next") == "nobody" else "busy")
+
+    def stale(t):
+        """Done, with nothing new from it for over a day: a viewer folds it away."""
+        s = t.get("status") or {}
+        return stage(t) == "done" and time.time() - max([_epoch(x or "") for x in [s.get("updated"), *(s.get("upto") or {}).values()]]) > 86400
     if a.json:  # what a viewer needs, so it does not have to repeat any of this
         print(json.dumps([{**t, "agents": [{**ag, "state": states.get(ag["terminal"], {}).get("state"), "away": to_bring_back(ag)} for ag in t["agents"]],
-                           "mark": mark(t), "doing": doing(t), "watched": live, "repo_name": Path(t["repo"]).name,
+                           "mark": mark(t), "doing": doing(t), "stage": stage(t), "stale": stale(t), "watched": live, "repo_name": Path(t["repo"]).name,
                            "space": herdr_id(Path(t["repo"]).name), "tab": herdr_id(t["id"])} for t in tasks], indent=2))
         return
     if tasks and not live:

@@ -68,11 +68,9 @@ async function shellsOnly(on, to) {
 }
 const ORCH_SHELLS = {}; // machine -> its orchestrator reads working only because of shellsOnly; kept by releaseOrchHeld
 const blocked = (t) => (t.doing ?? "").endsWith(" blocked");
-// Where a task stands, for sorting by status: it needs you, it is under way, or nothing is left but closing it.
-// A working agent's task is under way even if its last summary asked you something: that summary is a turn behind.
-// "merge": all that's left is your merge, which is quicker than the questions and tests that need you.
-const stage = (t) => (t.mark === "error" || blocked(t) ? "you" : working(t) ? "busy"
-  : t.mark === "you" ? (t.status?.ready ? "merge" : "you") : t.status?.next === "nobody" ? "done" : "busy");
+// Where a task stands, for sorting by status, as drovr ls gives it: "you" (it needs you), "merge" (all that's left is
+// your merge, which is quicker than the questions and tests that need you), "busy" (under way) or "done".
+const stage = (t) => t.stage;
 
 // Seen: when you last looked at a task's chat, kept across reloads. A task with news since is drawn bold.
 const latest = (t) => Math.max(0, ...Object.values(t.status?.upto ?? {}).map((x) => Date.parse(x) || 0));
@@ -1637,7 +1635,7 @@ export default class Tasks extends View {
       .text_size(12).text_color(c.foreground).cursor_pointer().hover((x) => x.bg(c.hover));
     const tasks = shownAll.filter((t) => t.mark !== "parked");
     // Done for over a day (nothing new from it since): folded away, still there to unfold.
-    const stale = (t) => stage(t) === "done" && Date.now() - Math.max(latest(t), Date.parse(t.status?.updated ?? "") || 0) > 864e5;
+    const stale = (t) => t.stale;
 
     // A pull request in one of three colours. Green: nothing but your merge stands before it. Red: something to fix
     // (conflicts, failing checks, changes asked for), approved or not. Dim: waiting on something else (checks
