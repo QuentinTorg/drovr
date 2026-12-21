@@ -178,5 +178,17 @@ class Close(Case):
         self.assertEqual(self.lost().split("\n"), ["commits not pushed in sub", "uncommitted changes", "uncommitted changes in sub"])
 
 
+class NoTask(Case):
+    """A name no task has: the error carries the way on, for an agent holding a name from earlier."""
+
+    def test_the_error_lists_the_tasks_and_says_when_the_name_was_closed(self):
+        self.task()
+        code, _, err = self.drovr("show", "gone")
+        self.assertEqual((code, err), (1, "drovr: no task 'gone'. The tasks here: a"))
+        self.task(adopted=True, agents=[])
+        self.assertEqual(self.drovr("close", "a")[0], 0)
+        self.assertRegex(self.drovr("flag", "a", "x")[2], r"^drovr: no task 'a' \(closed 20\S+Z\)\. The tasks here: none$")
+
+
 if __name__ == "__main__":
     unittest.main()
