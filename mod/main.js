@@ -3164,7 +3164,10 @@ export default class Tasks extends View {
       const p = this.scroll, y = p.offset().y, vh = p.viewport_size().height, hs = this.itemH ??= new Map();
       let at = this.topPad ?? 0, top = 0, bot = 0;
       items.forEach((m, i) => { const h = hs.get(itemKeys[i]) ?? 0; if (at + h <= y) top = i + 1; if (at < y + vh) bot = i; at += h; });
-      this.anchor = { pinned: this.atBottom(), top: Math.min(top, Math.max(0, items.length - 1)), bot };
+      // The window got shorter or taller with the chat at its end (the box grew a line, a question's card came): the end again.
+      if (this.chatH != null && vh !== this.chatH && this.anchor?.pinned) this.toEnd(3);
+      this.chatH = vh;
+      this.anchor = { pinned: this.atBottom() || this.settle > 0, top: Math.min(top, Math.max(0, items.length - 1)), bot };
       if (hs.size > 2 * items.length + 50) { const now = new Set(itemKeys); for (const k of hs.keys()) if (!now.has(k)) hs.delete(k); } // gone from the chat
     }
     const font = `${settings()?.font_size}|${settings()?.font_family}`; // another text size: other heights
