@@ -2245,6 +2245,8 @@ function landed(key, turns) {
   // nothing but them, in the order they went: a short one is not found inside something else you wrote.
   // Before the one-for-one look below, which would give such a message to the first of them alone.
   for (const x of mine.filter((x) => !used.has(x.id))) {
+    // One that is, whole, a message you sent is that message, though two shorter ones would also make it up.
+    if (S.outbox.some((o) => o.state === "sent" && sentIn(o) === key && !o.atts.length && !o.had.has(x.id) && is(o, x.m))) continue;
     const said = flat(x.m.text.replace(/\[Image #\d+\]/g, " ")), took = [];
     let at = 0;
     for (const o of S.outbox.filter((o) => o.state === "sent" && sentIn(o) === key && o.role === x.m.to && o.parts.length && !o.had.has(x.id))) {
