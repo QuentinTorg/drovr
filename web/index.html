@@ -632,20 +632,23 @@ function chatAgents(r) {
 
 // The tabs a chat shows: those you can write to, and a task's ended agents too (parked, or not back after a restart),
 // whose chats are still there to read. An ended one whose role a live agent has is that agent's tab.
+const defaultTab = (tabs) => tabs.find((a) => a.role === "author" && !a.ended) ?? tabs.find((a) => !a.ended && a.terminal !== "drovr-orchestrator")
+  ?? tabs.find((a) => a.role === "author") ?? tabs[0];
 function chatTabs(r) {
   const live = chatAgents(r), t = r.task !== ":shells" && r.task !== "orchestrator" && S.tasks.find((x) => x.id === r.task);
   if (!t) return live;
   const has = new Set(live.map((a) => a.role)), tabs = [];
   for (const a of t.agents) {
     if (!a.ended) tabs.push(a);
-    else if (!has.has(a.role)) { has.add(a.role); tabs.push({ role: a.role, ended: true }); }
+    else if (!has.has(a.role)) { has.add(a.role); tabs.push({ role: a.role, ended: true, away: !!a.away }); }
   }
   return [...tabs, live[live.length - 1]];
 }
 
-// The tab a chat shows: the one in the address, else the author, else the first agent. Everything that acts on
+// The tab a chat shows: the one in the address, else the author, else the first agent: of those that can be written
+// to, and of the ended ones only when the task has no other (a parked task opens on its author's chat). Everything that acts on
 // "this agent" (screen, keys, held messages) must use the same choice as the drawing.
-const shownRole = (r) => (r.task === ":shells" && !chatAgents(r).some((a) => a.role === r.role) ? null : r.role) ?? (chatTabs(r).find((a) => a.role === "author") ?? chatTabs(r)[0])?.role;
+const shownRole = (r) => (r.task === ":shells" && !chatAgents(r).some((a) => a.role === r.role) ? null : r.role) ?? defaultTab(chatTabs(r))?.role;
 // Whose chat to fetch: the orchestrator's on its tab, else the task's. Before the task list has come, the task's
 // agents aren't known and the default tab would look like the orchestrator's.
 const chatKey = (r) => (r.task === "orchestrator" || (shownRole(r) === "orchestrator" && S.tasks.some((t) => t.id === r.task)) ? "orchestrator" : r.task);
@@ -1221,7 +1224,7 @@ function renderChat(leave = false) {
   const html = `
     <header><button class="pill back" data-act="back">‹ Tasks</button><h1>${esc(shells ? `Shells · ${r.on ?? S.shells.find((m) => !m.on)?.name ?? "this computer"}` : r.task === "orchestrator" ? "Orchestrator" : t?.name ?? r.task)}</h1>${S.term ? "" : `<button class="pill ${S.notes ? "on" : ""}" data-act="notes" aria-pressed="${S.notes}" title="working notes">notes</button>`}</header>
     <div class="tabs">
-      ${agents.map((a) => `<button class="tab ${a.role === role ? "on" : ""}" data-act="tab" data-role="${esc(a.role)}"${a.ended && a.role !== role ? ` style="opacity:.55"` : ""}><span>${esc(a.label ?? a.role)}${tabMark(a.state)}</span></button>`).join("")}${agent ? `<i class="lid"></i>` : ""}
+      ${agents.map((a) => `<button class="tab ${a.role === role ? "on" : ""}" data-act="tab" data-role="${esc(a.role)}"${a.ended && a.role !== role ? ` style="opacity:.55"` : ""}><span>${esc(a.label ?? a.role)}${tabMark(a.state)}</span></button>`).join("")}${agents.some((a) => a.role === role) ? `<i class="lid"></i>` : ""}
       ${shells ? `<button class="tab" data-act="newshell" data-on="${esc(r.on ?? "")}" title="a new shell"${S.opening ? " disabled" : ""}>+</button>`
         : ""}
     </div>
@@ -1236,6 +1239,7 @@ function renderChat(leave = false) {
     : `<div class="scroll"><div class="msgs">${history}</div></div>
     ${agent?.state === "blocked" ? askCard(S.screen) : ""}
     ${S.err ? `<div class="err">${esc(S.err)}</div>` : ""}
+    ${S.actErr && !agent ? `<div class="err">${esc(S.actErr)}</div>` : "" /* what Resume here was refused for: the list, where it is also said, may be out of sight */}
     ${agent && S.models[modelKey(r, agent)]?.said ? `<div class="err">${esc(S.models[modelKey(r, agent)].said)}</div>` : ""}
     ${agent?.state === "working" ? workingStrip(role, agent) : ""}
     <div class="compose">
@@ -1254,7 +1258,8 @@ function renderChat(leave = false) {
             ? `${sendBtn("send", "wait", "Queue", ` title="send it when its turn ends"`)}${sendBtn("btn", "now", "Now", ` title="interrupt its turn with this now" style="padding:9px 12px"`)}`
             : `${sendBtn("btn", "wait", "Queue", ` title="send it when its turn ends" style="padding:9px 12px"`)}${sendBtn("send", "now", "Send")}`)
           // An ended agent's chat is only read: what there is to do is bring it back.
-          : agents.find((a) => a.role === role)?.ended ? `<button class="send" type="button" data-act="resume" data-task="${esc(r.task)}" ${S.doing[r.task] ? "disabled" : ""}>${S.doing[r.task]?.verb === "resume" ? "Resuming…" : "Resume"}</button>`
+          // Resume only where resuming the task brings this one back: a parked task's, or one that parking or a restart ended.
+          : ((gone) => gone && (t?.mark === "parked" || gone.away))(agents.find((a) => a.role === role && a.ended)) ? `<button class="send" type="button" data-act="resume" data-task="${esc(r.task)}" ${S.doing[r.task] ? "disabled" : ""}>${S.doing[r.task]?.verb === "resume" ? "Resuming…" : "Resume"}</button>`
           : sendBtn("send", "", "Send", agent ? "" : " disabled")}</div></form>
     </div>`}`;
   // The page looks again every few seconds. Only what changed is drawn, into the chat that is there. The history's
