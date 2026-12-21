@@ -452,8 +452,9 @@ function namedPR(prs, repo, n) {
 function linked(text, prs = []) {
   const plain = (s) => s.replace(/[\\`*_[\]<>]/g, "\\$&");
   return (text ?? "").split(/(https?:\/\/[^\s)<>]*[^\s)<>.,;:!?'"])/).map((part, i) => i % 2 ? `<${part}>`
-    : part.split(/((?:[\w.-]+)?#\d+\b)/).map((x, j) => {
-      const [, repo, n] = j % 2 ? x.match(/^(.*)#(\d+)$/) : [], p = n && namedPR(prs, repo, n);
+    // "[Image #2]" is how an agent's log names a picture the person attached: its number is no pull request's.
+    : part.split(/(\[Image #\d+\]|(?:[\w.-]+)?#\d+\b)/).map((x, j) => {
+      const [, repo, n] = (j % 2 && x.match(/^(.*)#(\d+)$/)) || [], p = n && namedPR(prs, repo, n);
       return p ? `[${plain(x)}](${p.url})` : plain(x);
     }).join("")).join("");
 }
@@ -462,7 +463,7 @@ function linked(text, prs = []) {
 const mdLinked = (text, prs = []) => {
   const url = prUrls(prs);
   // Links, addresses and code the agent wrote stay as they are: a number inside a link's text made a link in a link.
-  return (text ?? "").split(/(\[[^\]\n]*\]\([^)\s]*\)|`[^`\n]*`|https?:\/\/\S+)/).map((part, i) => i % 2 ? part
+  return (text ?? "").split(/(\[[^\]\n]*\]\([^)\s]*\)|\[Image #\d+\]|`[^`\n]*`|https?:\/\/\S+)/).map((part, i) => i % 2 ? part
     : part.replace(/(^|[\s(])#(\d+)\b/g, (m, pre, n) => (url[n] ? `${pre}[#${n}](${url[n]})` : m))).join("");
 };
 
