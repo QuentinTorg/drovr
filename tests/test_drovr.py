@@ -13,13 +13,16 @@ QUESTION = "Do it?\n Enter to confirm"  # a question Claude Code shows in its te
 PICKER = ("  Select model\n    ↑ 2 more\n  ❯ 3.  Fable 5.2 ✔           For your\n                              toughest\n"
           "    ↓ 3 more\n\n\n  ◐ Medium effort (default) ←/→ to adjust      ↓\n")
 STAND_IN = '''#!/usr/bin/env python3
-import json, os, sys
+import json, os, sys, time
 w, a = json.load(open(os.environ["WORLD"])), sys.argv[1:]
-open(os.environ["ASKED"], "a").write(json.dumps([os.path.basename(sys.argv[0]), *a]) + "\\n")
+def note(*what): open(os.environ["ASKED"], "a").write(json.dumps([os.path.basename(sys.argv[0]), *what]) + "\\n")
+note(*a)
 def say(x): print(x if isinstance(x, str) else json.dumps(x))
 if a[0] == "read": say({"text": w["screen"]})
 elif a[0] == "get": say({"status": {"state": w["state"]}})
-elif a[:2] == ["pr", "view"]: say(w["head"] if ".headRefOid" in a else {"baseRefName": w["base"], "title": " A title ", "state": "OPEN", "headRefOid": w["head"]})
+elif a[:2] == ["pr", "view"]:
+    if "-q" not in a and "baseRefName,title" not in a: time.sleep(0.3); note("answered", "view")  # the whole pull request: slow, and says when it has answered
+    say(w["head"] if ".headRefOid" in a else {"baseRefName": w["base"], "title": " A title ", "state": "OPEN", "headRefOid": w["head"]})
 elif a[:2] == ["pr", "diff"]: say("diff --git a/f b/f")
 elif ".default_branch" in a: say("main")
 '''
@@ -34,7 +37,7 @@ class Case(unittest.TestCase):
             (self.tmp / "bin" / name).write_text(STAND_IN)
             (self.tmp / "bin" / name).chmod(0o755)
         (self.tmp / "state" / "tasks").mkdir(parents=True)
-        self.env = {**os.environ, "PATH": f"{self.tmp / 'bin'}:{os.environ['PATH']}", "DROVR_STATE": str(self.tmp / "state"),
+        self.env = {**os.environ, "PATH": f"{self.tmp / 'bin'}:{os.environ['PATH']}", "DROVR_STATE": str(self.tmp / "state"), "DROVR_CONFIG": str(self.tmp / "config"),
                     "WORLD": str(self.tmp / "world.json"), "ASKED": str(self.tmp / "asked.jsonl")}
         self.world()
 
@@ -122,8 +125,9 @@ class PullRequest(Case):
 
     def test_the_diff_is_fetched_only_after_the_commit_it_is_at_is_known(self):
         self.assertEqual(self.drovr("pr", self.URL)[0], 0)
-        order = [a[:2] for a in self.asked("gh", "pr")]
-        self.assertLess(order.index(["pr", "view"]), order.index(["pr", "diff"]))
+        # The stand-in answers the pull request slowly: a diff asked for beside it would be asked for before that answer.
+        order = [a[:2] for a in self.asked("gh")]
+        self.assertLess(order.index(["answered", "view"]), order.index(["pr", "diff"]))
 
 
 class Close(Case):
