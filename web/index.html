@@ -630,9 +630,22 @@ function chatAgents(r) {
   return t ? [...t.agents.filter((a) => !a.ended), { role: "orchestrator", terminal: "drovr-orchestrator", state: S.orch.state }] : [];
 }
 
-// The tab a chat shows: the one in the address, else the author, else the first live agent. Everything that acts on
+// The tabs a chat shows: those you can write to, and a task's ended agents too (parked, or not back after a restart),
+// whose chats are still there to read. An ended one whose role a live agent has is that agent's tab.
+function chatTabs(r) {
+  const live = chatAgents(r), t = r.task !== ":shells" && r.task !== "orchestrator" && S.tasks.find((x) => x.id === r.task);
+  if (!t) return live;
+  const has = new Set(live.map((a) => a.role)), tabs = [];
+  for (const a of t.agents) {
+    if (!a.ended) tabs.push(a);
+    else if (!has.has(a.role)) { has.add(a.role); tabs.push({ role: a.role, ended: true }); }
+  }
+  return [...tabs, live[live.length - 1]];
+}
+
+// The tab a chat shows: the one in the address, else the author, else the first agent. Everything that acts on
 // "this agent" (screen, keys, held messages) must use the same choice as the drawing.
-const shownRole = (r) => (r.task === ":shells" && !chatAgents(r).some((a) => a.role === r.role) ? null : r.role) ?? (chatAgents(r).find((a) => a.role === "author") ?? chatAgents(r)[0])?.role;
+const shownRole = (r) => (r.task === ":shells" && !chatAgents(r).some((a) => a.role === r.role) ? null : r.role) ?? (chatTabs(r).find((a) => a.role === "author") ?? chatTabs(r)[0])?.role;
 // Whose chat to fetch: the orchestrator's on its tab, else the task's. Before the task list has come, the task's
 // agents aren't known and the default tab would look like the orchestrator's.
 const chatKey = (r) => (r.task === "orchestrator" || (shownRole(r) === "orchestrator" && S.tasks.some((t) => t.id === r.task)) ? "orchestrator" : r.task);
@@ -1197,10 +1210,10 @@ function renderChat(leave = false) {
   if (r.file) return renderFile(r);
   if (r.issue) return renderIssue(r);
   const t = S.tasks.find((x) => x.id === r.task);
-  const agents = chatAgents(r);
+  const agents = chatTabs(r);
   const role = shownRole(r);
   const shells = r.task === ":shells";
-  const agent = agents.find((a) => a.role === role);
+  const agent = agents.find((a) => a.role === role && !a.ended); // the one the box writes to: none on an ended agent's tab
   const history = historyHtml(r, role, S.chat);
   const scroller = $("#chat .scroll");
   const atEnd = !scroller || scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 60;
@@ -1208,7 +1221,7 @@ function renderChat(leave = false) {
   const html = `
     <header><button class="pill back" data-act="back">‹ Tasks</button><h1>${esc(shells ? `Shells · ${r.on ?? S.shells.find((m) => !m.on)?.name ?? "this computer"}` : r.task === "orchestrator" ? "Orchestrator" : t?.name ?? r.task)}</h1>${S.term ? "" : `<button class="pill ${S.notes ? "on" : ""}" data-act="notes" aria-pressed="${S.notes}" title="working notes">notes</button>`}</header>
     <div class="tabs">
-      ${agents.map((a) => `<button class="tab ${a.role === role ? "on" : ""}" data-act="tab" data-role="${esc(a.role)}"><span>${esc(a.label ?? a.role)}${tabMark(a.state)}</span></button>`).join("")}${agent ? `<i class="lid"></i>` : ""}
+      ${agents.map((a) => `<button class="tab ${a.role === role ? "on" : ""}" data-act="tab" data-role="${esc(a.role)}"${a.ended && a.role !== role ? ` style="opacity:.55"` : ""}><span>${esc(a.label ?? a.role)}${tabMark(a.state)}</span></button>`).join("")}${agent ? `<i class="lid"></i>` : ""}
       ${shells ? `<button class="tab" data-act="newshell" data-on="${esc(r.on ?? "")}" title="a new shell"${S.opening ? " disabled" : ""}>+</button>`
         : ""}
     </div>
@@ -1240,6 +1253,8 @@ function renderChat(leave = false) {
           ? (role === "orchestrator"
             ? `${sendBtn("send", "wait", "Queue", ` title="send it when its turn ends"`)}${sendBtn("btn", "now", "Now", ` title="interrupt its turn with this now" style="padding:9px 12px"`)}`
             : `${sendBtn("btn", "wait", "Queue", ` title="send it when its turn ends" style="padding:9px 12px"`)}${sendBtn("send", "now", "Send")}`)
+          // An ended agent's chat is only read: what there is to do is bring it back.
+          : agents.find((a) => a.role === role)?.ended ? `<button class="send" type="button" data-act="resume" data-task="${esc(r.task)}" ${S.doing[r.task] ? "disabled" : ""}>${S.doing[r.task]?.verb === "resume" ? "Resuming…" : "Resume"}</button>`
           : sendBtn("send", "", "Send", agent ? "" : " disabled")}</div></form>
     </div>`}`;
   // The page looks again every few seconds. Only what changed is drawn, into the chat that is there. The history's
@@ -2592,7 +2607,7 @@ document.addEventListener("click", (ev) => {
 // it only gives a little.
 const SWIPE_GAP = 20, SWIPE_EASE = "cubic-bezier(.2,.85,.25,1)"; // between the chats; a quick start easing to a stop
 function swipeTo(dx) {
-  const r = route(), agents = r ? chatAgents(r) : [], i = agents.findIndex((a) => a.role === shownRole(r));
+  const r = route(), agents = r ? chatTabs(r) : [], i = agents.findIndex((a) => a.role === shownRole(r));
   return i < 0 ? null : agents[i + (dx < 0 ? 1 : -1)] ?? null;
 }
 // The chat on one side (1: the next, to the right; -1: the one before), over the same place as the shown one and
@@ -2637,7 +2652,7 @@ document.addEventListener("pointerdown", (ev) => {
   const sc = ev.pointerType === "touch" && !S.term && ev.target.closest?.("#chat .scroll");
   const r = route();
   // Not with images attached: going to another agent takes them off, too much for a slip of the thumb.
-  if (!sc || !sc.querySelector(":scope > .msgs") || !r || chatAgents(r).length < 2 || S.attach.length || String(getSelection() ?? "")) return;
+  if (!sc || !sc.querySelector(":scope > .msgs") || !r || chatTabs(r).length < 2 || S.attach.length || String(getSelection() ?? "")) return;
   for (let el = ev.target; el && el !== sc; el = el.parentElement)
     if (el.scrollWidth > el.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(el).overflowX)) return;
   swipe = { id: ev.pointerId, x: ev.clientX, y: ev.clientY, sc, on: false, dx: 0, trail: [] };
