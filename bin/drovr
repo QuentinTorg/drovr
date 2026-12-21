@@ -5,6 +5,7 @@ One file per task in the state folder. Everything else (viewer, orchestrator)
 only reads those files. No dependencies beyond Python and the hc and codex CLIs (claude too, for Claude agents).
 """
 import argparse, contextlib, errno, fcntl, glob, json, os, re, shlex, shutil, signal, subprocess, sys, tempfile, time, urllib.parse, uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -3417,6 +3418,134 @@ def cmd_merge(a):
     refresh_prs(load(task["id"]))
 
 
+# A pull request as the panel and the phone page draw it, and what the person does to one from either: asked here, so
+# the two cannot differ. An agent's own merge is `drovr merge`, which goes by the task's rules instead.
+PR_FIELDS = ("title,body,state,isDraft,author,baseRefName,headRefName,headRefOid,mergeStateStatus,reviewDecision,latestReviews,"
+             "statusCheckRollup,mergeable,additions,deletions,files,url,number")
+# What GitHub's own merge box goes by: whether it can merge now, whether this person may bypass the rules, and whether
+# auto-merge can be turned on or off (or is on). Not in gh pr view's fields, so asked of GitHub's GraphQL API.
+MERGE_GATE = ("query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){autoMergeAllowed pullRequest(number:$n){"
+              "mergeStateStatus viewerCanMergeAsAdmin viewerCanEnableAutoMerge viewerCanDisableAutoMerge autoMergeRequest{mergeMethod} "
+              "viewerDidAuthor headRefOid viewerLatestReview{state commit{oid}}}}}")
+
+
+def gh(*args, timeout=60):
+    """gh's exit code, output and the first line of what it said went wrong."""
+    try:
+        r = sh("gh", *args, check=False, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return 1, "", "gh took too long"
+    return r.returncode, r.stdout, ((r.stderr or r.stdout).strip().splitlines() or ["gh failed"])[0] if r.returncode else ""
+
+
+def pr_api(url, endpoint, *args):
+    """gh api on the pull request's own server and repo: an enterprise server's repo is not on github.com."""
+    host, owner, name = url.split("/")[2:5]
+    return gh("api", "--hostname", host, *args, f"repos/{owner}/{name}{endpoint}")
+
+
+def pr_main(url):
+    """The repo's default branch, or None: a pull request into anything else is stacked."""
+    code, out, _ = pr_api(url, "", "-q", ".default_branch")
+    return out.strip() or None if code == 0 else None
+
+
+def merge_gate(url):
+    """{state, admin, auto_on, auto_off, auto, approve} for an open pull request, or None if GitHub couldn't say.
+    approve: this person can approve it (GitHub lets nobody approve their own) and hasn't approved the commit it is at
+    now: after new commits their approval can be given again, as a rule asking for one of the latest push needs."""
+    host, owner, name, _, n = url.split("/")[2:7]
+    _, out, _ = gh("api", "graphql", "--hostname", host, "-f", f"query={MERGE_GATE}", "-F", f"o={owner}", "-F", f"r={name}", "-F", f"n={n}")
+    try:
+        repo = json.loads(out)["data"]["repository"]
+        p = repo["pullRequest"]
+        mine = p.get("viewerLatestReview") or {}
+        return {"state": p.get("mergeStateStatus"), "admin": bool(p.get("viewerCanMergeAsAdmin")),
+                "auto_on": bool(repo.get("autoMergeAllowed") and p.get("viewerCanEnableAutoMerge")),
+                "auto_off": bool(p.get("viewerCanDisableAutoMerge")),
+                "auto": (p.get("autoMergeRequest") or {}).get("mergeMethod"),
+                "approve": not p.get("viewerDidAuthor") and not (mine.get("state") == "APPROVED"
+                                                                  and (mine.get("commit") or {}).get("oid") == p.get("headRefOid"))}
+    except (ValueError, KeyError, TypeError, AttributeError):  # GitHub answered in part, or not at all
+        return None
+
+
+def pr_view(url):
+    """The pull request with its diff and what the merge controls need. Each extra on its own: one that fails leaves
+    out what needs it, never the pull request."""
+    with ThreadPoolExecutor(4) as pool:
+        view, diff, main = pool.submit(gh, "pr", "view", url, "--json", PR_FIELDS), pool.submit(gh, "pr", "diff", url, "--color", "never", timeout=90), pool.submit(pr_main, url)
+        code, out, err = view.result()
+        if code:
+            sys.exit(f"drovr: {err}")
+        pr = json.loads(out)
+        code, text, err = diff.result()
+        limit = 600_000  # enough for a reviewable change; the rest is cut, and said so
+        pr["diff"], pr["diff_cut"] = (text[:limit], len(text) > limit) if code == 0 else ("", False)
+        # A diff that could not be fetched is said so (an empty one reads as "no changes"). diff_final: GitHub refused
+        # it for its size (HTTP 406), which no retry changes.
+        pr["diff_error"] = err if code else None
+        pr["diff_final"] = bool(code) and ("HTTP 406" in err or "maximum number" in err)
+        pr["defaultBranch"], pr["method"], pr["behind"], pr["gate"] = main.result(), settings()["method"], None, None
+        if pr.get("state") == "OPEN":
+            gate = pool.submit(merge_gate, url)
+            # How many commits the default branch has that this does not. Only for one into the default branch: a
+            # stacked one is brought up to date by rebasing, not from here.
+            if pr["defaultBranch"] and pr.get("baseRefName") == pr["defaultBranch"]:
+                code, out, _ = pr_api(url, f"/compare/{pr['baseRefName']}...{pr.get('headRefOid')}", "-q", ".behind_by")
+                pr["behind"] = int(out) if code == 0 and out.strip().isdigit() else None
+            pr["gate"] = gate.result()
+    return pr
+
+
+def cmd_pr(a):
+    """Without an action, the pull request as JSON. With one, the person's own act on it, from the panel or the page."""
+    url, n = a.url, a.url.rstrip("/").split("/")[-1]
+    if not PR_URL.fullmatch(url):
+        sys.exit(f"drovr: '{url}' is not a pull request URL")
+    if not a.do:
+        return print(json.dumps(pr_view(url)))
+    if a.do == "gate":
+        return print(json.dumps(merge_gate(url)))
+    if a.do == "ready":
+        code, _, err = gh("pr", "ready", url)
+    elif a.do == "auto-off":
+        code, _, err = gh("pr", "merge", url, "--disable-auto")
+    elif a.do == "approve":
+        # As GitHub's own Approve, no comment with it: of the commit that was shown, and refused if the pull request
+        # has moved on since, so it is never of code that wasn't seen.
+        code, head, err = gh("pr", "view", url, "--json", "headRefOid", "-q", ".headRefOid")
+        if code == 0 and (not re.fullmatch(r"[0-9a-f]{40}", a.oid or "") or head.strip() != a.oid):
+            sys.exit("drovr: it has new commits: look again, then approve")
+        if code == 0:
+            code, _, err = pr_api(url, f"/pulls/{n}/reviews", "-X", "POST", "-f", "event=APPROVE", "-f", f"commit_id={a.oid}")
+    elif a.do == "update":
+        # GitHub's "Update branch": merges the default branch in on GitHub, or changes nothing if that conflicts. A
+        # merge, not a rebase: an agent working on the branch can pull it, and squashing drops it.
+        code, _, err = pr_api(url, f"/pulls/{n}/update-branch", "-X", "PUT", *(["-f", f"expected_head_sha={a.oid}"] if a.oid else []))
+    else:  # merge, or auto: GitHub merges it once its rules are met, as its own Enable auto-merge does
+        # Read again now. A stacked one merges after the one below it, onto the default branch: merged into the branch
+        # below, it would be buried in that pull request.
+        code, out, err = gh("pr", "view", url, "--json", "baseRefName,title")
+        if code:
+            sys.exit(f"drovr: {err}")
+        pr, main, how = json.loads(out), pr_main(url), settings()["method"]
+        if not main:
+            sys.exit("drovr: could not read the repo's default branch")
+        if pr["baseRefName"] != main:
+            sys.exit(f"drovr: it is based on {pr['baseRefName']}, not {main}")
+        cmd = ["pr", "merge", url, f"--{how}"]
+        if how != "rebase":  # a rebase keeps each commit's own message
+            cmd += ["--subject", pr["title"].strip(), "--body", ""]
+        if a.do == "auto":
+            cmd.append("--auto")
+        elif a.admin:  # the rules bypassed, only when the person ticked it; never with auto-merge
+            cmd.append("--admin")
+        code, _, err = gh(*cmd, timeout=180)
+    if code:
+        sys.exit(f"drovr: {err}")
+
+
 def pr_url(task, pr):
     """A pull request given as its URL, or as its number: looked up in the task's repo, or among its listed ones."""
     if PR_URL.fullmatch(pr):
@@ -3607,6 +3736,12 @@ def main():
     s = sub.add_parser("merge", help="merge one of a task's pull requests the configured way, if the task allows it")
     s.add_argument("task"); s.add_argument("pr", help="its URL, or its number when unambiguous")
     s.set_defaults(fn=cmd_merge)
+
+    s = sub.add_parser("pr", help="a pull request as JSON, as the panel and the phone page draw it; or your own act on it")
+    s.add_argument("url"); s.add_argument("do", nargs="?", choices=["gate", "ready", "approve", "update", "merge", "auto", "auto-off"])
+    s.add_argument("--oid", help="the commit you were shown: approve needs it, update is refused if it has moved on")
+    s.add_argument("--admin", action="store_true", help="merge past rules that are not met, if you may")
+    s.set_defaults(fn=cmd_pr)
 
     s = sub.add_parser("attach", help="make a pull request the task's: one it reviews or took over (--drop: not the task's, though found)")
     s.add_argument("task"); s.add_argument("pr", help="its URL, or its number in the task's repo"); s.add_argument("--drop", action="store_true")
