@@ -633,8 +633,6 @@ function chatAgents(r) {
 // The tabs a chat shows: its running agents, and a task's ended ones too (parked, or not back after a restart). Their
 // chats are still there to read, and a message to one brings it back to take it (see wakes). An ended one whose role a
 // running agent has is that agent's tab.
-const defaultTab = (tabs) => tabs.find((a) => a.role === "author" && !a.ended) ?? tabs.find((a) => !a.ended && a.terminal !== "drovr-orchestrator")
-  ?? tabs.find((a) => a.role === "author") ?? tabs[0];
 function chatTabs(r) {
   const live = chatAgents(r), t = r.task !== ":shells" && r.task !== "orchestrator" && S.tasks.find((x) => x.id === r.task);
   if (!t) return live;
@@ -648,12 +646,13 @@ function chatTabs(r) {
 
 // An ended agent's tab as something to send to: the message goes to its role, and the computer brings the agent back,
 // in its session, to get it. A parked task stays parked: that is where you keep it, not a bar on writing to it.
+const PAGE = Math.random().toString(36).slice(2); // this load of the page, to name its messages to the computer
 const wakes = (r, role) => (chatTabs(r).some((a) => a.role === role && a.ended) ? { role, wake: true, terminal: `wake:${r.task}:${role}` } : null);
 
-// The tab a chat shows: the one in the address, else the author, else the first agent: of those that can be written
-// to, and of the ended ones only when the task has no other (a parked task opens on its author's chat). Everything that acts on
+// The tab a chat shows: the one in the address, else the author, else the first agent. The author whether it runs or
+// has ended: a chat that went by who runs would change agent under you, and your next message with it, as one woke. Everything that acts on
 // "this agent" (screen, keys, held messages) must use the same choice as the drawing.
-const shownRole = (r) => (r.task === ":shells" && !chatAgents(r).some((a) => a.role === r.role) ? null : r.role) ?? defaultTab(chatTabs(r))?.role;
+const shownRole = (r) => (r.task === ":shells" && !chatAgents(r).some((a) => a.role === r.role) ? null : r.role) ?? (chatTabs(r).find((a) => a.role === "author") ?? chatTabs(r)[0])?.role;
 // Whose chat to fetch: the orchestrator's on its tab, else the task's. Before the task list has come, the task's
 // agents aren't known and the default tab would look like the orchestrator's.
 const chatKey = (r) => (r.task === "orchestrator" || (shownRole(r) === "orchestrator" && S.tasks.some((t) => t.id === r.task)) ? "orchestrator" : r.task);
@@ -2364,7 +2363,7 @@ async function lane(to) {
       // Yours that its chat shows before this goes: its own will be another (see landed).
       o.had = new Set(yours(S.chats[sentIn(o)] ?? []).map((x) => x.id));
       // To an ended agent: the computer brings it back and keeps the message for it until it is up.
-      const went = o.wake ? await api("/api/wake", { task: o.task, role: o.role, text })
+      const went = o.wake ? await api("/api/wake", { task: o.task, role: o.role, text, id: `${PAGE}:${o.id}` })
         : await api("/api/send", { task: o.task === "orchestrator" ? null : o.task, to: o.to, text, hold: o.hold });
       o.atts.forEach((a) => URL.revokeObjectURL(a.url));
       o.state = "sent"; o.at = Date.now();
@@ -2410,7 +2409,9 @@ document.addEventListener("submit", async (ev) => {
     const hold = ev.submitter?.value, at = S.boxAt;
     const { text, left } = await boxText(true);
     const typed = text.trim(), atts = left ? [] : [...S.attach];
-    const agent = chatAgents(r).find((a) => a.role === shownRole(r)) ?? wakes(r, shownRole(r));
+    // Behind one that is still waking the agent, by the same way: sent straight to the agent just up, it could arrive first.
+    const waking = S.outbox.some((o) => o.wake && o.state === "going" && o.task === r.task && o.role === shownRole(r));
+    const agent = (waking ? null : chatAgents(r).find((a) => a.role === shownRole(r))) ?? (waking ? { role: shownRole(r), wake: true, terminal: `wake:${r.task}:${shownRole(r)}` } : wakes(r, shownRole(r)));
     if ((!typed && !atts.length) || !agent) return;
     let shown = typed;
     for (const a of atts) shown = shown.replace(a.mark, "[image]");

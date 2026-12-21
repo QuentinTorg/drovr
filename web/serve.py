@@ -211,6 +211,7 @@ def task(tid):
 # can give up after the text is in). Such a message is not sent again by itself; it waits, marked, for the person to
 # send or drop it. The mark is the message's own: others for the same terminal still go when their turn comes.
 held, held_lock = {}, threading.Lock()
+woke = {}  # messages taken for an agent being woken, by the id their page gave them, to when (see /api/wake)
 
 
 def send(to, text):
@@ -637,12 +638,21 @@ class Handler(BaseHTTPRequestHandler):
                 t, role, text = task(str(body.get("task"))), str(body.get("role") or ""), str(body.get("text") or "").strip()
                 if not t or not text or not any(a["role"] == role for a in t["agents"]):
                     return self.reply(400, {"error": "no such agent, or nothing to send"})
+                with held_lock:  # asked again for one that was taken (the page lost the answer): it is on its way
+                    if body.get("id") and str(body["id"]) in woke:
+                        return self.reply(200, {"held": True})
+                    if body.get("id"):
+                        woke[str(body["id"])] = time.time()
+                    for k in [k for k, at in woke.items() if at < time.time() - 86400]:
+                        del woke[k]
                 up = lambda t: next((a["terminal"] for a in (t or {}).get("agents", []) if a["role"] == role and not a.get("ended")), None)
                 to, err = up(t), ""
                 if not to:  # not if it is back already (a second message, or another page woke it)
                     _, _, err = run(DROVR, "resume", "--role", role, "--keep-parked", "--", t["id"], timeout=180)
                     to = up(task(t["id"]))
                 if not to:
+                    with held_lock:
+                        woke.pop(str(body.get("id")), None)  # not taken: sending it again is a new try
                     return self.reply(400, {"error": err or f"its {role} did not come back"})
                 with held_lock:
                     held.setdefault(to, []).append({"text": text, "tried": False})

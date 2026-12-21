@@ -3095,6 +3095,13 @@ def sweep(quiet=False):
                     # marks it: this look can come between its agents ending and it saying so.
                     x["ended"] = x.get("ended") or (True if t.get("parked") else now())
             t["worktree_gone"] = gone
+            if lost and asleep(t):
+                # A parked task's woken agents are gone again (a reboot, say, which leaves parked tasks be): asleep, as
+                # parking left it. Nothing looks at it from here on, so a step or an error still on record would stand
+                # for good, the step offered to the orchestrator at every look.
+                t.pop("error", None)
+                if t.get("status"):
+                    t["status"].update(next="nobody", handed=False, flagged=False, updated=now())
             if lost and not t.get("parked"):  # an agent that ends cannot say so; tell the person
                 prev = t.get("status") or {}
                 # What it waited for before, kept inside this flag so it goes when anything replaces the flag;
