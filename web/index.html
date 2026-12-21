@@ -307,10 +307,8 @@ const working = (t) => / (working|finished)$/.test(t.doing ?? "");
 const blocked = (t) => (t.doing ?? "").endsWith(" blocked");
 // Only a working agent spins; one that has just finished waits a few seconds for its summary.
 const spinning = (t) => (t.doing ?? "").endsWith(" working");
-// Where a task stands, as in the desktop panel: it needs you, only your merge is left, it is under way, or done.
-// A working agent's task is under way even if its last summary asked you something: that summary is a turn behind.
-const stage = (t) => (t.mark === "error" || blocked(t) ? "you" : working(t) ? "busy"
-  : t.mark === "you" ? (t.status?.ready ? "merge" : "you") : t.status?.next === "nobody" ? "done" : "busy");
+// Where a task stands, as drovr ls gives it: it needs you, only your merge is left, it is under way, or done.
+const stage = (t) => t.stage;
 // Seen: when you last opened a task's chat on this phone. A task with news since is drawn bold with a filled dot.
 const latest = (t) => Math.max(0, ...Object.values(t.status?.upto ?? {}).map((x) => Date.parse(x) || 0));
 const seenAll = () => { try { return JSON.parse(localStorage.seen || "null"); } catch { return null; } };
@@ -548,9 +546,11 @@ function taskRow(t, showRepo) {
 
 function renderList() {
   const tasks = S.tasks.filter((t) => t.mark !== "parked"), parked = S.tasks.filter((t) => t.mark === "parked");
-  const sorted = (ts) => ts.sort((a, b) => a.name.localeCompare(b.name));
+  // As in the desktop panel: what could not be refreshed first, then what needs you, then by name.
+  const ORDER = { error: 0, you: 1, waiting: 2, "": 3 };
+  const sorted = (ts) => ts.sort((a, b) => (ORDER[a.mark] ?? 3) - (ORDER[b.mark] ?? 3) || a.name.localeCompare(b.name));
   // Done for over a day (nothing new from it since): folded away, as in the desktop panel, still there to unfold.
-  const stale = (t) => stage(t) === "done" && Date.now() - Math.max(latest(t), Date.parse(t.status?.updated ?? "") || 0) > 864e5;
+  const stale = (t) => t.stale;
   const older = sorted(tasks.filter(stale));
   const fold = (label, n) => `<div class="group" data-act="older" style="color:var(--dim);cursor:pointer"><span>${S.older ? "▾" : "▸"} ${esc(label)}</span><span>${n}</span></div>${S.older ? older.map((t) => taskRow(t, true)).join("") : ""}`;
   let groups, tail = "";
