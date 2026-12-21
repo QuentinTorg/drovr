@@ -13,6 +13,7 @@ drovr orchestrator   # brings drovr up: the watcher that refreshes status, and a
 drovr ls             # tasks by repo, with what each needs
 drovr show <task>    # the summary
 drovr catchup <task> # longer reminder after time away
+drovr pin <task>     # keeps it at the head of the list, here and on the phone (--off lets it go)
 drovr park <task>    # agents end; worktree, record and pull requests stay
 drovr resume <task>  # its agents back in their sessions, also after a reboot
 drovr close <task>   # agents, worktree, record; refuses if work would be lost

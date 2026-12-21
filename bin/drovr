@@ -3264,6 +3264,12 @@ def end_agents(task):
     return [x["role"] for x in left]
 
 
+def cmd_pin(a):
+    """Keep a task at the head of the list in every viewer, whatever its state. Only where it is listed changes."""
+    if not update(a.task, lambda t: t.pop("pinned", None) if a.off else t.update(pinned=True)):
+        sys.exit(f"drovr: no task {a.task}")
+
+
 def cmd_park(a):
     """Put a task aside: its agents end; its worktree, record, chat and pull requests stay."""
     def change(t):  # on record first, so the agents ending is not taken for a surprise
@@ -3758,6 +3764,7 @@ def main():
     s = sub.add_parser("sweep", help="note agents and worktrees that are gone"); s.set_defaults(fn=cmd_sweep)
     s.add_argument("--quiet", action="store_true")
     s = sub.add_parser("prs", help="look up every task's pull requests now"); s.set_defaults(fn=cmd_prs)
+    s = sub.add_parser("pin", help="keep a task at the head of the list, whatever its state (--off: let it go)"); s.add_argument("task"); s.add_argument("--off", action="store_true"); s.set_defaults(fn=cmd_pin)
     s = sub.add_parser("park", help="put a task aside: agents end; worktree, record and pull requests stay"); s.add_argument("task"); s.set_defaults(fn=cmd_park)
     s = sub.add_parser("resume", help="pick a parked task (or one whose agent ended) back up, its agents in their earlier sessions")
     s.add_argument("task", nargs="?"); s.add_argument("prompt", nargs="?"); s.add_argument("--model")
