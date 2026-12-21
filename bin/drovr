@@ -663,8 +663,10 @@ def launch(name, cwd, space, tab, labels, cmd, agent=True, replace=False, trust=
     return t["address"]
 
 
-def start_agent(task, role, prompt, model=None, resume=False, kind=None, effort=None):
+def start_agent(task, role, prompt, model=None, resume=False, kind=None, effort=None, unpark=False):
     """Start an agent on a task. With resume, it picks up the session the last agent in that role left.
+
+    A parked task stays parked (see asleep) unless unpark: only the person taking it back up un-parks it.
 
     kind is codex or claude; unset, a resumed agent keeps what it ran and a new one gets the setting.
     """
@@ -735,7 +737,8 @@ def start_agent(task, role, prompt, model=None, resume=False, kind=None, effort=
         if t.get("parked") and t["parked"] != task.get("parked"):  # parked while this one was starting: the later word
             agent["ended"] = True
             return
-        t.pop("parked", None)
+        if unpark:
+            t.pop("parked", None)
         st = t.get("status") or {}
         if resume and ENDED in st.get("ask", "") and not any(x.get("ended") for x in t["agents"]):
             # Everything that ended is back. Given a prompt, it is working on that; otherwise the task waits for
@@ -1366,9 +1369,16 @@ def next_status(task, turns, states="", final=True, force=False):
     return {**status, "updated": now(), "upto": upto, "states": states, "heard": heard}
 
 
+def asleep(task):
+    """Parked, with no agent running: nothing to look at or to step. Parked is where the person keeps a task, out of
+    the way; it says nothing of whether the task may work. Parking ends its agents, and one woken since (by a message
+    to it, see resume --keep-parked) works like any other, review loop and all, while its task stays where it was put."""
+    return bool(task.get("parked")) and all(x.get("ended") for x in task["agents"])
+
+
 def refresh(task_id, settle, tries=2, force=False):
     task = load(task_id)
-    if task.get("parked"):
+    if asleep(task):
         return
     follow(task)
     based = (task.get("status") or {}).get("updated")
@@ -1422,7 +1432,7 @@ def refresh(task_id, settle, tries=2, force=False):
 
     def apply(t):
         prev = t.get("status") or {}
-        if prev.get("updated") != based or t.get("parked"):
+        if prev.get("updated") != based or t.get("parked") != task.get("parked"):
             return False  # someone (a flag, another job, a park) wrote while the model ran; theirs stands
         if prev.get("flagged") and not heard:  # a flag holds until the person has said something
             if ENDED in prev["ask"]:
@@ -1462,7 +1472,7 @@ def cmd_status(a):
             update(a.task, lambda t: t.pop("recheck", None) or False)
     except Exception as e:  # leave a mark on the task instead of a status that is silently out of date
         msg = f"{type(e).__name__}: {e}"[:300]
-        update(a.task, lambda t: False if t.get("parked") else t.update(error=msg))
+        update(a.task, lambda t: False if asleep(t) else t.update(error=msg))
         sys.exit(f"drovr: status for '{a.task}' failed: {msg}")
 
 
@@ -1747,7 +1757,7 @@ def wake_orchestrator(task_id):
     s = claimed["status"]
     sent, turns = False, {}
     try:
-        if not orchestrator_busy() and not load(task_id).get("parked"):
+        if not orchestrator_busy() and not asleep(load(task_id)):
             agents = ", ".join(f"{x['role']} {x['terminal']}" for x in claimed["agents"] if not x.get("ended")) or "none"
             msg = f"drovr: task {task_id} ({claimed['name']}): {s['ask']}\n{s['summary']}\nAgents: {agents}"
             # The guidance goes with every step, switches and task-only words included, so it is always the
@@ -2587,7 +2597,8 @@ def cmd_ls(a):
     def mark(t):
         """error: status could not be refreshed; you: needs the person; waiting: a step no orchestrator has yet."""
         s = t.get("status") or {}
-        return ("error" if t.get("error") else "you" if s.get("next") == "you" else "parked" if t.get("parked")
+        # Parked before "you": it stays where the person put it, whatever a woken agent of it then asks.
+        return ("error" if t.get("error") else "parked" if t.get("parked") else "you" if s.get("next") == "you"
                 else "waiting" if s.get("next") == "orchestrator" and (s.get("handed") is not True or s.get("handed_to") != orch) else "")
     live = watching()
     states = terminals()
@@ -3084,6 +3095,13 @@ def sweep(quiet=False):
                     # marks it: this look can come between its agents ending and it saying so.
                     x["ended"] = x.get("ended") or (True if t.get("parked") else now())
             t["worktree_gone"] = gone
+            if lost and asleep(t):
+                # A parked task's woken agents are gone again (a reboot, say, which leaves parked tasks be): asleep, as
+                # parking left it. Nothing looks at it from here on, so a step or an error still on record would stand
+                # for good, the step offered to the orchestrator at every look.
+                t.pop("error", None)
+                if t.get("status"):
+                    t["status"].update(next="nobody", handed=False, flagged=False, updated=now())
             if lost and not t.get("parked"):  # an agent that ends cannot say so; tell the person
                 prev = t.get("status") or {}
                 # What it waited for before, kept inside this flag so it goes when anything replaces the flag;
@@ -3336,15 +3354,16 @@ def cmd_resume(a):
     others = [r for r in dict.fromkeys(others) if r not in running]
     back, failed = [], []
     if role in running and not a.prompt and (task.get("parked") or others):
-        # Still running: parking could not end it, it was parked when drovr left adopted sessions running, or only
-        # the others are missing.
-        update(a.task, lambda t: t.pop("parked", None))
+        # Still running: woken while parked, parking could not end it, it was parked when drovr left adopted sessions
+        # running, or only the others are missing.
+        if not a.keep_parked:
+            update(a.task, lambda t: t.pop("parked", None))
         back.append(role)
     elif others and not a.prompt and all(x["role"] != role for x in task["agents"]):
         pass  # a task with no author: its other agents are the ones to bring back
     else:
         try:
-            start_agent(task, role, a.prompt, a.model, resume=True)
+            start_agent(task, role, a.prompt, a.model, resume=True, unpark=not a.keep_parked)
             back.append(role)
         except SystemExit as e:
             if a.prompt or not others:
@@ -3355,7 +3374,7 @@ def cmd_resume(a):
             task = load(a.task)
             if task.get("parked") not in (None, was_parked):  # parked while these were starting: that is the later word
                 sys.exit(f"drovr: {a.task} was parked meanwhile; not resuming its {r}")
-            start_agent(task, r, None, resume=True)
+            start_agent(task, r, None, resume=True, unpark=not a.keep_parked)
             back.append(r)
         except SystemExit as e:
             failed.append(str(e))
@@ -3769,6 +3788,7 @@ def main():
     s = sub.add_parser("resume", help="pick a parked task (or one whose agent ended) back up, its agents in their earlier sessions")
     s.add_argument("task", nargs="?"); s.add_argument("prompt", nargs="?"); s.add_argument("--model")
     s.add_argument("--role", help="only this agent (default: the author and every other agent that parking or a reboot ended; a prompt goes to the author)")
+    s.add_argument("--keep-parked", action="store_true", help="wake its agents where it is: the task stays parked, as when the person writes to one of them")
     s.add_argument("--all", action="store_true", help="every ended agent of every task that is not parked, for example after a reboot"); s.set_defaults(fn=cmd_resume)
     s = sub.add_parser("merge", help="merge one of a task's pull requests the configured way, if the task allows it")
     s.add_argument("task"); s.add_argument("pr", help="its URL, or its number when unambiguous")
