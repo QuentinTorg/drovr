@@ -2966,7 +2966,12 @@ export default class Tasks extends View {
     this.wasAway = !seen;
     if (!seen) return div().size_full().bg(theme().background);
     // Measured so a change of its width keeps the bottom of the chat where it was (see keepBottom).
-    const chat = div().id("chat-col").size_full().on_size_change(({ width }, cx) => this.keepBottom(width, cx)).child(this.renderChatView(cx));
+    const chat = div().id("chat-col").size_full().on_size_change(({ width, height }, cx) => { this.chatColH = height; this.keepBottom(width, cx); }).child(this.renderChatView(cx))
+      // A picture clicked in the chat (see pictures): as large as fits, over the chat, which stays as it was underneath.
+      // The column's size is in window px, the picture's in the script's.
+      .when(!!this.bigPic, (el) => { const z = Number(settings()?.zoom) || 1; return el.child(div().id("pic-big").absolute().inset_0().flex().items_center().justify_center()
+        .bg(theme().background).cursor_pointer().on_click((_e, cx) => { cx.stop_propagation(); this.bigPic = null; cx.notify(); })
+        .child(image(`drovr-pictures/${this.bigPic}`).max_w(Math.max(100, (this.chatW ?? 800) / z - 24)).max_h(Math.max(100, (this.chatColH ?? 600) / z - 24)))); });
     // In the same place with or without a pull request beside it (the row, then its first column), so opening one
     // is a change of the chat's width, not a new chat.
     if (!this.pr) return h_flex().id("chat-pr").size_full().bg(theme().background).child(div().flex_1().min_w(0).h_full().child(chat)); // no 280 floor alone: a narrow split
@@ -3031,7 +3036,8 @@ export default class Tasks extends View {
 
   // The pictures a message names by path (one you attached, a screenshot an agent made), small, under its text, as the
   // page shows them. A mod can only show an image from under Herdr's folder, so each is copied there once from the
-  // agent's machine (copies over a month old are cleared out); one that isn't there, or isn't a picture, shows nothing. Only plain absolute paths, which also
+  // agent's machine (copies over a month old are cleared out); one that isn't there, or isn't a picture, shows nothing. A click
+  // shows one as large as the pane allows, over the chat (see bigPic); a click there puts it away. Only plain absolute paths, which also
   // makes them safe to hand to a shell.
   pictures(id, text, sz, cx) {
     const on = this.view.on ?? "", fnv = (s, h) => { for (let k = 0; k < s.length; k++) h = Math.imul(h ^ s.charCodeAt(k), 16777619) >>> 0; return h.toString(16).padStart(8, "0"); };
@@ -3051,7 +3057,8 @@ export default class Tasks extends View {
       return d === "here" ? name : null;
     }).filter(Boolean);
     return shown.length ? h_flex().id(id).pt(sz(6)).gap(sz(6)).flex_wrap()
-      .children(shown.map((name) => image(`drovr-pictures/${name}`).h(sz(140)).max_w(sz(360)).rounded(3))) : null;
+      .children(shown.map((name) => div().id(`${id}-${name}`).cursor_pointer().on_click((_e, cx) => { cx.stop_propagation(); this.bigPic = name; cx.notify(); })
+        .child(image(`drovr-pictures/${name}`).h(sz(140)).max_w(sz(360)).rounded(3)))) : null;
   }
 
   // The chat's width changed: your place in it is kept. At the end, the end, exactly. Further up, by the messages that
