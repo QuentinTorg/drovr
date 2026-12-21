@@ -235,9 +235,16 @@ def locked():
 def no_task(task_id):
     """What to say when a task isn't there, with the way on in it: the tasks there are, and whether this one was
     closed. An agent holding a name from earlier (its session was summarized since, say) otherwise stops at the error."""
-    closed = (read_json(STATE / "closed.json") or {}).get(task_id)
+    was = closed_tasks()
+    closed = was.get(task_id) or was.get(slug(task_id))  # asked for by its name, as resolve allows
     names = ", ".join(t["id"] for t in all_tasks()) or "none"
-    return f"drovr: no task '{task_id}'" + (f" (closed {closed})" if closed else "") + f". The tasks here: {names}"
+    return f"drovr: no task '{task_id}'" + (f" (closed {closed})" if closed else "") + f"\nThe tasks here: {names}"
+
+
+def closed_tasks():
+    """When each task closed lately was closed, by id. A file that isn't that (edited by hand, damaged) counts as empty."""
+    d = read_json(STATE / "closed.json")
+    return d if isinstance(d, dict) else {}
 
 
 def load(task_id):
@@ -3681,7 +3688,7 @@ def forget(task):
     """Drop a closed task's record, and note when it was closed (the last 50), for whoever asks for it by name later."""
     with locked():
         (TASKS / f"{task['id']}.json").unlink(missing_ok=True)
-        closed = {k: v for k, v in (read_json(STATE / "closed.json") or {}).items() if k != task["id"]} | {task["id"]: now()}
+        closed = {k: v for k, v in closed_tasks().items() if k != task["id"]} | {task["id"]: now()}
         write_json(STATE / "closed.json", dict(list(closed.items())[-50:]))
 
 
