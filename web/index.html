@@ -609,8 +609,10 @@ function chatAgents(r) {
   if (r.task === ":shells") return (S.shells.find((m) => (m.on ?? null) === r.on)?.shells ?? [])
     .map((x) => ({ role: x.terminal, label: x.tab, terminal: x.terminal, state: x.state }));
   if (r.task === "orchestrator") return [{ role: "orchestrator", terminal: "drovr-orchestrator", state: S.orch.state }];
+  // A task the list doesn't have (it has not come yet, or the task is gone) has nobody to write to: its orchestrator
+  // tab alone would take a message meant for an agent the page is about to show.
   const t = S.tasks.find((x) => x.id === r.task);
-  return [...(t?.agents ?? []).filter((a) => !a.ended), { role: "orchestrator", terminal: "drovr-orchestrator", state: S.orch.state }];
+  return t ? [...t.agents.filter((a) => !a.ended), { role: "orchestrator", terminal: "drovr-orchestrator", state: S.orch.state }] : [];
 }
 
 // The tab a chat shows: the one in the address, else the author, else the first live agent. Everything that acts on
@@ -1267,14 +1269,14 @@ function renderChat(leave = false) {
     watchBox();
     const ask = $("#chat .asking");
     const kept = onKey != null && [...(ask?.querySelectorAll('[data-act="key"]') ?? [])].find((b) => b.dataset.key === onKey);
-    const whose = box && !box.disabled && (S.listed || r.task === "orchestrator" || r.task === ":shells"); // see below
+    const whose = box && !box.disabled; // there is someone to write to (see below)
     if (kept) kept.focus({ preventScroll: true });
     else if (ask && (onAsk || !hadAsk && !focused && !draft.replaceAll(ZW, "").trim())) ask.focus({ preventScroll: true });
     else if (onAsk && box && fine()) box.focus({ preventScroll: true }); // answered: back to the box, but not a phone's keyboard
     // Arriving in a chat (or at another of its tabs) with a mouse and a real keyboard: the cursor is in the box, as in
     // the desktop panel, unless a question is showing. Never on a touch screen: its keyboard would come up over the chat.
-    // And not before it is known whose box it is: until the task list has come, a task's chat is drawn with the
-    // orchestrator's box whatever tab it will open on, and what was typed at once would be sent there.
+    // And not before it is known whose box it is: until the task list has come, a task's chat has nobody to write to
+    // and its box is off (see chatAgents); the cursor goes in once it is on.
     else if (S.arrived && whose && !ask && fine()) box.focus({ preventScroll: true });
     if (whose) S.arrived = false;
   }
@@ -1748,7 +1750,6 @@ async function loadTasks() {
   try {
     const j = await api("/api/tasks");
     S.tasks = j.tasks; S.orch = j.orchestrator; S.held = j.held; S.unsent = j.unsent; S.err = null;
-    S.listed = true; // the task list has come: a task's agents are known (see the cursor in renderChat)
     // The first time on this phone, everything so far counts as seen; after that a new task is seen as it appears,
     // and it is the news after that which marks it. The task whose chat is open is seen as its news arrives.
     const all = seenAll() ?? {}, open = route()?.task;
