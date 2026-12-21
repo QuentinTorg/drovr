@@ -324,33 +324,14 @@ function popPR(url, on, prs = []) {
   } catch (e) { return `can't open it: ${e?.message ?? e}`; }
   return null;
 }
-const PR_FIELDS = "title,body,state,isDraft,author,baseRefName,headRefName,headRefOid,mergeStateStatus,reviewDecision,latestReviews,statusCheckRollup,mergeable,additions,deletions,files,url,number";
 // A pull request's repo on its own host (github.com, or a company's GitHub), for gh api.
 const prRepo = (url) => { const u = new URL(url), [, owner, repo] = u.pathname.split("/"); return { host: u.host, path: `repos/${owner}/${repo}` }; };
-// gh api on the PR's own host: its trimmed answer, or null.
-const ghApi = async (url, on, args) => {
-  try { const x = await exec("gh", ["api", "--hostname", prRepo(url).host, ...args], { on, timeout: 30000 }); return x.code === 0 ? x.stdout.trim() : null; } catch { return null; }
-};
-// What GitHub's own merge box goes by (as merge_gate in web/serve.py): whether it would merge now, whether this person
-// may bypass the rules, and whether auto-merge can be turned on or off, or is on. Null if GitHub couldn't say.
-const MERGE_GATE = "query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){autoMergeAllowed pullRequest(number:$n){"
-  + "mergeStateStatus viewerCanMergeAsAdmin viewerCanEnableAutoMerge viewerCanDisableAutoMerge autoMergeRequest{mergeMethod} "
-  + "viewerDidAuthor headRefOid viewerLatestReview{state commit{oid}}}}}";
-const mergeGate = async (url, on) => {
-  const [, owner, repo, , n] = new URL(url).pathname.split("/");
-  const out = await ghApi(url, on, ["graphql", "-f", `query=${MERGE_GATE}`, "-F", `o=${owner}`, "-F", `r=${repo}`, "-F", `n=${n}`]);
-  try {
-    const r = JSON.parse(out).data.repository, p = r.pullRequest;
-    return { state: p.mergeStateStatus, admin: !!p.viewerCanMergeAsAdmin, auto_on: !!(r.autoMergeAllowed && p.viewerCanEnableAutoMerge),
-      auto_off: !!p.viewerCanDisableAutoMerge, auto: p.autoMergeRequest?.mergeMethod ?? null,
-      // This person can approve it (GitHub lets nobody approve their own) and hasn't approved the commit it is at now:
-      // after new commits their approval can be given again, as a rule asking for one of the latest push needs.
-      approve: !p.viewerDidAuthor && !(p.viewerLatestReview?.state === "APPROVED" && p.viewerLatestReview.commit?.oid === p.headRefOid) };
-  } catch { return null; }
-};
-// How this person merges (drovr's settings), squash when that can't be read.
-const mergeMethod = async (on) => {
-  try { const x = await exec("drovr", ["set", "--json"], { on, timeout: 15000 }); return (x.code === 0 && JSON.parse(x.stdout).method) || "squash"; } catch { return "squash"; }
+// drovr's own pull request command, on the machine that named it: the pull request as JSON, or (with an action) what
+// this person does to it. The phone page asks the same command, so the two cannot differ.
+const drovrPR = async (url, on, more = [], timeout = 120000) => {
+  const r = await exec("drovr", ["pr", url, ...more], { on, timeout });
+  if (r.code !== 0) throw new Error(r.stderr.trim().replace(/^drovr: /, "").split("\n")[0] || "drovr pr failed");
+  return r.stdout;
 };
 // A PR's diff (its lines) as rows to draw: a header per file with its counts, its hunks, and each line with its old and
 // new line numbers, as the phone page numbers them. A cut diff ends with a note.
@@ -1028,30 +1009,8 @@ export default class Tasks extends View {
     this.prBusy = true; cx.notify();
     let pr = null, err = null;
     try {
-      const r = await exec("gh", ["pr", "view", url, "--json", PR_FIELDS], { on, timeout: 60000 });
-      if (r.code !== 0) throw new Error(r.stderr.trim().split("\n")[0] || "gh pr view failed");
-      pr = JSON.parse(r.stdout);
-      // Beside the diff, each on its own (one that fails leaves out what needs it, never the PR): for the merge
-      // controls, the repo's default branch, how far behind it the branch is (only for one into it: a stacked one is
-      // brought up to date by rebasing), and how this person merges.
-      const extras = async () => {
-        if (pr.state !== "OPEN") return;
-        const [main, set, gate] = await Promise.all([ghApi(url, on, [prRepo(url).path, "-q", ".default_branch"]), mergeMethod(on), mergeGate(url, on)]);
-        pr.defaultBranch = main; pr.method = set; pr.gate = gate;
-        const behind = main && pr.baseRefName === main && pr.headRefOid ? await ghApi(url, on, [`${prRepo(url).path}/compare/${main}...${pr.headRefOid}`, "-q", ".behind_by"]) : null;
-        pr.behind = behind && /^\d+$/.test(behind) ? Number(behind) : null;
-      };
-      // The diff on its own: one that can't be fetched (too big, too slow) still leaves the rest to read.
-      const diff = async () => {
-        try {
-          const d = await exec("gh", ["pr", "diff", url, "--color", "never"], { on, timeout: 90000 });
-          const limit = 600000; // enough for a reviewable change; the rest is cut, and said so
-          pr.diff = d.code === 0 ? d.stdout.slice(0, limit).replace(/\n$/, "").split("\n") : [];
-          pr.diffCut = d.code === 0 && d.stdout.length > limit;
-          pr.diffError = d.code === 0 ? null : d.stderr.trim().split("\n")[0] || "gh pr diff failed";
-        } catch (e) { pr.diff = []; pr.diffCut = false; pr.diffError = String(e?.message ?? e); }
-      };
-      await Promise.all([extras(), diff()]);
+      pr = JSON.parse(await drovrPR(url, on));
+      pr.diff = pr.diff ? pr.diff.replace(/\n$/, "").split("\n") : [];
     } catch (e) { err = String(e?.message ?? e); }
     if (gen !== this.prGen) return;
     if (pr) this.prData = pr;
@@ -1063,48 +1022,23 @@ export default class Tasks extends View {
       this.prUnknownRetried = true;
       await cx.sleep(4000);
       if (gen !== this.prGen || !this.pr) return; // another load, or put away
-      const gate = await mergeGate(this.pr.url, this.pr.on);
+      let gate = null;
+      try { gate = JSON.parse(await drovrPR(this.pr.url, this.pr.on, ["gate"], 30000)); } catch {}
       if (gen === this.prGen && gate && this.prData === pr) { pr.gate = gate; cx.notify(); }
     } else if (pr?.gate?.state !== "UNKNOWN") this.prUnknownRetried = false;
   }
 
-  // The person's own merge, as from the phone page: their merge method, the PR's title as the message (a rebase keeps
-  // each commit's own), and the rules bypassed only when they tick it. Then the PR is fetched again, and drovr's list
-  // told to catch up. "update": GitHub's Update branch, a merge of the default branch in, pinned to the head shown.
+  // What this person does to the pull request, by drovr's own command (as from the phone page). Then it is fetched
+  // again, and drovr's list told to catch up. Approve and Update branch are pinned to the head shown.
   prAct(what, cx) {
     const me = this.pr, { url, on } = me, d = this.prData, admin = this.prAdmin; // as asked: another PR may open meanwhile
     if (this.prActing || this.prBusy) return;
     this.prActing = what; this.prActErr = null; this.prErrOf = what; cx.notify();
     cx.spawn(async (cx) => {
       try {
-        let r;
-        if (what === "ready") r = await exec("gh", ["pr", "ready", url], { on, timeout: 60000 });
-        else if (what === "auto-off") r = await exec("gh", ["pr", "merge", url, "--disable-auto"], { on, timeout: 60000 });
-        else if (what === "approve") {
-          // As GitHub's own Approve, no comment with it: of the commit shown, and refused if the pull request has moved
-          // on since, so it is never of code that wasn't seen.
-          const head = await exec("gh", ["pr", "view", url, "--json", "headRefOid", "-q", ".headRefOid"], { on, timeout: 60000 });
-          if (head.code !== 0) throw new Error(head.stderr.trim().split("\n")[0] || "could not read it again");
-          if (head.stdout.trim() !== d.headRefOid) throw new Error("it has new commits: look again, then approve");
-          r = await exec("gh", ["api", "--hostname", prRepo(url).host, "-X", "POST", `${prRepo(url).path}/pulls/${d.number}/reviews`, "-f", "event=APPROVE", "-f", `commit_id=${d.headRefOid}`], { on, timeout: 60000 });
-        }
-        else if (what === "update") {
-          r = await exec("gh", ["api", "--hostname", prRepo(url).host, "-X", "PUT", `${prRepo(url).path}/pulls/${d.number}/update-branch`, "-f", `expected_head_sha=${d.headRefOid}`], { on, timeout: 60000 });
-          if (r.code === 0) await cx.sleep(3000); // GitHub does it a moment later: fetched straight away, it would still look behind
-        } else {
-          // Read again now, as the phone page's server does: its base (a stacked one would be squashed into the branch
-          // below, buried in that PR), the default branch, its title, and the merge method.
-          const [v, main, how] = await Promise.all([exec("gh", ["pr", "view", url, "--json", "baseRefName,title", "-q", "[.baseRefName,.title]"], { on, timeout: 60000 }),
-            ghApi(url, on, [prRepo(url).path, "-q", ".default_branch"]), mergeMethod(on)]);
-          if (v.code !== 0) throw new Error(v.stderr.trim().split("\n")[0] || "could not read it again");
-          const [base, title] = JSON.parse(v.stdout);
-          if (!main) throw new Error("could not read the repo's default branch");
-          if (base !== main) throw new Error(`it is based on ${base}, not ${main}`);
-          // "auto": GitHub merges it once its rules are met, as its own Enable auto-merge does; never with the bypass.
-          r = await exec("gh", ["pr", "merge", url, `--${how}`, ...(how === "rebase" ? [] : ["--subject", title, "--body", ""]),
-            ...(what === "auto" ? ["--auto"] : admin ? ["--admin"] : [])], { on, timeout: 180000 });
-        }
-        if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim().split("\n")[0] || "gh failed");
+        // "auto": GitHub merges it once its rules are met; the bypass goes only with a plain merge, when ticked.
+        await drovrPR(url, on, [what, ...(what === "approve" || what === "update" ? ["--oid", d.headRefOid] : what === "merge" && admin ? ["--admin"] : [])], 240000);
+        if (what === "update") await cx.sleep(3000); // GitHub does it a moment later: fetched straight away, it would still look behind
         exec("drovr", ["prs"], { on, timeout: 300000 }).catch(() => {}); // the task list catches up
       } catch (e) { if (this.pr === me) this.prActErr = String(e?.message ?? e); }
       // Only on the PR it was for: put away or replaced meanwhile (beside a chat), what it did isn't this one's.
@@ -1383,11 +1317,11 @@ export default class Tasks extends View {
     // Fetched again with the same diff (as on every look): kept as they are, with the lines you showed around changes.
     const same = (a, b) => a && b && a.length === b.length && a.every((l, i) => l === b[i]);
     if (this.prRowsOf !== d && this.prRowsOf && this.prFoldsFor === url && this.prRowsOf.headRefOid === d.headRefOid
-      && !!this.prRowsOf.diffCut === !!d.diffCut && same(this.prRowsOf.diff, d.diff)) this.prRowsOf = d;
+      && !!this.prRowsOf.diff_cut === !!d.diff_cut && same(this.prRowsOf.diff, d.diff)) this.prRowsOf = d;
     if (this.prRowsOf !== d) {
       if (this.prRowsOf && this.prFoldsFor === url) this.prShown = {}; // a changed diff: its files paged afresh
       this.prRowsOf = d;
-      const rows = diffRows(d.diff ?? [], d.diffCut);
+      const rows = diffRows(d.diff ?? [], d.diff_cut);
       this.prFiles = [];
       for (const r of rows) if (r.kind === "file") this.prFiles.push({ ...r, rows: [] }); else if (this.prFiles.length) { r.file = this.prFiles.at(-1); r.file.rows.push(r); }
       // Fetched again (↻, or after a merge or update): what you folded or opened stays so; a new PR starts afresh.
@@ -1494,8 +1428,8 @@ export default class Tasks extends View {
     };
     const fileDiffs = () => {
       const out = dfiles.map(fileDiff);
-      if (d.diffCut) out.push(div().px(16).pt(10).text_size(12).text_color(c.dim).child("… the rest is cut: ↗ opens all of it on GitHub"));
-      if (d.diffError) out.push(div().px(16).pt(10).text_size(12).text_color(c.blocked).child(`The diff could not be fetched: ${d.diffError}`));
+      if (d.diff_cut) out.push(div().px(16).pt(10).text_size(12).text_color(c.dim).child("… the rest is cut: ↗ opens all of it on GitHub"));
+      if (d.diff_error) out.push(div().px(16).pt(10).text_size(12).text_color(c.blocked).child(`The diff could not be fetched: ${d.diff_error}`));
       return out;
     };
     // A file picked in the Files list opens and its card's top comes into view. The scroll can only reveal a child with

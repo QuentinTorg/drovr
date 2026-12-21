@@ -1475,7 +1475,7 @@ function renderPR(r) {
     // Behind the default branch: GitHub's update button in the conflicts row, unless conflicts mean an agent has to
     // rebase it.
     const updateBtn = pr.behind && pr.mergeable !== "CONFLICTING"
-      ? `<div class="controls" style="padding-top:6px"><button class="btn" data-act="update-branch">Update branch</button></div>${S.updateMsg?.key === `${r.task}/${r.pr}` ? `<div class="err" style="padding:6px 0 0">${esc(S.updateMsg.text)}</div>` : ""}` : "";
+      ? `<div class="controls" style="padding-top:6px"><button class="btn" data-act="update-branch" data-oid="${esc(pr.headRefOid ?? "")}">Update branch</button></div>${S.updateMsg?.key === `${r.task}/${r.pr}` ? `<div class="err" style="padding:6px 0 0">${esc(S.updateMsg.text)}</div>` : ""}` : "";
     const checkList = checks.length ? `<details class="fold"><summary class="msub" style="color:var(--accent)">${checks.length} check${checks.length > 1 ? "s" : ""} ▾</summary><div class="mlist">${checks
       .sort((a, b) => ({ bad: 0, wait: 1, ok: 2 }[a.res] - { bad: 0, wait: 1, ok: 2 }[b.res]))
       .map((c) => `<div><span class="${c.res}">${{ ok: "✓", bad: "✕", wait: "●" }[c.res]}</span><span>${esc(c.name)}${c.flow && c.flow !== c.name ? ` <span class="dim">${esc(c.flow)}</span>` : ""}</span></div>`).join("")}</div></details>` : "";
@@ -1944,7 +1944,7 @@ document.addEventListener("click", async (ev) => {
     case "update-branch": {
       b.disabled = true; b.textContent = "Updating…"; S.updateMsg = null;
       // GitHub takes the update and does it a moment later: fetched again straight away, it would still look behind.
-      try { await api("/api/update", { task: r.task, n: r.pr }); await new Promise((ok) => setTimeout(ok, 3000)); } catch (e) { S.updateMsg = { key: `${r.task}/${r.pr}`, text: e.message }; }
+      try { await api("/api/update", { task: r.task, n: r.pr, oid: d.oid }); await new Promise((ok) => setTimeout(ok, 3000)); } catch (e) { S.updateMsg = { key: `${r.task}/${r.pr}`, text: e.message }; }
       S.prAt = 0; await tick(); break; // fetch it again: up to date now, or still behind
     }
     case "approve-ask": if (S.approve) { S.approve.confirm = true; S.approve.at = Date.now(); S.approve.msg = null; renderApprove(r); } break;
