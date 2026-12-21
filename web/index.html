@@ -1644,7 +1644,16 @@ function renderIssue(r) {
   if (S.issueDrawn === drawn && $("#chat .prview")) return;
   S.issueDrawn = drawn;
   let html;
-  if (!i) html = `<div class="card"><div class="ch">${d.repo ? "GitHub could not be reached" : "Not found"}</div><div class="cb">${esc(d.error ?? "")}</div></div>${d.repo ? address(`https://${d.repo}/issues/${n}`) : ""}`;
+  if (!i) {
+    // GitHub answered that the repo has no such number: said as that, not as GitHub being out of reach. A bare #N in
+    // a chat is taken for the task's own repo, so one that was about another task's pull request ends here: those
+    // with the number are offered, each opening in its own task.
+    const none = !!d.repo && /HTTP 404/.test(d.error ?? ""); // d.repo: the computer did ask GitHub
+    const others = none ? S.tasks.filter((x) => x.id !== r.task).flatMap((x) => (x.prs ?? []).filter((p) => String(p.number) === String(n))
+      .map((p) => `<a href="${prHref(x.id, p)}">${esc(p.url.split("/")[4])} #${p.number}</a> <span class="dim">· ${esc(x.name)}</span>`)) : [];
+    html = `<div class="card"><div class="ch">${none ? `No #${esc(n)} in ${esc(repo)}` : d.repo ? "GitHub could not be reached" : "Not found"}</div>
+      <div class="cb">${others.length ? others.join("<br>") : esc(d.error ?? "")}</div></div>${d.repo && !none ? address(`https://${d.repo}/issues/${n}`) : ""}`;
+  }
   else {
     // As GitHub shows it: green while open, purple once done, grey when closed as not planned.
     const [word, cls, icon] = i.state === "open" ? ["Open", "b-open", "◉"] : i.reason === "not_planned" ? ["Closed", "b-draft", "⊘"] : ["Closed", "b-merged", "✓"];
