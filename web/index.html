@@ -327,7 +327,7 @@ async function api(path, body) {
 // One pass over the text, so nothing a replacement wrote (an href) is matched again: a second pass could open a new
 // <a> inside an earlier href and let a crafted link break out of the attribute.
 // "[Image #2]" is how an agent's log names a picture you attached: its number is no pull request's.
-const INLINE = /\[Image #\d+\]|`([^`\n]+)`|\*\*([^*\n]+)\*\*|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(^|[\s(])(https?:\/\/[^\s<)]*[^\s<).,;:!?'"])|(^|[\s(])#(\d+)\b|(^|[\s(])(~?\/[\w.@+-]+(?:\/[\w.@+-]+)+\.\w{1,8}(?::\d+)?)(?=[\s).,;:!?]|$)/g;
+const INLINE = /`([^`\n]+)`|\*\*([^*\n]+)\*\*|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(^|[\s(])(https?:\/\/[^\s<)]*[^\s<).,;:!?'"])|(^|[\s(])#(\d+)\b|(^|[\s(])(~?\/[\w.@+-]+(?:\/[\w.@+-]+)+\.\w{1,8}(?::\d+)?)(?=[\s).,;:!?]|$)|(\[Image #\d+\])/g;
 // host/owner/name of a GitHub address: a bare #N in a pull request or issue is that repo's, not the task's home one.
 const repoOf = (url) => String(url ?? "").split("/").slice(2, 5).join("/") || null;
 // The task's own pull requests open in this page (the computer fetches them), not on GitHub.
@@ -402,8 +402,8 @@ function md(text, prs = [], task = null, repo = null) {
     return p
       // Bold first, as plain tags that the pass below can't mistake for anything, so code and links work inside it.
       .replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>")
-      .replace(INLINE, (m, code, bold, label, href, pre, bare, pre2, n, pre3, path) =>
-        m.startsWith("[Image #") ? m
+      .replace(INLINE, (m, code, bold, label, href, pre, bare, pre2, n, pre3, path, img) =>
+        img ? m
         : code ? (task && CODEPATH.test(code.replace(/:\d+(:\d+)?$/, "")) ? pathLink(task, code, `<code>${code}</code>`) : `<code>${code}</code>`)
         : bold ? `<b>${bold}</b>`
         : label ? link(href, label)
@@ -2237,17 +2237,35 @@ function landed(key, turns) {
     said = flat(said);
     // With images, its words in their order: an image shows in a log as a placeholder, not its path, wherever it was
     // put. One of images alone is the next of yours to that agent.
-    if (!o.atts.length) return said === o.parts[0] ? true : said.includes(o.parts[0]) && "within";
+    if (!o.atts.length) return said === o.parts[0];
     let at = 0;
     return o.parts.every((x) => (at = said.indexOf(x, at) + x.length) >= x.length);
   };
+  // An agent that was working can take several of yours in as one message. Such a message is theirs only when it is
+  // nothing but them, in the order they went: a short one is not found inside something else you wrote.
+  // Before the one-for-one look below, which would give such a message to the first of them alone.
+  for (const x of mine.filter((x) => !used.has(x.id))) {
+    const said = flat(x.m.text.replace(/\[Image #\d+\]/g, " ")), took = [];
+    let at = 0;
+    for (const o of S.outbox.filter((o) => o.state === "sent" && sentIn(o) === key && o.role === x.m.to && o.parts.length && !o.had.has(x.id))) {
+      let to = at;
+      if (o.role === "orchestrator" && o.task !== "orchestrator") {
+        const front = `About task ${o.task} (`, end = said.indexOf("): ", to + front.length);
+        if (!said.startsWith(front, to) || end < 0) continue;
+        to = end + 3;
+      }
+      if (!o.parts.every((part) => { while (said[to] === " ") to++; return said.startsWith(part, to) && (to += part.length); })) continue;
+      while (said[to] === " ") to++;
+      at = to; took.push(o);
+    }
+    if (took.length < 2 || at !== said.length) continue;
+    used.add(x.id);
+    S.outbox = S.outbox.filter((o) => !took.includes(o));
+  }
   for (const o of S.outbox.filter((x) => x.state === "sent" && sentIn(x) === key)) {
-    const fresh = mine.filter((x) => !o.had.has(x.id));
-    // An agent that was working can take two of yours in as one message. One found inside a longer message that came
-    // after it went is in the log too, and that message stays free to account for the others it holds.
-    const hit = fresh.find((x) => !used.has(x.id) && is(o, x.m) === true) ?? fresh.find((x) => is(o, x.m) === "within");
+    const hit = mine.find((x) => !o.had.has(x.id) && !used.has(x.id) && is(o, x.m));
     if (!hit) continue;
-    if (is(o, hit.m) === true) used.add(hit.id);
+    used.add(hit.id);
     S.outbox = S.outbox.filter((x) => x !== o);
   }
   S.outbox = S.outbox.filter((o) => o.state !== "sent" || Date.now() - o.at < 600000);
