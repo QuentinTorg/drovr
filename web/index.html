@@ -527,11 +527,12 @@ function taskRow(t, showRepo) {
           doing === first[0] ? `<span class="spin"></span> ${{ resume: "Resuming…", continue: "Continuing…" }[doing]}` : first[1]}</button>
           ${first[0] !== "chat" ? `<button class="btn" data-act="chat" data-task="${esc(t.id)}">Chat</button>` : ""}</div>
         <div class="tiers"><span>${sw("review", "auto review")}${sw("merge", "may merge")}</span>
-          <span class="quiet">${away.length ? `<button data-act="resume" data-task="${esc(t.id)}" ${off}>${doing === "resume" ? "Resuming…" : `resume ${away.length > 1 ? `${away.length} agents` : esc(away[0].role)}`}</button>` : ""}${live && t.mark !== "parked" ? `<button data-act="park" data-task="${esc(t.id)}" ${off}>${doing === "park" ? "parking…" : "park"}</button>` : ""}<button class="bad" data-act="close?" data-task="${esc(t.id)}">close…</button></span></div>`;
+          <span class="quiet">${away.length ? `<button data-act="resume" data-task="${esc(t.id)}" ${off}>${doing === "resume" ? "Resuming…" : `resume ${away.length > 1 ? `${away.length} agents` : esc(away[0].role)}`}</button>` : ""}${live && t.mark !== "parked" ? `<button data-act="park" data-task="${esc(t.id)}" ${off}>${doing === "park" ? "parking…" : "park"}</button>` : ""}${S.confirm?.task !== t.id ? `<button class="bad" data-act="close?" data-task="${esc(t.id)}">close…</button>`
+            : S.confirm.checking ? `<button class="bad" disabled>checking…</button>` : "" /* the question below has taken its place */}</span></div>`;
       })()}
-      ${S.confirm?.task === t.id ? `<div class="confirm">${esc(S.confirm.text)}
-        <div class="controls"><button class="btn warn" data-act="close" data-force="${S.confirm.force ? 1 : ""}" data-task="${esc(t.id)}" ${S.doing[t.id] ? "disabled" : ""}>${S.doing[t.id]?.verb === "close" ? "Closing…" : S.confirm.force ? "Discard and close" : "Close"}</button>
-        <button class="btn" data-act="cancel">Cancel</button></div></div>` : ""}
+      ${S.confirm?.task === t.id && !S.confirm.checking ? `<div class="confirm">${esc(S.confirm.text)}
+        <div class="controls" style="justify-content:flex-end"><button class="btn" data-act="cancel">Cancel</button>
+        <button class="btn warn" data-act="close" data-force="${S.confirm.force ? 1 : ""}" data-task="${esc(t.id)}" ${S.doing[t.id] ? "disabled" : ""}>${S.doing[t.id]?.verb === "close" ? "Closing…" : S.confirm.force ? "Discard and close" : "Close"}</button></div></div>` : ""}
     </div>`;
   }
   return `<div class="${open ? "open" : ""}"><button class="task ${here ? "sel" : ""}" data-act="open" data-task="${esc(t.id)}">
@@ -1828,11 +1829,8 @@ async function act(body, after) {
   try { await api("/api/act", body); if (after) after(); }
   catch (e) {
     ok = false;
-    // Refused because something would be lost: ask again, now offering to discard it.
-    const lost = body.verb === "close" && e.message.match(/not closing '[^']*': (.*)\. Use --force to discard\.$/)?.[1];
-    // If another task's question has been opened since, that one stays and this is said above the list instead.
-    if (lost && (!S.confirm || S.confirm.task === body.task) && S.open === body.task) S.confirm = { task: body.task, force: true, text: `${lost[0].toUpperCase() + lost.slice(1)}. Discard it?` };
-    else S.actErr = e.message.replace(/ Use --force to discard\.$/, ""); // its own line, kept until the next action: S.err goes each time the list comes back
+    if (body.verb === "close" && S.confirm?.task === body.task) S.confirm = null; // the question was of what it then held: ask again
+    S.actErr = e.message.replace(/ Use --force to discard\.$/, ""); // its own line, kept until the next action: S.err goes each time the list comes back
   }
   // Until the list shows what was done: the button would offer it again for a moment. Not if it failed.
   if (!ok) delete S.doing[body.task];
@@ -1976,7 +1974,18 @@ document.addEventListener("click", async (ev) => {
     case "sort": S.sort = localStorage.sort = d.sort; render(); break;
     case "older": S.older = !S.older; render(); break;
     case "tab": if (r.task === ":shells") nav(shellsHash(r.on, d.role), true); else go(r.task, d.role); break;
-    case "close?": S.confirm = { task: d.task, force: false, text: `Close? Ends its agents${S.tasks.find((t) => t.id === d.task)?.adopted ? "; its folder stays" : " and removes its worktree"}.` }; render(); break;
+    case "close?": {
+      // What closing would lose is asked first, so there is one question and it already says it.
+      const mine = S.confirm = { task: d.task, checking: true }; S.actErr = null; render();
+      let lost;
+      try { lost = (await api("/api/act", { verb: "close", task: d.task, check: true })).lost; }
+      catch (e) { if (S.confirm === mine) { S.confirm = null; S.actErr = e.message; render(); } break; }
+      if (S.confirm !== mine) break; // another task opened meanwhile
+      const said = lost.join(", ");
+      S.confirm = { task: d.task, force: lost.length > 0, text: lost.length ? `${said[0].toUpperCase() + said.slice(1)}. Discard it and close?`
+        : `Close? Ends its agents${S.tasks.find((t) => t.id === d.task)?.adopted ? "; its folder stays" : " and removes its worktree"}.` };
+      render(); break;
+    }
     case "cancel": S.confirm = null; render(); break;
     case "showdone": (S.doneShown ??= new Set()).has(d.task) ? S.doneShown.delete(d.task) : S.doneShown.add(d.task); render(); break;
     case "close": act({ verb: "close", task: d.task, force: !!d.force }, () => { if (S.confirm?.task === d.task) S.confirm = null; if (S.open === d.task) S.open = null; }); break;
