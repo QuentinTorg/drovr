@@ -694,6 +694,9 @@ class Handler(BaseHTTPRequestHandler):
                     if body.get("what") not in ("review", "merge"):
                         return self.reply(400, {"error": "allow review or merge"})
                     extra = [body["what"]] + (["--off"] if body.get("off") else [])
+                if verb == "close" and body.get("check"):  # asked before the question, so the question says it
+                    code, out, err = run(DROVR, "close", t["id"], "--check", timeout=120)
+                    return self.reply(200, {"lost": out.split("\n") if out.strip() else []}) if code == 0 else self.reply(400, {"error": err})
                 if verb == "close" and body.get("force"):
                     extra = ["--force"]
                 if verb == "attach":  # from the page only taking one off: one of the task's own, by its URL

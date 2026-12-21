@@ -788,7 +788,7 @@ export default class Tasks extends View {
   // Click a task: its row unfolds and its tab shows its chat, whatever was shown before and however often it's
   // clicked. (A second click once folded it to a blank page, so what a click showed depended on what showed before.)
   show(t) {
-    this.confirming = this.forceFor = this.refusal = null; // a close question belongs to the moment it was asked
+    this.confirming = this.lost = null; // a close question belongs to the moment it was asked
     this.open = t.key;
     this.openTask(t);
   }
@@ -817,6 +817,22 @@ export default class Tasks extends View {
   }
 
   // Run a drovr command on a task (park, resume, allow), on the machine the task lives on.
+  // Close, asked: first what closing would lose (drovr looks, closing nothing), so the one question already says it.
+  askClose(t, cx) {
+    this.confirming = t.key; this.lost = null; this.said = null; cx.notify();
+    cx.spawn(async (cx) => {
+      let lost = null, err = null;
+      try {
+        const r = await exec("drovr", ["close", t.id, "--check"], { on: t.on, timeout: 60000 });
+        if (r.code === 0) lost = r.stdout.trim() ? r.stdout.trim().split("\n") : [];
+        else err = r.stderr.trim().replace(/^drovr: /, "") || "could not check it";
+      } catch (e) { err = String(e?.message ?? e); }
+      if (this.confirming !== t.key) return; // cancelled, or another task's asked meanwhile
+      if (lost) this.lost = lost; else { this.confirming = null; this.said = err; }
+      cx.notify();
+    });
+  }
+
   act(t, verb, cx, ...more) {
     if (this.doing[t.key]) return; // one at a time for a task: a second click must not start a second agent
     const mine = this.doing[t.key] = { verb, on: t.on ?? "" }; // its button says so until a look shows the result
@@ -832,19 +848,10 @@ export default class Tasks extends View {
         mine.done = r.code === 0 && verb !== "allow"; // a switch already shows its new place
         if (r.code !== 0) this.said = (r.stderr.trim() || `${verb} failed`).replace(/^drovr: /, "").replace(/ Use --force to discard\.$/, "");
         if (verb === "close") {
-          // Refused because something would be lost: ask again, now offering to discard it.
-          // If you have since gone on to another task's question, that one stays and this is said above the list instead.
-          if (r.code !== 0 && this.confirming === t.key && /Use --force to discard\.$/.test(r.stderr.trim())) {
-            this.forceFor = t.key;
-            const lost = r.stderr.trim().match(/not closing '[^']*': (.*)\. Use --force to discard\.$/)?.[1];
-            this.refusal = lost ? lost[0].toUpperCase() + lost.slice(1) : null;
-            this.said = null; // shown in the question instead
-          }
-          else {
-            // You may have gone on to another task while it closed: leave that one as it is.
-            if (this.confirming === t.key) this.confirming = this.forceFor = null;
-            if (r.code === 0) { if (this.open === t.key) this.open = null; if (looking) showHome(); }
-          }
+          // You may have gone on to another task while it closed: leave that one's question as it is. Refused after
+          // all (something new to lose since the question): said above the list, to be asked again.
+          if (this.confirming === t.key) this.confirming = this.lost = null;
+          if (r.code === 0) { if (this.open === t.key) this.open = null; if (looking) showHome(); }
         }
       } catch (e) {
         this.said = String(e?.message ?? e);
@@ -1733,14 +1740,6 @@ export default class Tasks extends View {
             .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
             .on_click((_e, cx) => { this.linked = Date.now(); cx.stop_propagation(); this.showAgentTerminal(t, a); })
             .child(`${(t.agents ?? []).filter((x) => !x.ended).length > 1 ? `${a.role} ` : ""}>_`)))))
-        .when(open && this.confirming === t.key, (el) => el.child(v_flex().ml(16).mt(4).p(6).gap(4).rounded(6).bg(c.hover)
-          .child(div().text_size(11).text_color(c.foreground)
-            .child(this.forceFor === t.key ? `${this.refusal ?? "It has unsaved work"}. Discard it?`
-              : `Close? Ends its agents${t.adopted ? "; its folder stays" : " and removes its worktree"}.`))
-          .child(h_flex().gap(4).flex_wrap()
-            .child(word(`close-yes-${t.key}`, this.doing[t.key]?.verb === "close" ? DOING.close : this.forceFor === t.key ? "discard and close" : "close", (cx) =>
-              this.act(t, "close", cx, ...(this.forceFor === t.key ? ["--force"] : []))))
-            .child(word(`close-no-${t.key}`, "cancel", (cx) => { this.confirming = this.forceFor = null; this.said = null; cx.notify(); })))))
         // Three tiers, as on the phone page. Clicking the task already opens its chat, so the next step shows only
         // when it is something else (carry on after a check-in, or bring ended agents back); then what the task may
         // do on its own, as switches; then the rare and final, as small words at the end.
@@ -1783,7 +1782,18 @@ export default class Tasks extends View {
               .child(h_flex().flex_none().ml_auto().gap(10).items_center()
                 .when(away.length > 0, (x) => x.child(quiet(`back-${t.key}`, doing === "resume" ? DOING.resume : `resume ${away.length > 1 ? `${away.length} agents` : away[0].role}`, c.accent, (cx) => this.act(t, "resume", cx))))
                 .when(live && t.mark !== "parked", (x) => x.child(quiet(`park-${t.key}`, doing === "park" ? DOING.park : "park", c.dim, (cx) => this.act(t, "park", cx))))
-                .child(quiet(`close-${t.key}`, "close…", c.blocked, (cx) => { this.confirming = t.key; this.forceFor = null; cx.notify(); }))));
+                // Asking takes its place: "checking…" while drovr looks at what closing would lose, then the question below.
+                .when(this.confirming !== t.key, (x) => x.child(quiet(`close-${t.key}`, "close…", c.blocked, (cx) => this.askClose(t, cx))))
+                .when(this.confirming === t.key && !this.lost, (x) => x.child(div().flex_none().px(7).py(1).text_size(11).text_color(c.dim).child("checking…")))))
+            // One question, which already says what would be lost; its answers at the end of the line, under where close… was.
+            .when(this.confirming === t.key && !!this.lost, (x) => x.child(v_flex().ml(16).mt(4).p(6).gap(4).rounded(6).bg(c.hover)
+              .child(div().text_size(11).text_color(c.foreground)
+                .child(this.lost.length ? `${this.lost.join(", ").replace(/^./, (ch) => ch.toUpperCase())}. Discard it and close?`
+                  : `Close? Ends its agents${t.adopted ? "; its folder stays" : " and removes its worktree"}.`))
+              .child(h_flex().gap(4).flex_wrap().justify_end()
+                .child(word(`close-no-${t.key}`, "cancel", (cx) => { this.confirming = this.lost = null; this.said = null; cx.notify(); }))
+                .child(word(`close-yes-${t.key}`, doing === "close" ? DOING.close : this.lost.length ? "discard and close" : "close", (cx) =>
+                  this.act(t, "close", cx, ...(this.lost.length ? ["--force"] : [])))))));
         });
     };
 

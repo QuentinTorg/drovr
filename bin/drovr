@@ -3623,22 +3623,31 @@ def close_problems(task):
     subs = sh("git", "submodule", "foreach", "--quiet", "--recursive", "echo \"$displaypath\"", cwd=wt, check=False)
     if subs.returncode:
         return sorted(set(problems + [f"cannot read its submodules ({subs.stderr.strip()})"]))
+    found = {}  # what: the submodules it was found in
     for path in filter(None, subs.stdout.splitlines()):
         here = os.path.join(wt, path)
         git = lambda *args: sh("git", *args, cwd=here, check=False)
         if git("status", "--porcelain", "--untracked-files=all", "--ignore-submodules=all").stdout.strip():
-            problems.append(f"uncommitted changes in {path}")
-        if not git("branch", "-r", "--contains", "HEAD").stdout.strip():
-            problems.append(f"commits in {path} not pushed")
-        elif git("rev-list", "--count", "--branches", "--not", "--remotes").stdout.strip() not in ("", "0"):
-            problems.append(f"commits in {path} not pushed")
+            found.setdefault("uncommitted changes in", []).append(path)
+        # A clone nothing was ever committed in holds no commits of its own, whatever its remote branches show: a
+        # shallow one, or one pinned to a commit off the branches it fetched, has its own commit on none of them.
+        # Its history says so: the clone itself, then only checkouts, fetches, resets and new branch names.
+        log = git("log", "-g", "--all", "--format=%gs").stdout.splitlines()
+        untouched = any(x.startswith("clone: ") for x in log) and all(x.startswith(("clone: ", "checkout: ", "fetch", "reset: ", "branch: Created from ")) for x in log)
+        if not untouched and (not git("branch", "-r", "--contains", "HEAD").stdout.strip()
+                              or git("rev-list", "--count", "--branches", "--not", "--remotes").stdout.strip() not in ("", "0")):
+            found.setdefault("commits not pushed in", []).append(path)
         if git("stash", "list").stdout.strip():
-            problems.append(f"a stash in {path}")
+            found.setdefault("a stash in", []).append(path)
+    # Said once each, however many submodules: twenty names are not read.
+    problems += [f"{what} {', '.join(paths[:3])}" + (f" and {len(paths) - 3} more submodules" if len(paths) > 3 else "") for what, paths in found.items()]
     return sorted(set(problems))
 
 
 def cmd_close(a):
     task = load(a.task)
+    if a.check:  # what closing would lose, one to a line, for a viewer to ask about before it closes anything
+        return print("\n".join([] if task.get("adopted") or not os.path.isdir(task["worktree"]) else close_problems(task)))
     if task.get("adopted"):  # its folder was there before the task and stays, with whatever is in it
         if left := end_agents(task):
             sys.exit(f"drovr: could not end its {' and '.join(left)}; not closing '{task['id']}'")
@@ -3768,7 +3777,8 @@ def main():
     s.add_argument("task"); s.add_argument("pr", help="its URL, or its number in the task's repo"); s.add_argument("--drop", action="store_true")
     s.set_defaults(fn=cmd_attach)
 
-    s = sub.add_parser("close", help="end a task: agents, worktree, record"); s.add_argument("task"); s.add_argument("--force", action="store_true"); s.set_defaults(fn=cmd_close)
+    s = sub.add_parser("close", help="end a task: agents, worktree, record"); s.add_argument("task"); s.add_argument("--force", action="store_true")
+    s.add_argument("--check", action="store_true", help="only say what closing would lose; close nothing"); s.set_defaults(fn=cmd_close)
 
     # Free text after options ("new x --repo r \"do this\"") is left over by argparse; it belongs to the
     # command's text argument, so an agent's natural ordering works.
