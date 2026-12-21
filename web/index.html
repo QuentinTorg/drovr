@@ -35,6 +35,15 @@
   /* A chat's history slides sideways under the thumb to the next agent (see the swipe): the browser keeps the up and
      down scrolling and leaves sideways moves to the page; a code block that scrolls sideways still does, being its own scroller. */
   #chat { overflow-x:clip; position:relative; } #chat .scroll:has(> .msgs) { touch-action:pan-y pinch-zoom; will-change:transform; }
+  /* The task list leaves sideways moves to the page too: a pull from right to left goes back to the chat you were in. */
+  #list .scroll { touch-action:pan-y pinch-zoom; }
+  /* Phone: the screen arrived at slides in, a chat from the right and the list from the left, so neither just appears.
+     Not after the browser's own slide (its back swipe), and not for someone who asked for less motion. */
+  @keyframes fromright { from { transform:translateX(100%); } }
+  @keyframes fromleft { from { transform:translateX(-30%); opacity:.3; } }
+  @media (max-width: 899px) and (prefers-reduced-motion: no-preference) {
+    #chat.arrive { animation:fromright .26s cubic-bezier(.2,.8,.2,1); } #list.arrive { animation:fromleft .22s cubic-bezier(.2,.8,.2,1); }
+  }
   .swipepane { z-index:1; overflow:hidden; background:var(--bg); pointer-events:none; will-change:transform; }
   .pill { padding:4px 10px; border-radius:999px; font-size:13px; color:var(--accent); }
   .pill:hover, .pill:active { background:var(--hover); }
@@ -452,6 +461,7 @@ function route() {
 function nav(hash, replace) {
   const from = replace ? history.state?.from ?? null : location.hash;
   history[replace ? "replaceState" : "pushState"]({ from }, "", hash || location.pathname);
+  uaSlid = false;
   routed();
 }
 const inChat = (r) => r && !r.pr && !r.file && !r.issue;
@@ -1805,7 +1815,21 @@ async function loadChat() {
 // cursor stay.
 const typing = () => document.activeElement?.id === "box";
 const fine = () => window.matchMedia("(pointer: fine)").matches; // a mouse and a real keyboard, not a phone's
-function render() { document.body.classList.toggle("chatting", !!route()); renderList(); fitPRs(); renderChat(typing()); }
+let uaSlid = false; // the browser slid the page itself on the way here (its back swipe): no second slide
+window.addEventListener("popstate", (ev) => { uaSlid = !!ev.hasUAVisualTransition; });
+function render() {
+  const was = document.body.classList.contains("chatting"), now = !!route();
+  document.body.classList.toggle("chatting", now);
+  if (was !== now) {
+    const el = $(now ? "#chat" : "#list");
+    $("#list").style.transition = $("#list").style.transform = ""; // where a pull left it (see the pull back)
+    el.classList.remove("arrive");
+    if (!uaSlid && S.drawn) { void el.offsetWidth; el.classList.add("arrive"); } // not the first screen of a load
+    uaSlid = false;
+  }
+  S.drawn = true;
+  renderList(); fitPRs(); renderChat(typing());
+}
 // A folded task's numbers when they fit on one line; when they would wrap, its dots instead.
 function fitPRs() {
   for (const el of document.querySelectorAll(".prs.fold")) {
@@ -2523,11 +2547,13 @@ function routed() {
   if (to !== S.boxAt) S.boxSeen = to ? keptText(to) : "";
   if (box && to && to !== S.boxAt) box.value = S.boxSeen;
   S.boxAt = to;
+  if (inChat(route())) lastChat = location.hash; // for the pull back from the list
   S.arrived = true; // for the cursor: see renderChat
   S.prDrawn = S.issueDrawn = S.fileDrawn = S.prShown = S.issueShown = null; if (!S.approve?.busy) S.approve = null; if (route()?.task && route().task !== ":shells") markSeen(route().task); S.attach.forEach((a) => URL.revokeObjectURL(a.url)); S.attach = []; S.chat = arrived(); S.screen = ""; S.err = null; S.chatHtml = null; S.term = route()?.task === ":shells"; render();
-  // Somewhere else now: drawn even while the box has the keyboard, which only holds off the polls' redraws (a tap on
+  // Somewhere else now: drawn at once from what is at hand, so the screen arrived at slides in under the finger and
+  // not after the network; and even while the box has the keyboard, which only holds off the polls' redraws (a tap on
   // Shells, a task or a tab doesn't take the keyboard away on a phone). The box's text goes with it (see above).
-  if (typing()) renderChat();
+  document.body.classList.contains("chatting") === !!route() ? typing() && renderChat() : render();
   tick(); if (S.term) loadScreen(); }
 window.addEventListener("popstate", routed);
 // A file folded from its name held at the top of the screen: to that file, not to whatever comes up from below.
@@ -2652,7 +2678,40 @@ function swipeEnd(ev, cancelled) {
 document.addEventListener("pointerup", (ev) => swipeEnd(ev, false));
 document.addEventListener("pointercancel", (ev) => swipeEnd(ev, true));
 // The tap a swipe ends in is not one on the link or picture under the thumb.
-document.addEventListener("click", (ev) => { if (Date.now() - swiped < 350 && ev.target.closest?.("#chat .scroll")) { ev.preventDefault(); ev.stopPropagation(); } }, true);
+document.addEventListener("click", (ev) => { if (Date.now() - swiped < 350 && ev.target.closest?.("#chat .scroll, #list .scroll")) { ev.preventDefault(); ev.stopPropagation(); } }, true);
+// On a phone, where the list is the whole screen: a pull from right to left on it goes back to the chat you were last
+// in, at the agent you left it on. To glance at the list and come straight back; kept only while the page is open.
+let lastChat = inChat(route()) ? location.hash : null, pull = null; // a page opened on a chat has that one to go back to
+document.addEventListener("pointerdown", (ev) => {
+  if (pull?.on) { pull = null; pullDrop("transform .18s ease-out"); return; } // another finger: let go of it, back in its place
+  pull = ev.pointerType === "touch" && window.innerWidth < 900 && !route() && lastChat && ev.target.closest?.("#list .scroll") ? { id: ev.pointerId, x: ev.clientX, y: ev.clientY } : null;
+});
+// The list follows the thumb, then leaves that way as the chat comes in; let go early, it goes back to its place.
+const pullDrop = (how) => { const l = $("#list"); l.style.transition = how; l.style.transform = ""; };
+document.addEventListener("pointermove", (ev) => {
+  const p = pull;
+  if (!p || ev.pointerId !== p.id) return;
+  const dx = ev.clientX - p.x, dy = ev.clientY - p.y;
+  if (!p.on) {
+    if (Math.abs(dx) < 12) { if (Math.abs(dy) > 12) pull = null; return; } // up or down: a scroll
+    if (dx > 0 || Math.abs(dx) < 1.5 * Math.abs(dy)) { pull = null; return; }
+    p.on = true;
+  }
+  const l = $("#list"); l.style.transition = "none"; l.style.transform = `translateX(${Math.min(0, dx)}px)`;
+});
+document.addEventListener("pointercancel", (ev) => { if (pull?.id === ev.pointerId) { if (pull.on) pullDrop("transform .18s ease-out"); pull = null; } });
+document.addEventListener("pointerup", (ev) => {
+  const p = pull;
+  if (!p || ev.pointerId !== p.id) return;
+  pull = null;
+  if (!p.on) return; // a tap, or a scroll
+  swiped = Date.now(); // the lift is not also a tap on the row under it
+  const task = lastChat.match(/^#t\/([^/]+)/)?.[1];
+  // Not far enough, or its task was closed since: back to its place.
+  if (ev.clientX - p.x > -60 || (task && !S.tasks.some((t) => t.id === decodeURIComponent(task)))) return pullDrop("transform .18s ease-out");
+  const l = $("#list"); l.style.transition = "transform .18s ease-out"; l.style.transform = "translateX(-100%)"; // put back as the chat is drawn (see render)
+  nav(lastChat);
+});
 setInterval(() => { if (!document.hidden) tick(); }, 4000);
 setInterval(() => { if (!document.hidden && S.term) { syncStream(); loadScreen(); } }, 1500);
 document.addEventListener("visibilitychange", () => { syncStream(); if (!document.hidden) tick(); });
