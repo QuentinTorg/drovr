@@ -35,6 +35,8 @@
   /* A chat's history slides sideways under the thumb to the next agent (see the swipe): the browser keeps the up and
      down scrolling and leaves sideways moves to the page; a code block that scrolls sideways still does, being its own scroller. */
   #chat { overflow-x:clip; position:relative; } #chat .scroll:has(> .msgs) { touch-action:pan-y pinch-zoom; will-change:transform; }
+  /* The task list leaves sideways moves to the page too: a pull from right to left goes back to the chat you were in. */
+  #list .scroll { touch-action:pan-y pinch-zoom; }
   .swipepane { z-index:1; overflow:hidden; background:var(--bg); pointer-events:none; will-change:transform; }
   .pill { padding:4px 10px; border-radius:999px; font-size:13px; color:var(--accent); }
   .pill:hover, .pill:active { background:var(--hover); }
@@ -2497,6 +2499,7 @@ function routed() {
   if (to !== S.boxAt) S.boxSeen = to ? keptText(to) : "";
   if (box && to && to !== S.boxAt) box.value = S.boxSeen;
   S.boxAt = to;
+  if (inChat(route())) lastChat = location.hash; // for the pull back from the list
   S.arrived = true; // for the cursor: see renderChat
   S.prDrawn = S.issueDrawn = S.fileDrawn = S.prShown = S.issueShown = null; if (!S.approve?.busy) S.approve = null; if (route()?.task && route().task !== ":shells") markSeen(route().task); S.attach.forEach((a) => URL.revokeObjectURL(a.url)); S.attach = []; S.chat = arrived(); S.screen = ""; S.err = null; S.chatHtml = null; S.term = route()?.task === ":shells"; render();
   // Somewhere else now: drawn even while the box has the keyboard, which only holds off the polls' redraws (a tap on
@@ -2626,7 +2629,23 @@ function swipeEnd(ev, cancelled) {
 document.addEventListener("pointerup", (ev) => swipeEnd(ev, false));
 document.addEventListener("pointercancel", (ev) => swipeEnd(ev, true));
 // The tap a swipe ends in is not one on the link or picture under the thumb.
-document.addEventListener("click", (ev) => { if (Date.now() - swiped < 350 && ev.target.closest?.("#chat .scroll")) { ev.preventDefault(); ev.stopPropagation(); } }, true);
+document.addEventListener("click", (ev) => { if (Date.now() - swiped < 350 && ev.target.closest?.("#chat .scroll, #list .scroll")) { ev.preventDefault(); ev.stopPropagation(); } }, true);
+// On a phone, where the list is the whole screen: a pull from right to left on it goes back to the chat you were last
+// in, at the agent you left it on. To glance at the list and come straight back; kept only while the page is open.
+let lastChat = null, pull = null;
+document.addEventListener("pointerdown", (ev) => {
+  pull = ev.pointerType === "touch" && window.innerWidth < 900 && !route() && lastChat && ev.target.closest?.("#list .scroll") ? { id: ev.pointerId, x: ev.clientX, y: ev.clientY } : null;
+});
+document.addEventListener("pointercancel", () => { pull = null; });
+document.addEventListener("pointerup", (ev) => {
+  const p = pull, dx = ev.clientX - p?.x, dy = ev.clientY - p?.y;
+  pull = null;
+  if (!p || ev.pointerId !== p.id || dx > -60 || Math.abs(dx) < 1.5 * Math.abs(dy)) return; // a tap, a scroll, or the other way
+  const task = lastChat.match(/^#t\/([^/]+)/)?.[1];
+  if (task && !S.tasks.some((t) => t.id === decodeURIComponent(task))) return; // closed since
+  swiped = Date.now(); // the lift is not also a tap on the row under it
+  nav(lastChat);
+});
 setInterval(() => { if (!document.hidden) tick(); }, 4000);
 setInterval(() => { if (!document.hidden && S.term) { syncStream(); loadScreen(); } }, 1500);
 document.addEventListener("visibilitychange", () => { syncStream(); if (!document.hidden) tick(); });
