@@ -631,6 +631,22 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(200, {"held": True})
                 err, _ = send(to, text)
                 return self.reply(200, {"ok": True}) if not err else self.reply(400, {"error": err})
+            if path == "/api/wake":
+                # A message to an agent that has ended (its task parked, say): it is brought back in its session, and
+                # gets the message once it is up, as one written while it worked would. The task stays parked.
+                t, role, text = task(str(body.get("task"))), str(body.get("role") or ""), str(body.get("text") or "").strip()
+                if not t or not text or not any(a["role"] == role for a in t["agents"]):
+                    return self.reply(400, {"error": "no such agent, or nothing to send"})
+                up = lambda t: next((a["terminal"] for a in (t or {}).get("agents", []) if a["role"] == role and not a.get("ended")), None)
+                to, err = up(t), ""
+                if not to:  # not if it is back already (a second message, or another page woke it)
+                    _, _, err = run(DROVR, "resume", "--role", role, "--keep-parked", "--", t["id"], timeout=180)
+                    to = up(task(t["id"]))
+                if not to:
+                    return self.reply(400, {"error": err or f"its {role} did not come back"})
+                with held_lock:
+                    held.setdefault(to, []).append({"text": text, "tried": False})
+                return self.reply(200, {"held": True})
             if path == "/api/held":  # send now, or drop
                 to = self.target(body.get("task"), body.get("to"))
                 with held_lock:

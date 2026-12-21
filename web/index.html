@@ -541,7 +541,7 @@ function taskRow(t, showRepo) {
           doing === first[0] ? `<span class="spin"></span> ${{ resume: "Resuming…", continue: "Continuing…" }[doing]}` : first[1]}</button>
           ${first[0] !== "chat" ? `<button class="btn" data-act="chat" data-task="${esc(t.id)}">Chat</button>` : ""}</div>
         <div class="tiers"><span>${sw("review", "auto review")}${sw("merge", "may merge")}</span>
-          <span class="quiet">${away.length ? `<button data-act="resume" data-task="${esc(t.id)}" ${off}>${doing === "resume" ? "Resuming…" : `resume ${away.length > 1 ? `${away.length} agents` : esc(away[0].role)}`}</button>` : ""}<button data-act="pin" data-off="${t.pinned ? 1 : ""}" data-task="${esc(t.id)}" ${off}>${t.pinned ? "unpin" : "pin"}</button>${live && t.mark !== "parked" ? `<button data-act="park" data-task="${esc(t.id)}" ${off}>${doing === "park" ? "parking…" : "park"}</button>` : ""}${S.confirm?.task !== t.id ? `<button class="bad" data-act="close?" data-task="${esc(t.id)}">close…</button>`
+          <span class="quiet">${away.length ? `<button data-act="resume" data-task="${esc(t.id)}" ${off}>${doing === "resume" ? "Resuming…" : `resume ${away.length > 1 ? `${away.length} agents` : esc(away[0].role)}`}</button>` : ""}<button data-act="pin" data-off="${t.pinned ? 1 : ""}" data-task="${esc(t.id)}" ${off}>${t.pinned ? "unpin" : "pin"}</button>${live /* also a parked task's agents that a message woke: parking ends them again */ ? `<button data-act="park" data-task="${esc(t.id)}" ${off}>${doing === "park" ? "parking…" : "park"}</button>` : ""}${S.confirm?.task !== t.id ? `<button class="bad" data-act="close?" data-task="${esc(t.id)}">close…</button>`
             : S.confirm.checking ? `<button class="bad" disabled>checking…</button>` : "" /* the question below has taken its place */}</span></div>`;
       })()}
       ${S.confirm?.task === t.id && !S.confirm.checking ? `<div class="confirm">${esc(S.confirm.text)}
@@ -630,8 +630,9 @@ function chatAgents(r) {
   return t ? [...t.agents.filter((a) => !a.ended), { role: "orchestrator", terminal: "drovr-orchestrator", state: S.orch.state }] : [];
 }
 
-// The tabs a chat shows: those you can write to, and a task's ended agents too (parked, or not back after a restart),
-// whose chats are still there to read. An ended one whose role a live agent has is that agent's tab.
+// The tabs a chat shows: its running agents, and a task's ended ones too (parked, or not back after a restart). Their
+// chats are still there to read, and a message to one brings it back to take it (see wakes). An ended one whose role a
+// running agent has is that agent's tab.
 const defaultTab = (tabs) => tabs.find((a) => a.role === "author" && !a.ended) ?? tabs.find((a) => !a.ended && a.terminal !== "drovr-orchestrator")
   ?? tabs.find((a) => a.role === "author") ?? tabs[0];
 function chatTabs(r) {
@@ -640,10 +641,14 @@ function chatTabs(r) {
   const has = new Set(live.map((a) => a.role)), tabs = [];
   for (const a of t.agents) {
     if (!a.ended) tabs.push(a);
-    else if (!has.has(a.role)) { has.add(a.role); tabs.push({ role: a.role, ended: true, away: !!a.away }); }
+    else if (!has.has(a.role)) { has.add(a.role); tabs.push({ role: a.role, ended: true }); }
   }
   return [...tabs, live[live.length - 1]];
 }
+
+// An ended agent's tab as something to send to: the message goes to its role, and the computer brings the agent back,
+// in its session, to get it. A parked task stays parked: that is where you keep it, not a bar on writing to it.
+const wakes = (r, role) => (chatTabs(r).some((a) => a.role === role && a.ended) ? { role, wake: true, terminal: `wake:${r.task}:${role}` } : null);
 
 // The tab a chat shows: the one in the address, else the author, else the first agent: of those that can be written
 // to, and of the ended ones only when the task has no other (a parked task opens on its author's chat). Everything that acts on
@@ -1136,7 +1141,7 @@ function historyHtml(r, role, turns) {
   // Messages on their way (see the outbox): shown at once where they will land, and one that failed says so, with
   // the ways on from there.
   // In any chat that shows that terminal: the orchestrator's is reached from every task.
-  const going = S.outbox.filter((o) => agent && o.to === agent.terminal && (o.task === r.task || agent.role === "orchestrator")).map(outHtml).join("");
+  const going = S.outbox.filter((o) => (agent && o.to === agent.terminal && (o.task === r.task || agent.role === "orchestrator")) || (o.wake && o.role === role && o.task === r.task)).map(outHtml).join("");
   return bubbles + held + going;
 }
 // Beside an agent's name: a spinner while it works, a mark when it is stuck, nothing once it is done or idle.
@@ -1239,14 +1244,13 @@ function renderChat(leave = false) {
     : `<div class="scroll"><div class="msgs">${history}</div></div>
     ${agent?.state === "blocked" ? askCard(S.screen) : ""}
     ${S.err ? `<div class="err">${esc(S.err)}</div>` : ""}
-    ${S.actErr && !agent ? `<div class="err">${esc(S.actErr)}</div>` : "" /* what Resume here was refused for: the list, where it is also said, may be out of sight */}
     ${agent && S.models[modelKey(r, agent)]?.said ? `<div class="err">${esc(S.models[modelKey(r, agent)].said)}</div>` : ""}
     ${agent?.state === "working" ? workingStrip(role, agent) : ""}
     <div class="compose">
 
       <form id="sendform">
         ${S.attach.length ? `<div class="atts">${S.attach.map((a, i) => `<span class="att ${a.path ? "" : "up"}"><img alt="" src="${a.url}"><button type="button" data-act="unattach" data-i="${i}" aria-label="remove">×</button></span>`).join("")}</div>` : ""}
-        <div class="boxwrap"><textarea id="box" rows="1" placeholder="Message" ${agent ? "" : "disabled"}></textarea></div>
+        <div class="boxwrap"><textarea id="box" rows="1" placeholder="Message" ${agent || wakes(r, role) ? "" : "disabled"}></textarea></div>
         <div class="sendrow">
         <span class="attachers"><button type="button" class="attach" data-act="att-pick" aria-label="add a photo or file" ${agent ? "" : "disabled"}><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.8"/><path d="M21 16l-5.5-5.5L5 20"/></svg></button></span>
         ${modelPick(r, agent)}
@@ -1258,9 +1262,7 @@ function renderChat(leave = false) {
             ? `${sendBtn("send", "wait", "Queue", ` title="send it when its turn ends"`)}${sendBtn("btn", "now", "Now", ` title="interrupt its turn with this now" style="padding:9px 12px"`)}`
             : `${sendBtn("btn", "wait", "Queue", ` title="send it when its turn ends" style="padding:9px 12px"`)}${sendBtn("send", "now", "Send")}`)
           // An ended agent's chat is only read: what there is to do is bring it back.
-          // Resume only where resuming the task brings this one back: a parked task's, or one that parking or a restart ended.
-          : ((gone) => gone && (t?.mark === "parked" || gone.away))(agents.find((a) => a.role === role && a.ended)) ? `<button class="send" type="button" data-act="resume" data-task="${esc(r.task)}" ${S.doing[r.task] ? "disabled" : ""}>${S.doing[r.task]?.verb === "resume" ? "Resuming…" : "Resume"}</button>`
-          : sendBtn("send", "", "Send", agent ? "" : " disabled")}</div></form>
+          : sendBtn("send", "", "Send", agent || wakes(r, role) ? "" : " disabled")}</div></form>
     </div>`}`;
   // The page looks again every few seconds. Only what changed is drawn, into the chat that is there. The history's
   // own scroller stays, with the messages that are as they were: a fresh one would start at the top, and end the scroll
@@ -2361,7 +2363,9 @@ async function lane(to) {
       text = [text.trim(), ...rest].filter(Boolean).join("\n");
       // Yours that its chat shows before this goes: its own will be another (see landed).
       o.had = new Set(yours(S.chats[sentIn(o)] ?? []).map((x) => x.id));
-      const went = await api("/api/send", { task: o.task === "orchestrator" ? null : o.task, to: o.to, text, hold: o.hold });
+      // To an ended agent: the computer brings it back and keeps the message for it until it is up.
+      const went = o.wake ? await api("/api/wake", { task: o.task, role: o.role, text })
+        : await api("/api/send", { task: o.task === "orchestrator" ? null : o.task, to: o.to, text, hold: o.hold });
       o.atts.forEach((a) => URL.revokeObjectURL(a.url));
       o.state = "sent"; o.at = Date.now();
       // Its words, around its images if it has any, to know it by in the log (see landed).
@@ -2406,13 +2410,13 @@ document.addEventListener("submit", async (ev) => {
     const hold = ev.submitter?.value, at = S.boxAt;
     const { text, left } = await boxText(true);
     const typed = text.trim(), atts = left ? [] : [...S.attach];
-    const agent = chatAgents(r).find((a) => a.role === shownRole(r));
+    const agent = chatAgents(r).find((a) => a.role === shownRole(r)) ?? wakes(r, shownRole(r));
     if ((!typed && !atts.length) || !agent) return;
     let shown = typed;
     for (const a of atts) shown = shown.replace(a.mark, "[image]");
     // The plain Send (shown while the agent was idle) has no value: it follows the default, as Enter does. The
     // buttons are drawn when typing starts, so the agent may be working by the time it is tapped.
-    S.outbox.push({ id: ++outId, task: r.task, role: agent.role, to: agent.terminal, typed, atts, shown: shown || `${atts.length} image${atts.length > 1 ? "s" : ""}`,
+    S.outbox.push({ id: ++outId, task: r.task, role: agent.role, to: agent.terminal, wake: !!agent.wake, typed, atts, shown: shown || `${atts.length} image${atts.length > 1 ? "s" : ""}`,
       hold: hold ? hold === "wait" : agent.role === "orchestrator", state: "going" });
     const box = $("#box");
     // A phone's keyboard goes, for the chat to be read; at a real keyboard you go on typing, also after a click on Send.
