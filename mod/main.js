@@ -2639,7 +2639,7 @@ export default class Tasks extends View {
         const readScreen = this.to && (this.state(this.to) === "blocked" || !this.screen || this.screenFor !== this.to || Date.now() - (this.screenAt ?? 0) > 60000);
         const readFor = this.to;
         const [chat, ls, screen] = await Promise.all([
-          exec("drovr", ["chat", ...(orchChat ? ["--orchestrator"] : [id]), "--json", "--last", "30"], { on, timeout: 15000 }),
+          exec("drovr", ["chat", ...(orchChat ? ["--orchestrator"] : [id]), "--json", "--last", "40"], { on, timeout: 15000 }),
           orch || fresh ? null : exec("drovr", ["ls", "--json"], { on, timeout: 10000 }),
           readScreen ? exec("hc", ["read", readFor, "--lines", "40"], { on, timeout: 10000 }) : null]);
         if (screen?.code === 0) { this.screen = screen.stdout; this.screenAt = Date.now(); this.screenFor = readFor; }
@@ -3191,7 +3191,7 @@ export default class Tasks extends View {
     const keys = {};
     const keyOf = (m) => { const k = `${m.ts}|${m.kind}|${m.from ?? m.role ?? ""}`; keys[k] = (keys[k] ?? 0) + 1; return `${k}|${keys[k]}`; };
     const itemKeys = items.map(keyOf); // once: keyOf counts repeats as it goes
-    // The chat is its newest 30 turns: each new turn takes the oldest off the top, and what you read further up would
+    // The chat is its newest 40 turns: each new turn takes the oldest off the top, and what you read further up would
     // move up by that turn's height. Its height stays as empty space above the first message (see the list), so
     // nothing moves, until you are back at the end. Per chat; and gone with the heights it was measured in.
     const had = this.keysWas;
@@ -3319,7 +3319,7 @@ export default class Tasks extends View {
         .children((this.mirror?.to === this.to ? this.mirror.lines : ["…"]).map((l, i) => div().id(`term-${i}`).flex_none().whitespace_nowrap().child(l || " ")))))
       .when(!this.termView(), (el) => el.child(div().id("view-body").flex_1().min_h(0).px(sz(12)).pt(this.topPad ?? 0).overflow_y_scrollbar().text_size(sz(13))
         .track_scroll(this.scroll)
-        // Each message keyed by what it is, not where it sits: the chat is the last 30 turns, so a new turn shifts
+        // Each message keyed by what it is, not where it sits: the chat is the last 40 turns, so a new turn shifts
         // every position, and position keys made every message lay out again, jumping the scroll up.
         // Each in a box that notes its height, for keepBottom and for the boxes of those not drawn (see drawnNow).
         // (an ask's space above is padding on that box, not a margin on the ask, so the box's height includes it).

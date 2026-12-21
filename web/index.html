@@ -1079,8 +1079,9 @@ function historyHtml(r, role, turns) {
     const you = m.kind === "to" && m.from === "person";
     const head = m.kind === "to" ? `${you ? "you" : m.from} → ${m.to}` : m.from;
     // What the page put in front of a message to the orchestrator shows as the same ▸ task chip as the box.
-    const about = m.kind === "to" && m.to === "orchestrator" ? m.text.match(/^About task (\S+) \([^)]*\): ([\s\S]*)$/) : null;
-    if (about) m = { ...m, text: about[2], about: about[1] };
+    // By the task's name, as the box and the desktop panel have it; a name may hold a ")" of its own.
+    const about = m.kind === "to" && m.to === "orchestrator" ? m.text.match(/^About task (\S+) \((.*?)\): ([\s\S]*)$/) : null;
+    if (about) m = { ...m, text: about[3], about: about[2] || about[1] };
     return `<div class="who ${you ? "mine" : ""}"><b>${esc(head)}</b> ${time(m.ts)}</div>
       <div class="bub ${m.kind === "reply" ? "reply" : ""} ${you ? "mine" : ""}" ${id}>${m.about ? `<div class="about" style="padding:0 0 2px">▸ ${esc(m.about)}</div>` : ""}${md(m.text, t?.prs, t?.id)}</div>`;
   }).join("");
