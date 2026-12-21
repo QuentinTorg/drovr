@@ -32,6 +32,7 @@ const tabOnScreen = () => {
 const tabHidden = (tab) => !!tab && !!tabOnScreen() && tabOnScreen() !== tab;
 
 const SETTLE = 400; // ms a chat message is drawn before its measured height is trusted (see heightsNow)
+const PICTURES = new Map(); // by file name under drovr-pictures: "asked", "here" or "none" (see pictures); for as long as the app runs
 const DOING = { resume: "Resuming…", continue: "Continuing…", park: "parking…", close: "closing…" }; // a button under way
 const EVERY = 4000; // ms between looks; reading the records costs no model call
 // The first sentence: what a glance shows. The whole ask is on hover and in `drovr show`.
@@ -3028,6 +3029,31 @@ export default class Tasks extends View {
     return div().id(id).py(4).child(image(`drovr-diagrams/${name}.svg`).w(d.w * k).h(d.h * k));
   }
 
+  // The pictures a message names by path (one you attached, a screenshot an agent made), small, under its text, as the
+  // page shows them. A mod can only show an image from under Herdr's folder, so each is copied there once from the
+  // agent's machine (copies over a month old are cleared out); one that isn't there, or isn't a picture, shows nothing. Only plain absolute paths, which also
+  // makes them safe to hand to a shell.
+  pictures(id, text, sz, cx) {
+    const on = this.view.on ?? "", fnv = (s, h) => { for (let k = 0; k < s.length; k++) h = Math.imul(h ^ s.charCodeAt(k), 16777619) >>> 0; return h.toString(16).padStart(8, "0"); };
+    const paths = [...new Set([...String(text ?? "").matchAll(/(?<![\w@%+=:,.\/~-])\/[\w@%+=:,.\/-]+\.(?:png|jpe?g|gif|webp)\b/gi)].map((m) => m[0]))].slice(0, 6);
+    const shown = paths.map((path) => {
+      const key = `${on}|${path}`, name = `${fnv(key, 2166136261)}${fnv(key, 3735928559)}${path.slice(path.lastIndexOf(".")).toLowerCase()}`;
+      const d = PICTURES.get(name);
+      if (!d && !checking()) {
+        PICTURES.set(name, "asked"); // once; the answer comes back below
+        cx.spawn(async (cx) => {
+          const r = await exec("sh", ["-c", 'mkdir -p "$1" && find "$1" -type f -mtime +30 -delete 2>/dev/null; f="$1/$2" && { [ -s "$f" ] || { hc exec ${3:+--on "$3"} "head -c 15000000 \'$4\'" > "$f.part" 2>/dev/null && [ -s "$f.part" ] && mv "$f.part" "$f" || { rm -f "$f.part"; exit 1; }; }; }',
+            "sh", `${appHome()}/drovr-pictures`, name, on, path], { timeout: 60000 }).catch(() => ({ code: 1 }));
+          PICTURES.set(name, r.code === 0 ? "here" : "none");
+          if (r.code === 0) cx.notify();
+        });
+      }
+      return d === "here" ? name : null;
+    }).filter(Boolean);
+    return shown.length ? h_flex().id(id).pt(sz(6)).gap(sz(6)).flex_wrap()
+      .children(shown.map((name) => image(`drovr-pictures/${name}`).h(sz(140)).max_w(sz(360)).rounded(3))) : null;
+  }
+
   // The chat's width changed: your place in it is kept. At the end, the end, exactly. Further up, by the messages that
   // were at the window's edges (the scroll can only reveal a message, not take an offset): see below.
   keepBottom(width, cx) {
@@ -3130,7 +3156,8 @@ export default class Tasks extends View {
       (url, cx) => (SHOWN_LINK(url) ? this.showPR(url.replace(/\/$/, ""), cx) : openLink(url, cx, this.view.on ?? null, this.task?.prs)));
     // A Mermaid diagram (a ```mermaid block) drawn as a picture between the text around it (see diagram). Code blocks
     // are found in order, as the page does, so one quoted inside another block stays text.
-    const md = (i, text) => {
+    const md = (i, text) => { const pics = this.pictures(`msg-${i}-pics`, text, sz, cx); return pics ? v_flex().child(mdText(i, text)).child(pics) : mdText(i, text); };
+    const mdText = (i, text) => {
       const s = String(text ?? ""), parts = [];
       let at = 0;
       for (const f of s.matchAll(/^```([^\n`]*)\n([\s\S]*?)\n```[ \t]*$/gm)) {
