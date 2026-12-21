@@ -2655,8 +2655,9 @@ document.addEventListener("pointercancel", (ev) => swipeEnd(ev, true));
 document.addEventListener("click", (ev) => { if (Date.now() - swiped < 350 && ev.target.closest?.("#chat .scroll, #list .scroll")) { ev.preventDefault(); ev.stopPropagation(); } }, true);
 // On a phone, where the list is the whole screen: a pull from right to left on it goes back to the chat you were last
 // in, at the agent you left it on. To glance at the list and come straight back; kept only while the page is open.
-let lastChat = null, pull = null;
+let lastChat = inChat(route()) ? location.hash : null, pull = null; // a page opened on a chat has that one to go back to
 document.addEventListener("pointerdown", (ev) => {
+  if (pull?.on) { pull = null; pullDrop("transform .18s ease-out"); return; } // another finger: let go of it, back in its place
   pull = ev.pointerType === "touch" && window.innerWidth < 900 && !route() && lastChat && ev.target.closest?.("#list .scroll") ? { id: ev.pointerId, x: ev.clientX, y: ev.clientY } : null;
 });
 // The list follows the thumb, then leaves that way as the chat comes in; let go early, it goes back to its place.
