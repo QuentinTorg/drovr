@@ -14,7 +14,7 @@ Past two or three Codex or Claude Code sessions, your job turns into checking on
 
 ## Your first task
 
-You need Linux, Python 3, git, the [Herdr app](https://herdr.dev/download/) (it runs the agents' terminals and shows the task list) and [Codex](https://github.com/openai/codex) or [Claude Code](https://code.claude.com/docs), signed in. With [`gh`](https://cli.github.com) signed in too, drovr also tracks each task's pull requests.
+You need Linux, Python 3.10 or later, git, the [Herdr app](https://herdr.dev/download/) (it runs the agents' terminals and shows the task list) and [Codex](https://github.com/openai/codex) or [Claude Code](https://code.claude.com/docs), signed in. With [`gh`](https://cli.github.com) signed in too, drovr also tracks each task's pull requests.
 
 **1. Install.** Open the Herdr app once, then:
 
@@ -39,8 +39,7 @@ drovr set summary claude
 
 ```sh
 drovr orchestrator
-cd ~/code/your-repo
-drovr new "First look" \
+cd ~/code/your-repo && drovr new "First look" \
   "Suggest one small improvement to this repo. Ask me before changing anything."
 ```
 
