@@ -134,7 +134,7 @@ def allowed():
                  "whose base is the repo's default branch, and only once its review has passed and its checks, if the repo has any, pass. "
                  "Do not delete branches. In a stack, merge the bottom one; then have the author point the next pull request at the "
                  "default branch, rebase it so it no longer carries the merged commits, resolve any conflicts and push. It is then "
-                 "reviewed and merged in turn.",
+                 "merged in turn, and reviewed again first only if conflicts made the author change it.",
     }
 
 
