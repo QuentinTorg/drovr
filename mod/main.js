@@ -1575,6 +1575,7 @@ export default class Tasks extends View {
   }
 
   render(cx) {
+    this.selDrawn = false; // set by the text that holds the selection, if it is drawn this time (see picks)
     asked = {};
     if (this.view) return this.renderView(cx);
     if (this.footer) return this.renderFooter();
@@ -2933,13 +2934,15 @@ export default class Tasks extends View {
   // drawn). A text of more than 4 KB is then laid out again a few frames late: its box shrank to a line and grew
   // back, moving everything under it, and at the end of a chat leaving the view that far above the end.
   ctrlLinks(id, view, open, browser = openUrl) {
+    if (this.sel?.id === id) this.selDrawn = true; // see picks
     return div().id(`${id}-links`).on_mouse_down("left", (e) => { this.ctrlAt = withCtrl(e) ? Date.now() : 0; })
       .on_mouse_down("middle", () => { this.ctrlAt = Date.now(); })
       // What is selected in it, kept for copyPicked: Herdr reports a selection once it settles, and its clearing.
       .child(view.on_selection_change((s, cx) => {
         const was = !!this.picks();
         if (s?.text) this.sel = { id, text: s.text, to: this.to }; // of that agent's chat: gone with it
-        else if (this.sel?.id === id) this.sel = null;
+        // Cleared: kept a moment longer, as a press on the Copy button may be what cleared it.
+        else if (this.sel?.id === id && !this.sel.goneAt) { this.sel.goneAt = Date.now(); cx.timer.after(600, (cx) => cx.notify()); }
         if (was !== !!this.picks()) cx.notify(); // the copy button comes and goes
       }).on_link_click((url, cx) => {
         if (Date.now() - (this.ctrlAt ?? 0) < 2000) { this.ctrlAt = 0; browser(url, cx); } else open(url, cx);
@@ -2948,7 +2951,12 @@ export default class Tasks extends View {
 
   // The text selected in the chat, onto the clipboard. Done here and not left to the text's own Ctrl+C: selecting
   // doesn't reliably give the text the keyboard (the message box may keep it), and then that key copied nothing.
-  picks() { return this.sel && this.sel.to === this.to ? this.sel.text : ""; }
+  // Only while its text is still drawn: one scrolled far off, or behind the Terminal view, is not what Copy would
+  // be read as meaning.
+  picks() {
+    const s = this.sel;
+    return s && s.to === this.to && this.selDrawn && !(s.goneAt && Date.now() - s.goneAt > 500) ? s.text : "";
+  }
   copyPicked(cx) {
     if (!this.picks()) return false;
     cx.write_to_clipboard(this.picks());
@@ -3314,7 +3322,7 @@ export default class Tasks extends View {
         // Copy, by the usual key or a terminal's, takes the chat's selection unless text is selected in the box itself.
         if (["ctrl-c", "ctrl-shift-c", "ctrl-insert", "cmd-c"].includes(e.keystroke) && this.picks()) {
           const r = this.input.selected_range();
-          if (r.start === r.end && this.copyPicked(cx)) { cx.stop_propagation(); return; }
+          if (!(this.typing && r.start !== r.end) && this.copyPicked(cx)) { cx.stop_propagation(); return; }
         }
         if (this.typing || !e.key_char || e.key_char.length !== 1 || e.key_char < " "
           || e.modifiers.control || e.modifiers.alt || e.modifiers.platform) return;
