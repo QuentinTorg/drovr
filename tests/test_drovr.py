@@ -199,10 +199,11 @@ class Held(Case):
 
     def test_show_says_a_task_is_held_and_continue_refuses_ended_agents(self):
         self.task(status={"ask": "Subtle or bold?", "next": "you", "summary": "s", "updated": "t", "flagged": True})
-        self.assertIn("held for the person", self.drovr("show", "a")[1])
+        self.assertIn("drovr continue a", self.drovr("show", "a")[1])
         self.task(status={"ask": "The reviewer ended; decide what next", "next": "you", "summary": "s", "updated": "t", "flagged": True})
+        self.assertNotIn("drovr continue", self.drovr("show", "a")[1])
         code, _, err = self.drovr("continue", "a")
-        self.assertEqual((code, err), (1, "drovr: 'a' is not held on a question or a check-in; there is nothing to let go of"))
+        self.assertEqual((code, err), (1, "drovr: nothing to let go of on 'a': its agents ended: resume it, or close it"))
         self.task(status={"ask": "Send it to review", "next": "orchestrator", "summary": "s", "updated": "t"})
         self.assertNotIn("held for the person", self.drovr("show", "a")[1])
         self.assertEqual(self.drovr("continue", "a")[0], 1)

@@ -1357,6 +1357,9 @@ def next_status(task, turns, states="", final=True, force=False):
         parts.append("PREVIOUS STATUS (update it; drop what no longer holds): " + json.dumps(
             {k: KEPT.sub("", prev[k]) if k == "summary" and k in prev else prev.get(k, [] if k == "reviews" else "")
              for k in ("ask", "next", "summary", "reviews")}))
+    if prev.get("released"):  # see cmd_continue
+        parts.append(f"THE PERSON HAS SINCE DEALT WITH THE PREVIOUS ASK ({json.dumps(prev['released'])}), in words to the orchestrator "
+                     "that are not in this chat: it is no longer waiting on them. Say what has to happen now apart from it.")
     if states:
         parts.append("AGENTS RIGHT NOW: " + states)
     if task.get("prs"):  # from GitHub, so a merge the chat never mentions is still known
@@ -1443,7 +1446,8 @@ def refresh(task_id, settle, tries=2, force=False):
     # back are what the switch is for, and push no plan of the orchestrator's into the conversation.
     loop = "review" in (task.get("allow") or []) and status.get("step") == "review"
     held_loop = status["next"] == "orchestrator" and last == "person" and loop  # woken for the hand-off alone
-    if status["next"] == "orchestrator" and last == "person" and not loop:
+    # Nor while they have just told the orchestrator to carry on (cmd_continue): that is them handing it the step.
+    if status["next"] == "orchestrator" and last == "person" and not loop and not (task.get("status") or {}).get("released"):
         status["next"] = "you"
 
     def apply(t):
@@ -1492,6 +1496,11 @@ def cmd_status(a):
         sys.exit(f"drovr: status for '{a.task}' failed: {msg}")
 
 
+def releasable(status):
+    """A flag `drovr continue` lets go of: a question or a check-in. Not agents that ended, nor a task that looks finished."""
+    return bool(status.get("flagged")) and ENDED not in status.get("ask", "") and status.get("ask") != CLOSE_IT
+
+
 def cmd_continue(a):
     """The person says carry on: let go of the flag, start the count of steps without them again, and look now.
 
@@ -1499,12 +1508,16 @@ def cmd_continue(a):
     and without this the flag stayed, so every later step waited on a question they took as dealt with. Not for
     agents that ended or a task that looks finished: carrying on is not an answer to those."""
     s = load(a.task).get("status") or {}
-    if not s.get("flagged") or ENDED in s.get("ask", "") or s.get("ask") == CLOSE_IT:
-        sys.exit(f"drovr: '{a.task}' is not held on a question or a check-in; there is nothing to let go of")
+    if not releasable(s):
+        why = ("its agents ended: resume it, or close it" if ENDED in s.get("ask", "") else "it looks finished: close it, or give it new work"
+               if s.get("ask") == CLOSE_IT else "it is not held on a question or a check-in")
+        sys.exit(f"drovr: nothing to let go of on '{a.task}': {why}")
 
     def change(t):
         if t.get("status"):
-            t["status"].update(flagged=False)
+            # What they dealt with, for the reading that follows: their answer went to the orchestrator, so the
+            # task's chat alone would have the same question asked again (see next_status and refresh).
+            t["status"].update(flagged=False, released=t["status"].get("ask", ""))
         t["unseen"] = 0
     update(a.task, change)
     subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "status", a.task, "--force"],
@@ -2682,7 +2695,8 @@ def cmd_show(a):
     if s:
         print(f"next: {s['next']}   updated: {s['updated']}\n\n{s['summary']}")
         if s.get("flagged") and s["next"] == "you":  # said, so "why has this stopped?" gets the true answer
-            print(f"\nheld for the person: no step of this task is handed on until they answer. If they have, to you or by telling you to carry on: `drovr continue {t['id']}`")
+            print("\nheld for the person: no step of this task is handed on until they answer."
+                  + (f" If they have, to you or by telling you to carry on: `drovr continue {t['id']}`" if releasable(s) else ""))
     if t.get("error"):
         print(f"\nstatus could not be refreshed: {t['error']}")
     for p in t.get("prs") or []:
