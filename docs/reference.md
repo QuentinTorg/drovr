@@ -35,7 +35,7 @@ drovr close <task>   # agents, worktree, record; refuses if work would be lost
 
 ## The Herdr panel
 
-`./install` puts `drovr` on your PATH and, if the [Herdr app](https://herdr.dev) has been opened once, adds a layout named `drovr`. Run it again after updating drovr, and on each computer you open the app on.
+`./install` links `drovr` into `~/.local/bin`, which has to be on your PATH, and, if the [Herdr app](https://herdr.dev) has been opened once, adds a layout named `drovr`. Run it again after updating drovr, and on each computer you open the app on.
 
 - **The sidebar** is the task list: by status (needs you, ready to merge, in progress, done; a task with news you haven't opened is bold) or by repo, with a switch at the top. Parked tasks are folded below. Click a task to open its tab on its chat, and again (or Orchestrator) for the orchestrator's. Each repo is a space and each task a tab.
 - **The chat** shows the agents' turns as messages, with one box that sends a whole message to the agent you pick.
