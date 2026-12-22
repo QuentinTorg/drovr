@@ -4,23 +4,28 @@
 
 Run more than a couple of coding agents and you become their manager: starting sessions, checking who's stuck, carrying review comments back and forth. drovr hands that job to an orchestrator. You talk to it in plain words. It starts Claude Code and Codex agents on your tasks, has their work reviewed and fixed, and notifies you when something needs an answer or is ready to merge.
 
-![A recording in five steps. Someone tells the orchestrator two things to do. It starts an agent for each. One asks a question and gets a short answer in the chat. The other is reviewed and fixed without them. A notification says it is ready to merge, and opening it shows the reviewer's findings already dealt with.](docs/demo.gif)
+![Someone asks the orchestrator to fix a rounding bug in one repo and add paging to another. An agent starts on each. A reviewer finds problems and the author fixes them. The task shows as ready to merge; its pull request opens beside the chat, already reviewed, and they merge it there.](docs/demo.gif)
 
-<sub>Real agents in two small repos, with the waiting cut out. The reviewer caught two real problems on its own.</sub>
+<sub>Real agents at work in two demo repos, with the waiting cut out. The pointer, zoom and labels are added, and GitHub's side is simulated.</sub>
 
 ## Why you'll want it
 
-- **One conversation runs everything.** "Fix the rounding bug in shop, and page the user list in api" becomes two agents working side by side, each in its own git worktree.
+- **One conversation runs everything.** "Fix the rounding bug in shop. Add paging to api." becomes two agents working side by side, each in its own git worktree.
 - **Reviews happen without you.** A second agent reviews the work, the author fixes what it finds, and they repeat until nothing is left. You see it once it's worth your time.
 - **Claude Code and Codex, one chat.** The same clean window for both: what was said, without the wall of tool output. Mix them on one task, switch models mid-conversation, or open the real terminal with a click. Support for more agents is planned.
 - **You only hear what matters.** Each task shows one line saying what it needs. You get a notification when it needs you or is done, not every time an agent stops.
-- **Pull requests beside the chat.** See checks, read the diff, approve and merge without leaving the window.
+
+## Pull requests, without the browser tab
+
+![A pull request open beside the chat with the agent that wrote it: checks passed, the reviewer agent passed it, a merge button, and the diff below.](docs/pull-request.png)
+
+Click a task's pull request and it opens next to the agent that wrote it. See the checks and what the reviewer agent decided, read the diff, ask for a change in the chat, then approve or merge.
 
 ## Your whole setup, from your phone
 
-![Three phone screens: the task list with one task that needs you and one ready to merge, a Claude Code agent's question with options to tap, and a Codex agent's chat showing review findings being fixed.](docs/phone.png)
+![Three phone screens: an agent's question with answers to tap, a pull request with a merge button, and its diff.](docs/phone.png)
 
-Walk away from your desk and keep going. drovr has a page for your phone with the same tasks and chats as the desktop. Talk to the orchestrator, tap an answer, send a photo, read a diff, merge, or watch a live terminal.
+Walk away from your desk and keep going. drovr has a page for your phone with the same tasks and chats as the desktop. Talk to the orchestrator, tap an answer, send a photo, review and merge a pull request, or watch a live terminal.
 
 It comes straight from your computer over [Tailscale](https://tailscale.com), and answers only your own Tailscale account. There is no drovr account and no drovr server in between.
 
@@ -32,7 +37,7 @@ Connect your other computers over SSH, with drovr on each, and their tasks join 
 
 You need Linux, Python 3.10 or later, git, and:
 
-- the [Herdr app](https://herdr.dev/download/), which drovr's window lives in. Install it and open it once.
+- the [Herdr app](https://herdr.dev/download/), the desktop app drovr is built on. It keeps your agents running in the background when you close the window. Install it and open it once.
 - [Claude Code](https://code.claude.com/docs) or [Codex](https://github.com/openai/codex), signed in. Either is enough; both is better.
 - [`gh`](https://cli.github.com), signed in, for pull requests.
 
