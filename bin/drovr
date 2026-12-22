@@ -86,6 +86,7 @@ CLAUDE = ["env", "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1", "CLAUDE_CODE_ENABLE_PR
           "--settings", json.dumps({"spinnerTipsEnabled": False, "awaySummaryEnabled": False})]
 
 ENDED = " ended; decide what next"  # how the flag for agents that ended reads
+CLOSE_IT = "Its pull requests are all merged or closed; close it?"  # and the one for a task that looks finished
 CHECKIN = " steps without you; continue?"  # and the check-in after that many steps
 NO_AGENT = "Orchestrator's step reached no agent: "  # a step that went nowhere, until the task's status is read again
 
@@ -1417,7 +1418,7 @@ def refresh(task_id, settle, tries=2, force=False):
         update(task_id, quiet)
         return
 
-    heard = status.pop("heard") or told_orchestrator(task)
+    heard = status.pop("heard")
     status["seen"] = seen
     # An agent can only be "next" while it is working. If it is idle, someone has to prompt it,
     # and that is a step for the orchestrator (which hands it back if the guidance does not cover it).
@@ -1452,13 +1453,13 @@ def refresh(task_id, settle, tries=2, force=False):
         if prev.get("flagged") and not heard:  # a flag holds until the person has said something
             if ENDED in prev["ask"]:
                 status["before"] = dict(status)  # the newest reading, put back when the agents are resumed
-            status.update(next="you", ask=prev["ask"], flagged=True, flagged_at=prev.get("flagged_at"), ready=False)  # the flag is the ask, not a merge
+            status.update(next="you", ask=prev["ask"], flagged=True, ready=False)  # the flag is the ask, not a merge
         # Steps taken since the person was last involved; an agent working in between does not reset it.
         unseen = 0 if status["next"] == "you" else (0 if heard else t.get("unseen", 0)) + (status["next"] == "orchestrator")
         # Counted here, not left to a model, so a review loop cannot run on unnoticed. A round is two steps:
         # work to the reviewer, findings back to the author.
         if unseen > int(os.environ.get("DROVR_MAX_UNSEEN") or 2 * settings()["cycles"]):
-            status.update(next="you", flagged=True, flagged_at=now(), ready=False, ask=f"{unseen - 1}{CHECKIN}")
+            status.update(next="you", flagged=True, ready=False, ask=f"{unseen - 1}{CHECKIN}")
             unseen = 0
         t["unseen"], t["status"] = unseen, status
         # Windows only matter after the person's newest message: older ones go.
@@ -1477,19 +1478,6 @@ def refresh(task_id, settle, tries=2, force=False):
         refresh(task_id, False, tries - 1, force=force)  # look again on top of what was written meanwhile
 
 
-def told_orchestrator(task):
-    """Whether the person has written to the orchestrator about this task since a question was held for them.
-
-    Telling the orchestrator to carry on is them speaking, as much as writing to the task's agents is: without it the
-    flag stayed, and every later step waited on a question they took as dealt with. Only for a flag that is a
-    question or a check-in (one with its time): agents that ended, or a finished task, are not answered this way."""
-    at = _epoch((task.get("status") or {}).get("flagged_at") or "")
-    if not at or not (task.get("status") or {}).get("flagged"):
-        return False
-    return any(m["kind"] == "to" and m["from"] == "person" and m["text"].startswith(f"About task {task['id']} (") and _epoch(m["ts"] or "") > at
-               for t in orchestrator_turns() for m in t["msgs"])
-
-
 def cmd_status(a):
     # A reading asked for by refresh_prs is forced: nothing new in the chat, which is the point. Taken off only once
     # it has been read, so one that fails is asked for again (the watcher's pass retries tasks with the mark).
@@ -1505,9 +1493,14 @@ def cmd_status(a):
 
 
 def cmd_continue(a):
-    """The person says carry on: let go of the flag, start the count of steps without them again, and look now."""
-    if CHECKIN not in (load(a.task).get("status") or {}).get("ask", ""):
-        sys.exit(f"drovr: '{a.task}' is not waiting at a check-in; tell the orchestrator what you want instead")
+    """The person says carry on: let go of the flag, start the count of steps without them again, and look now.
+
+    For a check-in, and for a question held for them: they may answer it to the orchestrator, or tell it to go on,
+    and without this the flag stayed, so every later step waited on a question they took as dealt with. Not for
+    agents that ended or a task that looks finished: carrying on is not an answer to those."""
+    s = load(a.task).get("status") or {}
+    if not s.get("flagged") or ENDED in s.get("ask", "") or s.get("ask") == CLOSE_IT:
+        sys.exit(f"drovr: '{a.task}' is not held on a question or a check-in; there is nothing to let go of")
 
     def change(t):
         if t.get("status"):
@@ -1523,7 +1516,7 @@ def cmd_flag(a):
     """Put a task in front of the person, with what is needed from them."""
     def change(t):
         prev = t.get("status") or {}
-        t["status"] = {"summary": "", "upto": {}, **prev, "ask": a.ask, "next": "you", "updated": now(), "handed": False, "flagged": True, "flagged_at": now(), "ready": False}
+        t["status"] = {"summary": "", "upto": {}, **prev, "ask": a.ask, "next": "you", "updated": now(), "handed": False, "flagged": True, "ready": False}
         t["unseen"] = 0
     if not update(a.task, change):
         sys.exit(no_task(a.task))
@@ -2689,7 +2682,7 @@ def cmd_show(a):
     if s:
         print(f"next: {s['next']}   updated: {s['updated']}\n\n{s['summary']}")
         if s.get("flagged") and s["next"] == "you":  # said, so "why has this stopped?" gets the true answer
-            print("\nheld for the person: no step of this task is handed on until they answer, in one of its chats or to you about it")
+            print(f"\nheld for the person: no step of this task is handed on until they answer. If they have, to you or by telling you to carry on: `drovr continue {t['id']}`")
     if t.get("error"):
         print(f"\nstatus could not be refreshed: {t['error']}")
     for p in t.get("prs") or []:
@@ -3050,7 +3043,7 @@ def refresh_prs(task):
         t["prs"], t["branches"] = judge([p for p in new if p["url"] not in gone], {r["pr"]: r["verdict"] for r in prev.get("reviews") or []}), names
         if landed:  # looks finished: say so once; a question held for the person (often "merge it?") is out of date now
             t["status"] = {"summary": "", "upto": {}, **prev, "next": "you", "updated": now(), "handed": False,
-                           "flagged": True, "flagged_at": None, "ready": False, "ask": "Its pull requests are all merged or closed; close it?"}
+                           "flagged": True, "ready": False, "ask": CLOSE_IT}
         elif busy and new and not live and prev.get("flagged") and not guards(prev.get("ask") or ""):
             # The held question is out of date all the same; the next status reading says what's next.
             t["status"] = {**prev, "flagged": False, "updated": now()}
@@ -3138,7 +3131,7 @@ def sweep(quiet=False):
                 # put back if the agents are resumed.
                 before = prev.get("before") if ENDED in prev.get("ask", "") else {k: v for k, v in prev.items() if k != "before"}
                 t["status"] = {"summary": "", "upto": {}, **prev, "next": "you", "updated": now(), "handed": False,
-                               "flagged": True, "flagged_at": None, "ready": False, "before": before, "ask": f"The {' and '.join(lost)}{ENDED}"}
+                               "flagged": True, "ready": False, "before": before, "ask": f"The {' and '.join(lost)}{ENDED}"}
         update(task["id"], change)
         if not quiet:
             print(f"{task['id']}: " + ", ".join(filter(None, [f"{' and '.join(lost)} ended" if lost else "", "worktree gone" if gone else ""])))
@@ -3809,7 +3802,7 @@ def main():
     s = sub.add_parser("status", help="refresh one task's status from its agents' chat"); s.add_argument("task")
     s.add_argument("--settle", action="store_true", help=argparse.SUPPRESS)
     s.add_argument("--force", action="store_true", help="look again even if nothing new was said"); s.set_defaults(fn=cmd_status)
-    s = sub.add_parser("continue", help="carry on after a check-in: clear the flag and count steps without you from zero")
+    s = sub.add_parser("continue", help="carry on after a check-in or a held question the person has dealt with: clear the flag and count steps without you from zero")
     s.add_argument("task"); s.set_defaults(fn=cmd_continue)
     s = sub.add_parser("flag", help="put a task in front of the person with what is needed")
     s.add_argument("task"); s.add_argument("ask"); s.set_defaults(fn=cmd_flag)
