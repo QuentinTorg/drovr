@@ -6,7 +6,7 @@ Run more than a couple of coding agents and you become their manager: starting s
 
 ![Someone asks the orchestrator to fix a rounding bug in one repo and add a user count to another, and an agent starts on each. They tick "may merge" on the user count. On the rounding fix, a reviewer finds problems and the author fixes them. Its pull request opens beside the chat, already reviewed, and they merge it. The agents have merged the other one themselves.](docs/demo.gif)
 
-<sub>Real agents at work in two demo repos, with the waiting cut out. The pointer, zoom and labels are added, and GitHub's side is simulated.</sub>
+<sub>Real agents at work in two demo repos, with the waiting cut out. The pointer, zoom, labels and dimming are added, and GitHub's side is simulated.</sub>
 
 ## Why you'll want it
 
