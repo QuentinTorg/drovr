@@ -1,40 +1,73 @@
 # drovr
 
-Keeps track of coding-agent tasks running under [hc](https://herdr.dev) so you can see what each one needs without asking it.
+**Run several coding agents at once, and always know which one needs you and what for.**
 
-A task is a worktree plus its agents (an author, often a reviewer). Each task has one small record file. When an agent finishes a turn, a small model reads the task's chat from outside and writes a one-line ask and a short summary into the record. The agents are never told any of this exists.
+Past two or three Codex or Claude Code sessions, your job turns into checking on them: open a terminal, scroll back, work out whether it's done, stuck or waiting for you. drovr does that reading. Whenever an agent stops, you get one line, such as *Choose page numbers or a cursor.* Answer it and move on.
 
-To set it up, open a coding agent in this folder and say "set drovr up". It installs drovr, asks how you want to work and explains each choice (see `SETUP.md`).
+![Three tasks in drovr's sidebar. One moves to "Needs you" with the line "Choose page numbers or a cursor" while the other two are still working. Opening it shows the agent's question; the reply "Cursor. 50 users a page." sends it back to work, and it returns as "Review the completed cursor pagination."](docs/demo.gif)
 
+<sub>Real agents in two small repos, with the waiting cut out.</sub>
+
+- **Every task gets its own git worktree**, so agents don't trip over each other or your checkout.
+- **Your agents work as they always do.** drovr reads their chats from outside. There is nothing to add to your repos or prompts.
+- **You decide how much happens without you.** Finished work comes to you by default. Per task, you can have a reviewer agent and the author go back and forth first, or allow merging too.
+
+## Your first task
+
+You need Linux, Python 3, git, the [Herdr app](https://herdr.dev/download/) (it runs the agents' terminals and shows the task list) and [Codex](https://github.com/openai/codex) or [Claude Code](https://code.claude.com/docs), signed in. With [`gh`](https://cli.github.com) signed in too, drovr also tracks each task's pull requests.
+
+**1. Install.** Open the Herdr app once, then:
+
+```sh
+git clone https://github.com/QuentinTorg/drovr.git
+cd drovr
+./install
+herdr-app do layout.switch --name drovr
 ```
-drovr new "Add hold button" "prompt for the author" --repo ~/code/app
-drovr add add-hold-button reviewer "prompt for the reviewer"
-drovr orchestrator   # brings drovr up: the watcher that refreshes status, and an agent that takes the steps your guidance allows
-drovr ls             # tasks by repo, with what each needs
-drovr show <task>    # the summary
-drovr catchup <task> # longer reminder after time away
-drovr pin <task>     # keeps it at the head of the list, here and on the phone (--off lets it go)
-drovr park <task>    # agents end; worktree, record, chats and pull requests stay. On the phone page a message to one of its agents wakes it, and the task stays parked
-drovr resume <task>  # its agents back in their sessions, also after a reboot
-drovr close <task>   # agents, worktree, record; refuses if work would be lost
+
+This links `drovr` into `~/.local/bin`, which must be on your PATH, and shows its task list in the app.
+
+**2. Only if you don't use Codex,** switch everything to Claude Code:
+
+```sh
+drovr set agent claude
+drovr set orchestrator claude
+drovr set summary claude
 ```
 
-`./install` puts `drovr` on your PATH and, if the [Herdr app](https://herdr.dev) has been opened once, adds a layout named `drovr` whose sidebar is the task list: by status (needs you, ready to merge, in progress, done; a task with news you haven't opened is bold) or by repo, with a switch at the top, parked ones folded below; click one to open its tab on its chat, and again (or Orchestrator) for the orchestrator's. Each repo is a space and each task a tab. A tab opens on a chat pane: the agents' turns as messages, and one box that sends a whole message to the agent you pick. A bar along the bottom of the tab names its agents (each with a spinner while it works, ? while it asks you something): click one to write to it. Its Chat | Live switch puts that agent's real terminal in place of the chat, box and all, with the bar still under it to switch back or to another agent; the orchestrator's, not being in the tab, opens over it. `>_` beside an agent in the sidebar opens its live terminal. Run it again after updating drovr, and on each computer you open the app on.
+**3. Start drovr, then a task** in a repository you trust:
 
-A task's pull requests are found through `gh` by the branches its worktree has been on, by what its agents open with `gh pr create`, and by the ones the status summary says the task is working on (opened, reviewing, testing or carrying on); `drovr attach <task> <pr>` adds one it reviews or took over, and `--drop` takes off one found by mistake (both outlast later lookups). Each shows as its number: marked when it can be merged now, otherwise with what it waits for (draft, checks, conflicts, not reviewed, changes requested, or the one below it in a stack). A ✓ means the task's reviewer agent has passed it, as read from the chat by the status job.
+```sh
+drovr orchestrator
+cd ~/code/your-repo
+drovr new "First look" \
+  "Suggest one small improvement to this repo. Ask me before changing anything."
+```
 
-After a reboot, `drovr orchestrator` brings it back up in its last session (`--fresh` for a new one) and `drovr resume --all` reopens every ended agent of every task that is not parked, each in its earlier session. If you would rather it came back by itself, `./install service` runs the watcher and orchestrator as a user service (Linux): after a reboot it reopens the orchestrator and every agent that was still running, each in its own session.
+**4. Answer it.** The task soon moves to **Needs you**, with its question in one line. Click it, read the proposal, and reply "Go ahead" or say what you'd rather have. You can do the same from a terminal:
 
-Records live in `~/.local/state/drovr/tasks/`. Anything can read them: a Herdr mod, an orchestrator, a script.
+```sh
+drovr ls
+drovr chat first-look
+drovr send first-look author "Go ahead"
+```
 
-How you work is plain text in `~/.config/drovr/guidance.md`, in three sections (start from `prompts/guidance.md`), also editable in the panel's settings. drovr adds its own part: when you're involved, from each task's review and merge switches, and how the work is done. Add something for one task with `drovr guide <task> "..."`.
+That's the whole loop. Start two or three real tasks and it begins to pay off. When you're finished with one, `drovr close first-look` ends its agents and removes its worktree (the branch stays), and refuses if that would lose work.
 
-By default every finished piece of work comes to you. Per task you can switch on the review loop (`drovr allow <task> review`) and merging (`drovr allow <task> merge`); `--off` switches back. The app panel has the same two checkboxes.
+## Make it yours
 
-`drovr adopt <terminal> <name>` makes an agent session you started yourself (Codex or Claude Code) a task like any other: it gets a tab, comes back after a reboot, and steps, parking and the review and merge switches work on it. It keeps working in the folder it is in, and closing the task ends the session but leaves that folder. A Codex session not started with `codex resume <id>` also needs `--session <id>` (Codex shows it on `/status`), since which session a Codex process has open can't be seen. Ask the orchestrator to do it.
+Open a coding agent in the drovr folder and say **"set drovr up"**. It asks how you like to work, one question at a time, and covers:
 
-`drovr set` shows your settings and `drovr set <key> <value>` changes one: `review` and `merge` (on/off: what new tasks start with), `method` (squash, merge or rebase; squash by default) `cycles` (review rounds in a row without you before you are flagged anyway; 4 by default), `prefix` (put before a new task's branch name, for example `yourname/`) `agent` (what a new agent runs unless told otherwise: `codex`, the default, or `claude`; `drovr new` and `drovr add` take `--agent`, so one task can mix them), `orchestrator` and `summary` (what runs the orchestrator, from its next start, and drovr's status summaries; both `codex` by default). When the orchestrator may merge, it does so through `drovr merge`; by squash or merge commit the message is the pull request's title and nothing else (a rebase keeps each commit's own message). They are kept in `~/.config/drovr/settings.json`, and the panel's Settings section has the switches. Codex and Claude Code each ask once per repository whether to trust it. Asking drovr to work in a repository counts as your yes, so drovr answers for its agents, and the answer stays in that tool's own settings (`~/.codex/config.toml`, `~/.claude.json`), covering your own sessions there too. Trust lets a repository's own settings run commands, so start tasks only in repositories you would trust yourself. You can also just tell the orchestrator, for example "park the parser task" or "allow merging on the docs task"; it changes these only when you ask it directly.
+- the review loop, and whether drovr may merge
+- which agents and models to use for what
+- an optional page for your phone, private to you over Tailscale
+- the approval rule a Codex orchestrator needs before it can take steps for you
 
-Guidance is read by a model, so it steers but does not guarantee. Protect anything that must not happen (such as merging) where it is enforced, for example with branch protection.
+It follows [SETUP.md](SETUP.md). The [reference](docs/reference.md) covers every part in detail.
 
-Status: early. Codex agents only.
+## Good to know
+
+- **It's early.** Expect rough edges and changes. It runs on Linux; parts of it, such as resuming agents, don't work on macOS yet.
+- **Summaries use your own Codex or Claude account.** Each time an agent finishes a turn, a model reads that task's recent chat and writes the line you see.
+- **Starting a task in a repository marks it as trusted** in Codex or Claude Code, which lets that repository's own settings run commands. [More on this](docs/reference.md#trusted-repositories).
+- **Permission to merge is an instruction, not a lock.** Use branch protection for anything that must not happen.
