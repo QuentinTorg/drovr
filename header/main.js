@@ -107,8 +107,8 @@ export default class Header extends View {
       // The switch to Terminal is made in another pane's copy of this bar (the chat's, or the agent's shown before): it
       // says so here, and the copy under the terminal that now fills the tab takes the keyboard into its field.
       const asked = shared(`drovr-boxfocus:${p.tab}`) ?? 0;
-      if (this.askedSeen === undefined) this.askedSeen = asked;
-      if (asked !== this.askedSeen) { this.askedSeen = asked; if (liveAgent && zoomed.pane === p.pane && !direct) this.box.focus(); }
+      // Only one just made: this copy may be drawn for the first time long after an old one.
+      if (asked !== this.askedSeen) { this.askedSeen = asked; if (Date.now() - asked < 2000 && liveAgent && zoomed.pane === p.pane && !direct) this.box.focus(); }
       const toChat = () => { fill(p.tab, chat.pane); setShared(`drovr-focus:${p.tab}`, Date.now()); };
       const goLive = (a) => {
         const pane = a?.address && tab.find((x) => x.terminal === a.address);
