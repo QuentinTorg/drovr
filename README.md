@@ -1,72 +1,60 @@
 # drovr
 
-**Run several coding agents at once, and always know which one needs you and what for.**
+**Say what you want done. One agent runs all the others, and gets you when it matters.**
 
-Past two or three Codex or Claude Code sessions, your job turns into checking on them: open a terminal, scroll back, work out whether it's done, stuck or waiting for you. drovr does that reading. Whenever an agent stops, you get one line, such as *Choose page numbers or a cursor.* Answer it and move on.
+Run more than a couple of coding agents and you become their manager: starting sessions, checking who's stuck, carrying review comments back and forth. drovr hands that job to an orchestrator. You talk to it in plain words. It starts Claude Code and Codex agents on your tasks, has their work reviewed and fixed, and notifies you when something needs an answer or is ready to merge.
 
-![Three tasks in drovr's sidebar. One moves to "Needs you" with the line "Choose page numbers or a cursor" while the other two are still working. Opening it shows the agent's question; the reply "Cursor. 50 users a page." sends it back to work, and it returns as "Review the completed cursor pagination."](docs/demo.gif)
+![A recording in five steps. Someone tells the orchestrator two things to do. It starts an agent for each. One asks a question and gets a short answer in the chat. The other is reviewed and fixed without them. A notification says it is ready to merge, and opening it shows the reviewer's findings already dealt with.](docs/demo.gif)
 
-<sub>Real agents in two small repos, with the waiting cut out.</sub>
+<sub>Real agents in two small repos, with the waiting cut out. The reviewer caught two real problems on its own.</sub>
 
-- **Every task gets its own git worktree**, so agents don't trip over each other or your checkout.
-- **Your agents work as they always do.** drovr reads their chats from outside. There is nothing to add to your repos or prompts.
-- **You decide how much happens without you.** Finished work comes to you by default. Per task, you can have a reviewer agent and the author go back and forth first, or allow merging too.
+## Why you'll want it
 
-## Your first task
+- **One conversation runs everything.** "Fix the rounding bug in shop, and page the user list in api" becomes two agents working side by side, each in its own git worktree.
+- **Reviews happen without you.** A second agent reviews the work, the author fixes what it finds, and they repeat until nothing is left. You see it once it's worth your time.
+- **Claude Code and Codex, one chat.** The same clean window for both: what was said, without the wall of tool output. Mix them on one task, switch models mid-conversation, or open the real terminal with a click. Support for more agents is planned.
+- **You only hear what matters.** Each task shows one line saying what it needs. You get a notification when it needs you or is done, not every time an agent stops.
+- **Pull requests beside the chat.** See checks, read the diff, approve and merge without leaving the window.
 
-You need Linux, Python 3.10 or later, git, the [Herdr app](https://herdr.dev/download/) (it runs the agents' terminals and shows the task list) and [Codex](https://github.com/openai/codex) or [Claude Code](https://code.claude.com/docs), signed in. With [`gh`](https://cli.github.com) signed in too, drovr also tracks each task's pull requests.
+## Your whole setup, from your phone
 
-**1. Install.** Open the Herdr app once, then:
+![Three phone screens: the task list with one task that needs you and one ready to merge, a Claude Code agent's question with options to tap, and a Codex agent's chat showing review findings being fixed.](docs/phone.png)
 
-```sh
-git clone https://github.com/QuentinTorg/drovr.git
-cd drovr
-./install
-herdr-app do layout.switch --name drovr
-```
+Walk away from your desk and keep going. drovr has a page for your phone with the same tasks and chats as the desktop. Talk to the orchestrator, tap an answer, send a photo, read a diff, merge, or watch a live terminal.
 
-This links `drovr` into `~/.local/bin`, which must be on your PATH, and shows its task list in the app.
+It comes straight from your computer over [Tailscale](https://tailscale.com), and answers only your own Tailscale account. There is no drovr account and no drovr server in between.
 
-**2. Only if you don't use Codex,** switch everything to Claude Code:
+## All your machines, one window
 
-```sh
-drovr set agent claude
-drovr set orchestrator claude
-drovr set summary claude
-```
+Connect your other computers over SSH, with drovr on each, and their tasks join the same list. Every machine has its own orchestrator, so your workstation, laptop and build server can all be busy at once while you run them from one place.
 
-**3. Start drovr, then a task** in a repository you trust:
+## Get started
 
-```sh
-drovr orchestrator
-cd ~/code/your-repo && drovr new "First look" \
-  "Suggest one small improvement to this repo. Ask me before changing anything."
-```
+You need Linux, Python 3.10 or later, git, and:
 
-**4. Answer it.** The task soon moves to **Needs you**, with its question in one line. Click it, read the proposal, and reply "Go ahead" or say what you'd rather have. You can do the same from a terminal:
+- the [Herdr app](https://herdr.dev/download/), which drovr's window lives in. Install it and open it once.
+- [Claude Code](https://code.claude.com/docs) or [Codex](https://github.com/openai/codex), signed in. Either is enough; both is better.
+- [`gh`](https://cli.github.com), signed in, for pull requests.
 
-```sh
-drovr ls
-drovr chat first-look
-drovr send first-look author "Go ahead"
-```
+**1. Let an agent set it up.** Paste this into Claude Code or Codex:
 
-That's the whole loop. Start two or three real tasks and it begins to pay off. When you're finished with one, `drovr close first-look` ends its agents and removes its worktree (the branch stays), and refuses if that would lose work.
+> Clone https://github.com/QuentinTorg/drovr into ~/drovr, then follow its SETUP.md to set drovr up with me.
 
-## Make it yours
+Stay nearby: it asks how you like to work, one question at a time. Which agents and models should do what? Should work be reviewed automatically (say yes to get what the demo shows)? May drovr merge? Do you want the phone page? You can change any of it later in **drovr settings**.
 
-Open a coding agent in the drovr folder and say **"set drovr up"**. It asks how you like to work, one question at a time, and covers:
+**2. Ask for something.** In the Herdr app, click **Orchestrator** and tell it what you want, in a repository you trust:
 
-- the review loop, and whether drovr may merge
-- which agents and models to use for what
-- an optional page for your phone, private to you over Tailscale
-- the approval rule a Codex orchestrator needs before it can take steps for you
+> In ~/code/your-repo, add a short README section on how to set the project up and run its tests.
 
-It follows [SETUP.md](SETUP.md). The [reference](docs/reference.md) covers every part in detail.
+**3. Carry on with your day.** The task appears in the list and works its way to a pull request. A notification tells you when it needs you or is ready.
+
+Then ask for three things at once. That's when it gets good.
 
 ## Good to know
 
 - **It's early.** Expect rough edges and changes. It runs on Linux; parts of it, such as resuming agents, don't work on macOS yet.
-- **Summaries use your own Codex or Claude account.** Each time an agent finishes a turn, a model reads that task's recent chat and writes the line you see.
+- **Everything runs on your own Codex or Claude account,** including the orchestrator, reviewers and the short status lines, which a model writes each time an agent finishes a turn.
 - **Starting a task in a repository marks it as trusted** in Codex or Claude Code, which lets that repository's own settings run commands. [More on this](docs/reference.md#trusted-repositories).
 - **Permission to merge is an instruction, not a lock.** Use branch protection for anything that must not happen.
+
+Every part in detail, and the commands behind it all: [reference](docs/reference.md).

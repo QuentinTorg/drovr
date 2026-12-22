@@ -14,7 +14,9 @@ How each part works. For what drovr is and how to start, see the [README](../REA
 
 ## Commands
 
-A task is a worktree plus its agents (an author, often a reviewer). These are the everyday commands:
+You can ask the orchestrator for any of this in plain words, for example "park the parser task" or "allow merging on the docs task"; it changes these only when you ask it directly. The commands are what it runs, and you can run them yourself.
+
+A task is a worktree plus its agents (an author, often a reviewer).
 
 ```
 drovr new "Add hold button" "prompt for the author" --repo ~/code/app
@@ -30,8 +32,6 @@ drovr park <task>    # agents end; worktree, record, chats and pull requests sta
 drovr resume <task>  # its agents back in their sessions, also after a reboot
 drovr close <task>   # agents, worktree, record; refuses if work would be lost
 ```
-
-You can also just tell the orchestrator, for example "park the parser task" or "allow merging on the docs task". It changes these only when you ask it directly.
 
 ## The Herdr panel
 
