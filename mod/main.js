@@ -127,6 +127,29 @@ function headerSwitch() {
   try { return walk(layout()); } catch { return false; }
 }
 
+// The Terminal view's place in the layout (see ./install): a block above the tab's own block. A mod can't hold a real
+// terminal, so Terminal shows that block, with the picked agent's terminal in it, and the tab's block under it is
+// only as tall as the chat's box.
+const TERM_BLOCK = "drovr-term", TAB_BLOCK = "main";
+function layoutNode(id, tree) {
+  const walk = (n) => (!n ? null : n.id === id ? n : (n.children ?? []).reduce((hit, k) => hit ?? walk(k), null));
+  try { return walk(tree ?? layout()); } catch { return null; }
+}
+// px and a terminal: that terminal over the tab's block, which is px tall. Neither: no terminal, and the tab's block
+// has the whole height. Asked of Herdr only when the layout isn't that way already.
+// The block names its terminal (written into the layout when another is to show) rather than being Herdr's block for
+// "the focused agent": that one, on screen while you go to another tab, brings you back to its agent's own pane.
+function layTerminal(px, terminal) {
+  const term = layoutNode(TERM_BLOCK), tab = layoutNode(TAB_BLOCK);
+  if (!term || !tab) return;
+  try {
+    if (px == null) { if (!term.hidden) { run("layout.hide", { id: TERM_BLOCK }); run("layout.resize", { id: TAB_BLOCK, weight: 1 }); } return; }
+    if (term.content?.terminal !== terminal) { const all = layout(); layoutNode(TERM_BLOCK, all).content = { terminal }; run("layout.set", { layout: all }); }
+    if (tab.size?.px !== px) run("layout.resize", { id: TAB_BLOCK, px });
+    if (term.hidden) run("layout.show", { id: TERM_BLOCK });
+  } catch {}
+}
+
 // Show a tab and its chat filling it. True, or what went wrong.
 function openChat(space, tab, view) {
   try {
@@ -588,6 +611,10 @@ export default class Tasks extends View {
     cx.timer.every(500, (cx) => {
       const at = shared("drovr-look-now");
       if (at && at !== this.lookedNow) { this.lookedNow = at; this.refresh(cx); }
+      // No chat in its Terminal view fills the tab on screen (another tab, Chat, direct): the tab's block has the whole
+      // height again. Here, since a tab without a chat has nobody else to do it.
+      const tab = focused()?.tab;
+      if (!(tab && shared(`drovr-term:${tab}`) && panes().some((p) => p.tab === tab && p.mod === "drovr" && p.zoomed))) layTerminal(null);
     });
     this.refresh(cx);
   }
@@ -2238,7 +2265,7 @@ export default class Tasks extends View {
       // is doing, and picks another: told here, and its pick taken back here, through shared state by tab.
       if (!this.view.popout && this.view.tab) {
         const pre = this.view.on ? `${this.view.on}/` : "";
-        const barNow = JSON.stringify({ to: this.to, on: this.view.on ?? null, agents: this.agents.map((a) => ({ role: a.role, terminal: a.terminal, state: this.state(a.terminal),
+        const barNow = JSON.stringify({ to: this.to, agents: this.agents.map((a) => ({ role: a.role, terminal: a.terminal, state: this.state(a.terminal),
           address: a.terminal === "drovr-orchestrator" ? (this.orchTerminal() ? pre + this.orchTerminal() : null) : pre + a.terminal })) });
         if (barNow !== this.barSent) { this.barSent = barNow; setShared(`drovr-bar:${this.view.tab}`, JSON.parse(barNow)); }
         const want = shared(`drovr-to:${this.view.tab}`);
@@ -2275,6 +2302,19 @@ export default class Tasks extends View {
       const asking = !!this.to && this.state(this.to) === "blocked";
       if (!asking && this.asking && this.askFocus.is_focused()) this.input.focus();
       this.asking = asking;
+      // The bar's Terminal view: the picked agent's real terminal over the box (see layTerminal), and back when it is
+      // Chat again. Only while this chat fills its tab on screen: the task list puts the layout back for any other tab.
+      // Last in the tick, and never let it throw: the focus and pick handling above must run whatever Herdr answers.
+      if (this.inSight() && this.mine()?.zoomed) try {
+        if (!this.termView()) layTerminal(null);
+        else if (this.boxH) {
+          const term = this.to === "drovr-orchestrator" ? this.orchTerminal() : this.to, at = term && (this.view.on ? `${this.view.on}/` : "") + term;
+          const bar = layoutNode(TAB_BLOCK)?.content?.pane?.header?.height ?? 0; // the bar under the box is the pane's, in that block
+          if (at) layTerminal(Math.ceil(this.boxH / (Number(settings()?.zoom) || 1)) + bar, at);
+          // A terminal newly shown may take the keyboard: back to the box, once, as picking an agent in Chat does.
+          if (at && at !== this.termShown) { this.termShown = at; this.input.focus(); }
+        }
+      } catch {}
     });
     // Often while it is in sight; now and then otherwise, so held messages still go out.
     // While something else fills the tab, the chat is out of sight: only the slow look, for held messages.
@@ -2364,6 +2404,11 @@ export default class Tasks extends View {
   bandNow() { const p = this.scroll; return Math.floor(p.offset().y / Math.max(p.viewport_size().height, 300)); }
   // Scrolled up into the space kept above the first message: it is drawn again without that part (see keysWas).
   inTopPad() { return this.scroll.offset().y < (this.topPad ?? 0); }
+
+  // The bar's Terminal view (./header), as against Chat: the agent's real terminal, and under it the same box, so a
+  // message still goes in whole, images and all. Typing straight into the terminal is the bar's "direct" instead.
+  // Only where the bar is drawn and the layout has the terminal's block: elsewhere the chat shows.
+  termView() { return !this.view.popout && !!this.view.tab && !!shared(`drovr-term:${this.view.tab}`) && headerSwitch() && !!layoutNode(TERM_BLOCK); }
 
   atBottom() {
     const p = this.scroll;
@@ -3168,8 +3213,14 @@ export default class Tasks extends View {
     }
     const font = `${settings()?.font_size}|${settings()?.font_family}`; // another text size: other heights
     if (font !== this.fontWas) { if (this.fontWas) this.wrapChanged(); this.fontWas = font; }
+    // Back from the terminal view, heights are measured afresh: a message drawn only a moment before the switch may
+    // have reported a height its text hadn't settled into, and it aged as settled while nothing was laid out.
+    const term = this.termView();
+    if (this.termWas && !term) this.wrapChanged();
+    this.termWas = term;
     this.itemH ??= new Map();
-    const known = this.heightsNow(itemKeys), drawn = this.drawnNow(known);
+    // Not while the terminal view is up: no message is drawn then, so none would be measured.
+    const known = this.termView() ? itemKeys.map(() => undefined) : this.heightsNow(itemKeys), drawn = this.drawnNow(known);
     // A message drawn again after being an empty box keeps that height at least, for a moment: its text is laid out
     // anew, a long one a few frames late, and the box would shrink to nothing and grow back, moving what you read.
     // Only a height known for this width: after a change of width the old one would be kept as if measured. What the
@@ -3177,7 +3228,7 @@ export default class Tasks extends View {
     const back = (this.backAt ??= new Map()), was = this.drawnWas ?? new Set(), nowAt = Date.now();
     for (const [k, at] of back) if (nowAt - at >= SETTLE) back.delete(k); // lifted
     itemKeys.forEach((k, i) => { if (!drawn[i]) back.delete(k); else if (this.drawnWas && !was.has(k) && known[i] != null) { back.set(k, nowAt); this.settleAt = Math.max(this.settleAt ?? 0, nowAt + SETTLE); } });
-    this.drawnWas = new Set(itemKeys.filter((_k, i) => drawn[i]));
+    if (!this.termView()) this.drawnWas = new Set(itemKeys.filter((_k, i) => drawn[i]));
     const floor = (k) => (nowAt - (back.get(k) ?? -Infinity) < SETTLE ? this.itemH.get(k) : null);
     const bubble = (m, i) => {
       // drovr's own note in a turn, such as "author's turn was interrupted": said as it is, not taken for a Working line.
@@ -3257,7 +3308,10 @@ export default class Tasks extends View {
         .child(div().flex_1().min_w(0).truncate().font_semibold().child(this.view.kind === "orchestrator" ? "Orchestrator" : this.view.name))
         .child(small("mode-chat", "Chat", () => this.showChat(), !this.mine() || this.mine().zoomed))
         .child(small("mode-terminal", "Terminal", () => this.showTerminal(), !(!this.mine() || this.mine().zoomed)))))
-      .child(div().id("view-body").flex_1().min_h(0).px(sz(12)).pt(this.topPad ?? 0).overflow_y_scrollbar().text_size(sz(13))
+      // Terminal view: no messages, only the box and what goes with it, at the foot until the layout has made this
+      // pane just that tall (see layTerminal).
+      .when(this.termView(), (el) => el.child(div().flex_1().min_h(0)))
+      .when(!this.termView(), (el) => el.child(div().id("view-body").flex_1().min_h(0).px(sz(12)).pt(this.topPad ?? 0).overflow_y_scrollbar().text_size(sz(13))
         .track_scroll(this.scroll)
         // Each message keyed by what it is, not where it sits: the chat is the last 40 turns, so a new turn shifts
         // every position, and position keys made every message lay out again, jumping the scroll up.
@@ -3289,7 +3343,9 @@ export default class Tasks extends View {
         // What scrolling to the end reveals. It is the space under the last message too: as padding, the scroll stopped
         // short of it, and the chat twitched by that much whenever it went to the end again.
         .child(div().id("view-end").h(sz(10)))
-        )
+        ))
+      // Everything under the messages in one piece, whose height is what the Terminal view leaves this pane.
+      .child(v_flex().id("view-foot").flex_none().on_size_change(({ height }) => { this.boxH = height; })
       // The question an agent is stuck on, as a card: what it asks, and its options to click (by number, as the agent
       // takes them). Holding the keyboard, it sends the arrows, Enter, Esc and digits to the agent; other typing goes on
       // to the box (the view's handler). Options it couldn't read: the screen as it is, with keys to answer.
@@ -3357,6 +3413,6 @@ export default class Tasks extends View {
             .child(this.holdsByDefault()
               ? btn("view-now", "Send now", (cx) => this.send(cx, true))
               : btn("view-wait", "Queue", (cx) => this.send(cx, false))))
-          .child(btn("view-notes", `${this.notes ? "☑" : "☐"} notes`, () => { this.notes = !this.notes; this.atEnd = false; }, this.notes))));
+          .child(btn("view-notes", `${this.notes ? "☑" : "☐"} notes`, () => { this.notes = !this.notes; this.atEnd = false; }, this.notes)))));
   }
 }
