@@ -4,14 +4,15 @@
 
 Run more than a couple of coding agents and you become their manager: starting sessions, checking who's stuck, carrying review comments back and forth. drovr hands that job to an orchestrator. You talk to it in plain words. It starts Claude Code and Codex agents on your tasks, can have their work reviewed and fixed, and notifies you when something needs an answer or is ready to merge.
 
-![Someone asks the orchestrator to fix a rounding bug in one repo and add paging to another. An agent starts on each. A reviewer finds problems and the author fixes them. The task shows as ready to merge; its pull request opens beside the chat, already reviewed, and they merge it there.](docs/demo.gif)
+![Someone asks the orchestrator to fix a rounding bug in one repo and add a user count to another, and an agent starts on each. They tick "may merge" on the user count. On the rounding fix, a reviewer finds problems and the author fixes them. Its pull request opens beside the chat, already reviewed, and they merge it. The agents have merged the other one themselves.](docs/demo.gif)
 
 <sub>Real agents at work in two demo repos, with the waiting cut out. The pointer, zoom and labels are added, and GitHub's side is simulated.</sub>
 
 ## Why you'll want it
 
-- **One conversation runs everything.** "Fix the rounding bug in shop. Add paging to api." becomes two agents working side by side, each in its own git worktree.
+- **One conversation runs everything.** "Fix the rounding bug in shop. Add a user count to api." becomes two agents working side by side, each in its own git worktree.
 - **Reviews can happen without you.** Turn on the review loop and a second agent reviews finished work, then the author fixes what it finds. If they are still going after four rounds, drovr checks in with you; you can change that number.
+- **You decide who merges.** Merge each pull request yourself, or tick **may merge** on a task and the agents merge it once it's reviewed and its checks pass.
 - **Claude Code and Codex, one chat.** The same clean window for both: what was said, without the wall of tool output. Mix them on one task, switch models mid-conversation, or open the real terminal with a click. Support for more agents is planned.
 - **You only hear what matters.** Each task shows one line saying what it needs. You get a notification when it needs you or is done, not every time an agent stops.
 
