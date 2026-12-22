@@ -77,7 +77,8 @@ export default class Header extends View {
       const live = !!zoomed?.terminal;
       const liveAgent = live ? info.agents.find((a) => a.address === zoomed.terminal) : null;
       const to = liveAgent?.terminal ?? info.to;
-      // Terminal, with the box (the chat pane draws the screen), or direct (live: the real terminal fills the tab).
+      // Terminal, with the box (the agent's real terminal in a block over the chat pane, which is only its box then),
+      // or direct (live: the terminal's own pane fills the tab, and there is no box).
       const termOn = live || !!shared(`drovr-term:${p.tab}`);
       const toChat = (term) => { setShared(`drovr-term:${p.tab}`, term); fill(p.tab, chat.pane); setShared(`drovr-focus:${p.tab}`, Date.now()); };
       const goLive = (a) => {
@@ -109,8 +110,8 @@ export default class Header extends View {
         .border_t(1).border_color(t.border).text_size(12)
         .children(info.agents.map(chip))
         .child(div().flex_1())
-        // Chat | Terminal: Terminal shows the agent's screen in the chat pane over the same box, so what you write still
-        // goes in whole. "direct" swaps in the agent's real terminal and the box goes: you type into the agent itself.
+        // Chat | Terminal: Terminal shows the agent's real terminal over the same box, so what you write still goes in
+        // whole. With "direct" the box goes: you type into the agent itself.
         // Leaving direct comes back to Terminal; nothing typed in the box is sent or lost either way.
         .when(termOn, (x) => x.child(h_flex().id(`dh-direct-${p.pane}`).flex_none().gap(5).items_center().px(8).h(20).rounded(5).border_1()
           .border_color(live ? t.accent : t.border).bg(live ? t.selected : t.chrome).text_color(live ? t.foreground : t.muted)

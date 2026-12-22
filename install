@@ -135,6 +135,13 @@ def place_of(node, wanted):
         if hit:
             return hit
 
+# The chat's Terminal view: a block above the tab's block, hidden until a chat shows it with its agent's terminal in it
+# (see mod/main.js, layTerminal). A mod can't hold a real terminal; the chat's box stays under this one.
+tab_at = place_of(layout, "main")
+if tab_at and not find(layout, "drovr-term"):
+    kids, i = tab_at
+    kids[i] = {"id": "main-col", "type": "column", "children": [
+        {"id": "drovr-term", "type": "block", "hidden": True, "content": {"agent": "focused"}}, kids[i]]}
 options = layout.setdefault("options", {})
 tabs_at = place_of(layout, "tabs")
 if tabs_at and not find(layout, "top-bar"):

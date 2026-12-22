@@ -7,7 +7,7 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea, TextView, ScrollHandle, Popover } from "gpui-base";
-import { exec, spaces, machines, focused, run as herdrRun, theme, window, checking, props, panes as herdrPanes, terminals as herdrTerminals, terminalRows, shared, setShared, settings, layout, openOverlay, closeOverlay, home, appHome, notify } from "herdr";
+import { exec, spaces, machines, focused, run as herdrRun, theme, window, checking, props, panes as herdrPanes, terminals as herdrTerminals, shared, setShared, settings, layout, openOverlay, closeOverlay, home, appHome, notify } from "herdr";
 
 // Herdr's panes and terminals, asked at most ten times a second for all of drovr's views here together: each answer
 // lists every one there is, made on the thread that takes the keys, and the chats' and the task list's timers and
@@ -125,6 +125,29 @@ function fill(tab, pane) {
 function headerSwitch() {
   const walk = (n) => !n || n.hidden ? false : n.content?.pane?.header?.content?.mod === "drovr-pane" || (n.children ?? []).some(walk);
   try { return walk(layout()); } catch { return false; }
+}
+
+// The Terminal view's place in the layout (see ./install): a block above the tab's own block. A mod can't hold a real
+// terminal, so Terminal shows that block, with the picked agent's terminal in it, and the tab's block under it is
+// only as tall as the chat's box.
+const TERM_BLOCK = "drovr-term", TAB_BLOCK = "main";
+function layoutNode(id, tree) {
+  const walk = (n) => (!n ? null : n.id === id ? n : (n.children ?? []).reduce((hit, k) => hit ?? walk(k), null));
+  try { return walk(tree ?? layout()); } catch { return null; }
+}
+// px and a terminal: that terminal over the tab's block, which is px tall. Neither: no terminal, and the tab's block
+// has the whole height. Asked of Herdr only when the layout isn't that way already.
+// The block names its terminal (written into the layout when another is to show) rather than being Herdr's block for
+// "the focused agent": that one, on screen while you go to another tab, brings you back to its agent's own pane.
+function layTerminal(px, terminal) {
+  const term = layoutNode(TERM_BLOCK), tab = layoutNode(TAB_BLOCK);
+  if (!term || !tab) return;
+  try {
+    if (px == null) { if (!term.hidden) { run("layout.hide", { id: TERM_BLOCK }); run("layout.resize", { id: TAB_BLOCK, weight: 1 }); } return; }
+    if (term.content?.terminal !== terminal) { const all = layout(); layoutNode(TERM_BLOCK, all).content = { terminal }; run("layout.set", { layout: all }); }
+    if (tab.size?.px !== px) run("layout.resize", { id: TAB_BLOCK, px });
+    if (term.hidden) run("layout.show", { id: TERM_BLOCK });
+  } catch {}
 }
 
 // Show a tab and its chat filling it. True, or what went wrong.
@@ -588,6 +611,10 @@ export default class Tasks extends View {
     cx.timer.every(500, (cx) => {
       const at = shared("drovr-look-now");
       if (at && at !== this.lookedNow) { this.lookedNow = at; this.refresh(cx); }
+      // No chat in its Terminal view fills the tab on screen (another tab, Chat, direct): the tab's block has the whole
+      // height again. Here, since a tab without a chat has nobody else to do it.
+      const tab = focused()?.tab;
+      if (!(tab && shared(`drovr-term:${tab}`) && panes().some((p) => p.tab === tab && p.mod === "drovr" && p.zoomed))) layTerminal(null);
     });
     this.refresh(cx);
   }
@@ -2198,7 +2225,6 @@ export default class Tasks extends View {
     if (checking()) return;
     if (this.view.popout) this.focusUntil = Date.now() + 1500; // the window doesn't take the keyboard by itself
     this.ticks = 0;
-    this.mirrorTick = 0;
     // Opened from the task list: take the keyboard and show the newest messages. Checked often, so a chat in a tab
     // that isn't on screen only reads a few shared values and stops: with many tasks open, asking Herdr for its panes
     // and terminals from each of them several times a second made typing lag everywhere.
@@ -2276,10 +2302,19 @@ export default class Tasks extends View {
       const asking = !!this.to && this.state(this.to) === "blocked";
       if (!asking && this.asking && this.askFocus.is_focused()) this.input.focus();
       this.asking = asking;
-      // The bar's Terminal view: the picked agent's screen in place of the chat, the box still under it.
-      // Only while it is on screen: a tab left in Terminal, or hidden behind direct, needn't keep reading.
-      // Last in the tick, and never let it throw: the focus and pick handling above must run whatever the read does.
-      if (this.termView() && ++this.mirrorTick % 2 === 0 && this.inSight()) try { this.readMirror(cx); } catch {}
+      // The bar's Terminal view: the picked agent's real terminal over the box (see layTerminal), and back when it is
+      // Chat again. Only while this chat fills its tab on screen: the task list puts the layout back for any other tab.
+      // Last in the tick, and never let it throw: the focus and pick handling above must run whatever Herdr answers.
+      if (this.inSight() && this.mine()?.zoomed) try {
+        if (!this.termView()) layTerminal(null);
+        else if (this.boxH) {
+          const term = this.to === "drovr-orchestrator" ? this.orchTerminal() : this.to, at = term && (this.view.on ? `${this.view.on}/` : "") + term;
+          const bar = layoutNode(TAB_BLOCK)?.content?.pane?.header?.height ?? 0; // the bar under the box is the pane's, in that block
+          if (at) layTerminal(Math.ceil(this.boxH / (Number(settings()?.zoom) || 1)) + bar, at);
+          // A terminal newly shown may take the keyboard: back to the box, once, as picking an agent in Chat does.
+          if (at && at !== this.termShown) { this.termShown = at; this.input.focus(); }
+        }
+      } catch {}
     });
     // Often while it is in sight; now and then otherwise, so held messages still go out.
     // While something else fills the tab, the chat is out of sight: only the slow look, for held messages.
@@ -2370,41 +2405,10 @@ export default class Tasks extends View {
   // Scrolled up into the space kept above the first message: it is drawn again without that part (see keysWas).
   inTopPad() { return this.scroll.offset().y < (this.topPad ?? 0); }
 
-  // The bar's Terminal view (./header), as against Chat: the box stays, so a message still goes in whole, images and
-  // all, while you watch the agent's own screen. Typing straight into the terminal is the bar's "direct" instead.
-  // Only where the bar is drawn: in another layout the bar's Terminal can't be switched back, so the chat shows.
-  termView() { return !this.view.popout && !!this.view.tab && !!shared(`drovr-term:${this.view.tab}`) && headerSwitch(); }
-
-  // The screen as text, read from Herdr's own view of the terminal: its pane is in this tab (hidden), so the read is
-  // local and cheap even for an agent on another machine. The orchestrator has no pane here: read through hc.
-  readMirror(cx) {
-    const pre = this.view.on ? `${this.view.on}/` : "";
-    const term = this.to === "drovr-orchestrator" ? this.orchTerminal() : this.to;
-    if (!term) return;
-    const head = terminalRows(pre + term, 0, 0);
-    let lines = null;
-    if (head) {
-      const n = Math.min(head.total, 120);
-      lines = (terminalRows(pre + term, head.total - n, n)?.rows ?? []).map((r) => r.cells.map((c) => c.text || " ").join("").trimEnd());
-    } else if (!this.mirrorReading && Date.now() - (this.mirrorReadAt ?? 0) > 1500) {
-      this.mirrorReading = true;
-      this.mirrorReadAt = Date.now();
-      const on = this.view.on, to = this.to; // as picked when asked: another pick while it reads mustn't take this screen
-      cx.spawn(async (cx) => {
-        try {
-          const r = await exec("hc", ["read", term, "--lines", "60"], { on, timeout: 10000 });
-          if (r.code === 0) { this.mirror = { to, lines: r.stdout.replace(/\s+$/, "").split("\n") }; cx.notify(); }
-        } catch {}
-        this.mirrorReading = false;
-      });
-      return;
-    } else return;
-    while (lines.length && !lines[lines.length - 1]) lines.pop();
-    const was = this.mirror;
-    if (was?.to === this.to && was.lines.length === lines.length && was.lines.every((l, i) => l === lines[i])) return;
-    this.mirror = { to: this.to, lines };
-    cx.notify();
-  }
+  // The bar's Terminal view (./header), as against Chat: the agent's real terminal, and under it the same box, so a
+  // message still goes in whole, images and all. Typing straight into the terminal is the bar's "direct" instead.
+  // Only where the bar is drawn and the layout has the terminal's block: elsewhere the chat shows.
+  termView() { return !this.view.popout && !!this.view.tab && !!shared(`drovr-term:${this.view.tab}`) && headerSwitch() && !!layoutNode(TERM_BLOCK); }
 
   atBottom() {
     const p = this.scroll;
@@ -3304,10 +3308,9 @@ export default class Tasks extends View {
         .child(div().flex_1().min_w(0).truncate().font_semibold().child(this.view.kind === "orchestrator" ? "Orchestrator" : this.view.name))
         .child(small("mode-chat", "Chat", () => this.showChat(), !this.mine() || this.mine().zoomed))
         .child(small("mode-terminal", "Terminal", () => this.showTerminal(), !(!this.mine() || this.mine().zoomed)))))
-      // Terminal view: the agent's screen, its newest lines at the bottom just above the box.
-      .when(this.termView(), (el) => el.child(v_flex().id("view-term").flex_1().min_h(0).px(sz(12)).pb(sz(8)).justify_end().overflow_hidden()
-        .text_size(sz(12)).text_color(c.foreground)
-        .children((this.mirror?.to === this.to ? this.mirror.lines : ["…"]).map((l, i) => div().id(`term-${i}`).flex_none().whitespace_nowrap().child(l || " ")))))
+      // Terminal view: no messages, only the box and what goes with it, at the foot until the layout has made this
+      // pane just that tall (see layTerminal).
+      .when(this.termView(), (el) => el.child(div().flex_1().min_h(0)))
       .when(!this.termView(), (el) => el.child(div().id("view-body").flex_1().min_h(0).px(sz(12)).pt(this.topPad ?? 0).overflow_y_scrollbar().text_size(sz(13))
         .track_scroll(this.scroll)
         // Each message keyed by what it is, not where it sits: the chat is the last 40 turns, so a new turn shifts
@@ -3341,6 +3344,8 @@ export default class Tasks extends View {
         // short of it, and the chat twitched by that much whenever it went to the end again.
         .child(div().id("view-end").h(sz(10)))
         ))
+      // Everything under the messages in one piece, whose height is what the Terminal view leaves this pane.
+      .child(v_flex().id("view-foot").flex_none().on_size_change(({ height }) => { this.boxH = height; })
       // The question an agent is stuck on, as a card: what it asks, and its options to click (by number, as the agent
       // takes them). Holding the keyboard, it sends the arrows, Enter, Esc and digits to the agent; other typing goes on
       // to the box (the view's handler). Options it couldn't read: the screen as it is, with keys to answer.
@@ -3408,6 +3413,6 @@ export default class Tasks extends View {
             .child(this.holdsByDefault()
               ? btn("view-now", "Send now", (cx) => this.send(cx, true))
               : btn("view-wait", "Queue", (cx) => this.send(cx, false))))
-          .child(btn("view-notes", `${this.notes ? "☑" : "☐"} notes`, () => { this.notes = !this.notes; this.atEnd = false; }, this.notes))));
+          .child(btn("view-notes", `${this.notes ? "☑" : "☐"} notes`, () => { this.notes = !this.notes; this.atEnd = false; }, this.notes)))));
   }
 }
