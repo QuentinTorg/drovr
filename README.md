@@ -64,3 +64,7 @@ Then ask for three things at once. That's when it gets good.
 - **Permission to merge is an instruction, not a lock.** Use branch protection for anything that must not happen.
 
 Every part in detail, and the commands behind it all: [reference](docs/reference.md).
+
+## License
+
+[Apache License 2.0](LICENSE).
