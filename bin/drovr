@@ -3620,6 +3620,10 @@ def cmd_pr(a):
     url, n = a.url, a.url.rstrip("/").split("/")[-1]
     if not PR_URL.fullmatch(url):
         sys.exit(f"drovr: '{url}' is not a pull request URL")
+    # The orchestrator may run every drovr command unasked, so without this a merge its task doesn't allow, or one past
+    # the repo's rules, would be one command away.
+    if a.do in ("approve", "merge", "auto") and os.environ.get("DROVR_FROM") == "orchestrator":
+        sys.exit("drovr: that is the person's to do, from the panel or the phone page. Yours is `drovr merge <task> <its url>`, where the task allows it")
     if a.do in ("approve", "update") and not re.fullmatch(r"[0-9a-f]{40}", a.oid or ""):
         sys.exit(f"drovr: {a.do} needs --oid, the commit you were shown")
     if not a.do:

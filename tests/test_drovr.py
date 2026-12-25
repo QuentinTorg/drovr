@@ -156,6 +156,12 @@ class PullRequest(Case):
         self.drovr("pr", self.URL, "auto", "--admin")
         self.assertEqual(self.asked("gh", "pr", "merge")[-1][-1], "--auto")
 
+    def test_the_orchestrator_cannot_merge_or_approve_this_way(self):
+        self.env["DROVR_FROM"] = "orchestrator"
+        for do in (["merge"], ["merge", "--admin"], ["auto"], ["approve", "--oid", OID]):
+            self.assertEqual(self.drovr("pr", self.URL, *do)[0], 1)
+        self.assertEqual(self.asked("gh"), [])
+
     def test_a_stacked_pull_request_is_not_merged(self):
         self.world(base="feature")
         self.assertEqual((self.drovr("pr", self.URL, "merge")[0], self.asked("gh", "pr", "merge")), (1, []))
