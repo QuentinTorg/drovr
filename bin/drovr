@@ -2097,6 +2097,32 @@ def model_args(kind, model, effort):
     return (["-m", model] if model else []) + (["-c", f"model_reasoning_effort={effort}"] if effort else [])
 
 
+def claude_models():
+    folder = HOME / ".claude/cache/model-catalog"
+    path = max(folder.glob("*-cc.json"), key=os.path.getmtime, default=None)
+    account = (read_json(path) or {}) if path else {}
+    models = ((account.get("catalog") or {}).get("config") or {}).get("models") or []
+    # Login can leave the account list untouched while Claude refreshes its published catalog.
+    # Prefer the account's narrower choices while fresh. Both timestamps are milliseconds.
+    if models and (account.get("staleAt") or 0) > time.time() * 1000:
+        return models
+    providers = ("mantle", "bedrock", "vertex", "foundry", "anthropic_aws", "gateway")
+    provider = next((p for p in providers if os.getenv("CLAUDE_CODE_USE_" + p.upper(), "").lower()
+                     in ("1", "true", "yes", "on")), "first_party")
+    latest = (account.get("fetchedAt") or 0) if models else 0
+    for path in folder.glob("published-*.json"):
+        cache = read_json(path) or {}
+        fetched = cache.get("fetchedAt") or 0
+        if fetched <= latest:  # also skips published-floor.json
+            continue
+        cc = ((cache.get("document") or {}).get("surfaces") or {}).get("cc") or {}
+        config = next((c for c in cc.get("model_selector_config") or [] if c.get("id") == "cc"), {})
+        offered = [m for m in config.get("models") or [] if m.get("id") and provider in (m.get("offered_on") or [])]
+        if offered:
+            models, latest = offered, fetched
+    return models
+
+
 def model_choices(kind):
     """The models and efforts the tool offers now, from the list it keeps fresh itself (Codex's models cache, Claude
     Code's model catalog), so a new model shows up without drovr changing. Each: id, name, efforts, default."""
@@ -2106,9 +2132,7 @@ def model_choices(kind):
                  "efforts": [e["effort"] for e in m.get("supported_reasoning_levels") or [] if e.get("effort")],
                  "default": m.get("default_reasoning_level")}
                 for m in cache.get("models") or [] if m.get("slug") and m.get("visibility") == "list"]
-    # Named by account; the .badges.json beside it is not the catalog.
-    found = sorted(glob.glob(str(HOME / ".claude/cache/model-catalog/*-cc.json")), key=os.path.getmtime)
-    models = (((read_json(Path(found[-1])) or {}).get("catalog") or {}).get("config") or {}).get("models") or [] if found else []
+    models = claude_models()
     main = [m for m in models if m.get("section") == "main"] + [m for m in models if m.get("section") != "main"]
     return [{"id": m["id"], "name": m.get("name") or m["id"],
              "efforts": (m.get("runtime") or {}).get("effort_levels") or [o["id"] for o in (m.get("thinking") or {}).get("effort_options") or [] if o.get("id")],

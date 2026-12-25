@@ -58,6 +58,33 @@ class Case(unittest.TestCase):
         return [a[1:] for a in map(json.loads, f.read_text().splitlines() if f.exists() else []) if a[0] == of and a[1:1 + len(start)] == list(start)]
 
 
+class Models(Case):
+    def test_claude_refresh_after_upgrade(self):
+        self.env = {k: v for k, v in self.env.items() if not k.startswith("CLAUDE_CODE_USE_")}
+        self.env["HOME"] = str(self.tmp)
+        folder = self.tmp / ".claude/cache/model-catalog"
+        folder.mkdir(parents=True)
+        account = folder / "account-cc.json"
+        old = {"fetchedAt": 10, "staleAt": 20, "catalog": {"config": {"models": [{"id": "old"}]}}}
+        account.write_text(json.dumps(old))
+
+        def choices():
+            code, out, err = self.drovr("models", "--json")
+            self.assertEqual(code, 0, err)
+            return [m["id"] for m in json.loads(out)["claude"]]
+
+        self.assertEqual(choices(), ["old"])
+        config = {"id": "cc", "models": [{"id": "new", "offered_on": ["first_party"]},
+                                         {"id": "other", "offered_on": ["bedrock"]}]}
+        published = {"fetchedAt": 30, "document": {"surfaces": {"cc": {"model_selector_config": [config]}}}}
+        (folder / "published-source.json").write_text(json.dumps(published))
+        self.assertEqual(choices(), ["new"])
+        account.write_text(json.dumps({**old, "staleAt": 4102444800000}))
+        self.assertEqual(choices(), ["old"])
+        account.unlink()
+        self.assertEqual(choices(), ["new"])
+
+
 class Type(Case):
     """drovr type: the one way a person's message reaches an agent's terminal."""
 
