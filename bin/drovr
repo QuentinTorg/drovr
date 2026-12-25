@@ -2098,7 +2098,8 @@ def model_args(kind, model, effort):
 
 
 def claude_models():
-    folder = HOME / ".claude/cache/model-catalog"
+    root = Path(os.getenv("CLAUDE_CONFIG_DIR") or HOME / ".claude")
+    folder = root / "cache/model-catalog"
     path = max(folder.glob("*-cc.json"), key=os.path.getmtime, default=None)
     account = (read_json(path) or {}) if path else {}
     models = ((account.get("catalog") or {}).get("config") or {}).get("models") or []
@@ -2106,9 +2107,14 @@ def claude_models():
     # Prefer the account's narrower choices while fresh. Both timestamps are milliseconds.
     if models and (account.get("staleAt") or 0) > time.time() * 1000:
         return models
-    providers = ("mantle", "bedrock", "vertex", "foundry", "anthropic_aws", "gateway")
-    provider = next((p for p in providers if os.getenv("CLAUDE_CODE_USE_" + p.upper(), "").lower()
-                     in ("1", "true", "yes", "on")), "first_party")
+    # Claude's setup wizard writes env overrides here. Bedrock and Mantle can run together.
+    env = (read_json(root / "settings.json") or {}).get("env") or {}
+    def enabled(provider):
+        key = "CLAUDE_CODE_USE_" + provider.upper()
+        return str(env.get(key, os.getenv(key, ""))).lower() in ("1", "true", "yes", "on")
+    providers = {p for p in ("mantle", "bedrock", "vertex", "foundry", "anthropic_aws", "gateway") if enabled(p)}
+    if not providers:
+        providers = {"first_party"}
     latest = (account.get("fetchedAt") or 0) if models else 0
     for path in folder.glob("published-*.json"):
         cache = read_json(path) or {}
@@ -2117,7 +2123,7 @@ def claude_models():
             continue
         cc = ((cache.get("document") or {}).get("surfaces") or {}).get("cc") or {}
         config = next((c for c in cc.get("model_selector_config") or [] if c.get("id") == "cc"), {})
-        offered = [m for m in config.get("models") or [] if m.get("id") and provider in (m.get("offered_on") or [])]
+        offered = [m for m in config.get("models") or [] if m.get("id") and not providers.isdisjoint(m.get("offered_on") or [])]
         if offered:
             models, latest = offered, fetched
     return models

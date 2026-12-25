@@ -62,6 +62,7 @@ class Models(Case):
     def test_claude_refresh_after_upgrade(self):
         self.env = {k: v for k, v in self.env.items() if not k.startswith("CLAUDE_CODE_USE_")}
         self.env["HOME"] = str(self.tmp)
+        self.env.pop("CLAUDE_CONFIG_DIR", None)
         folder = self.tmp / ".claude/cache/model-catalog"
         folder.mkdir(parents=True)
         account = folder / "account-cc.json"
@@ -75,13 +76,22 @@ class Models(Case):
 
         self.assertEqual(choices(), ["old"])
         config = {"id": "cc", "models": [{"id": "new", "offered_on": ["first_party"]},
-                                         {"id": "other", "offered_on": ["bedrock"]}]}
+                                         {"id": "invoke", "offered_on": ["bedrock"]},
+                                         {"id": "mantle", "offered_on": ["mantle"]},
+                                         {"id": "shared", "offered_on": ["bedrock", "mantle"]}]}
         published = {"fetchedAt": 30, "document": {"surfaces": {"cc": {"model_selector_config": [config]}}}}
         (folder / "published-source.json").write_text(json.dumps(published))
         self.assertEqual(choices(), ["new"])
         account.write_text(json.dumps({**old, "staleAt": 4102444800000}))
         self.assertEqual(choices(), ["old"])
         account.unlink()
+        self.assertEqual(choices(), ["new"])
+        settings = self.tmp / ".claude/settings.json"
+        settings.write_text(json.dumps({"env": {"CLAUDE_CODE_USE_BEDROCK": "1"}}))
+        self.assertEqual(choices(), ["invoke", "shared"])
+        self.env["CLAUDE_CODE_USE_MANTLE"] = "1"
+        self.assertEqual(choices(), ["invoke", "mantle", "shared"])
+        settings.write_text(json.dumps({"env": {"CLAUDE_CODE_USE_MANTLE": ""}}))
         self.assertEqual(choices(), ["new"])
 
 
