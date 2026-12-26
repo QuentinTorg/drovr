@@ -3468,7 +3468,14 @@ def cmd_merge(a):
         sys.exit(f"drovr: '{task['id']}' has more than one #{a.pr}; give its URL: {', '.join(urls)}")
     url = urls[0]
     # Asked of GitHub now: the task's record of it can be minutes old.
-    pr = json.loads(sh("gh", "pr", "view", url, "--json", "title,isDraft,statusCheckRollup").stdout)
+    pr = json.loads(sh("gh", "pr", "view", url, "--json", "title,isDraft,statusCheckRollup,baseRefName,headRefOid").stdout)
+    # The guidance says these too, but a model reads it and a merge can't be undone.
+    review = next((p.get("review") for p in task["prs"] if p["url"] == url), "")
+    if review == "changes" or review != "passed" and "review" in task["allow"]:
+        sys.exit(f"drovr: {url} has not passed its review" + (": findings are open, or it changed since" if review else "")
+                 + "; not merged. The person can still merge it, from the panel or the phone page")
+    if pr["baseRefName"] != (main := pr_main(url)):
+        sys.exit(f"drovr: {url} is based on {pr['baseRefName']}, not {main or 'a default branch drovr could read'}; not merged")
     # GitHub won't merge a draft. Merging is allowed, which is the person's word to take it out of draft too, but
     # not merged in the same breath: many repos run their checks only once a pull request is out of draft, and
     # merging straight away would land it before they had run.
@@ -3512,7 +3519,7 @@ def cmd_merge(a):
     if checks & RUNNING:
         sys.exit(f"drovr: {url}'s checks are still running; merge it once they pass")
     how = settings()["method"]
-    cmd = ["gh", "pr", "merge", url, f"--{how}"]
+    cmd = ["gh", "pr", "merge", url, f"--{how}", "--match-head-commit", pr["headRefOid"]]  # what was just looked at, not a push since
     if how != "rebase":  # a rebase keeps each commit's own message
         cmd += ["--subject", pr["title"].strip(), "--body", ""]
     r = sh(*cmd, check=False, timeout=120)
@@ -3613,6 +3620,10 @@ def cmd_pr(a):
     url, n = a.url, a.url.rstrip("/").split("/")[-1]
     if not PR_URL.fullmatch(url):
         sys.exit(f"drovr: '{url}' is not a pull request URL")
+    # The orchestrator may run every drovr command unasked, so without this a merge its task doesn't allow, or one past
+    # the repo's rules, would be one command away.
+    if a.do in ("approve", "merge", "auto") and os.environ.get("DROVR_FROM") == "orchestrator":
+        sys.exit("drovr: that is the person's to do, from the panel or the phone page. Yours is `drovr merge <task> <its url>`, where the task allows it")
     if a.do in ("approve", "update") and not re.fullmatch(r"[0-9a-f]{40}", a.oid or ""):
         sys.exit(f"drovr: {a.do} needs --oid, the commit you were shown")
     if not a.do:
