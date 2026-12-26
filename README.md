@@ -61,7 +61,7 @@ Then ask for three things at once. That's when it gets good.
 - **It's early.** Expect rough edges and changes. It runs on Linux; parts of it, such as resuming agents, don't work on macOS yet.
 - **Everything runs on your own Codex or Claude account,** including the orchestrator, reviewers and the short status lines, which a model writes each time an agent finishes a turn.
 - **Starting a task in a repository marks it as trusted** in Codex or Claude Code, which lets that repository's own settings run commands. [More on this](docs/reference.md#trusted-repositories).
-- **Permission to merge is an instruction, not a lock.** Use branch protection for anything that must not happen.
+- **Permission to merge is checked, but it is not a lock.** `drovr merge`, which agents are told to use, wants your permission, passing checks and, with reviews on, a passed review. An agent could still run `gh` itself, so use branch protection for anything that must not happen.
 
 Every part in detail, and the commands behind it all: [reference](docs/reference.md).
 

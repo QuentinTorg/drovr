@@ -58,7 +58,7 @@ If you would rather it came back by itself, `./install service` runs the watcher
 
 By default every finished piece of work comes to you. Per task you can switch on the review loop (`drovr allow <task> review`) and merging (`drovr allow <task> merge`); `--off` switches back. The panel has the same two switches.
 
-When the orchestrator may merge, it does so through `drovr merge`. By squash or merge commit the message is the pull request's title and nothing else; a rebase keeps each commit's own message.
+When the orchestrator may merge, it does so through `drovr merge`. That refuses a pull request with review findings open, one with no passed review while the review loop is on, one that isn't based on the default branch, and one whose checks haven't passed. Your own merge button, in the panel and on the phone page, doesn't look at the review. By squash or merge commit the message is the pull request's title and nothing else; a rebase keeps each commit's own message.
 
 How you work is plain text in `~/.config/drovr/guidance.md`, in three sections (start from [`prompts/guidance.md`](../prompts/guidance.md)), also editable in the panel's settings. drovr adds its own part: when you're involved, from each task's review and merge switches, and how the work is done. Add something for one task with `drovr guide <task> "..."`.
 

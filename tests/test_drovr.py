@@ -22,7 +22,7 @@ if a[0] == "read": say({"text": w["screen"]})
 elif a[0] == "get": say({"status": {"state": w["state"]}})
 elif a[:2] == ["pr", "view"]:
     if "-q" not in a and "baseRefName,title" not in a: time.sleep(0.3); note("answered", "view")  # the whole pull request: slow, and says when it has answered
-    say(w["head"] if ".headRefOid" in a else {"baseRefName": w["base"], "title": " A title ", "state": "OPEN", "headRefOid": w["head"]})
+    say(w["head"] if ".headRefOid" in a else {"isDraft": False, "statusCheckRollup": w.get("checks", []), "baseRefName": w["base"], "title": " A title ", "state": "OPEN", "headRefOid": w["head"]})
 elif a[:2] == ["pr", "diff"]: say("diff --git a/f b/f")
 elif ".default_branch" in a: say("main")
 '''
@@ -165,6 +165,29 @@ class PullRequest(Case):
         # The stand-in answers the pull request slowly: a diff asked for beside it would be asked for before that answer.
         order = [a[:2] for a in self.asked("gh")]
         self.assertLess(order.index(["answered", "view"]), order.index(["pr", "diff"]))
+
+
+class AgentMerge(Case):
+    """drovr merge: the orchestrator's own merge, held to what the guidance tells it."""
+    URL = "https://example.test/o/r/pull/7"
+
+    def merge(self, review="passed", allow=("merge", "review"), **world):
+        self.world(**world)
+        self.task(repo="/", worktree="/", allow=list(allow), prs=[{"url": self.URL, "number": 7, "review": review, "state": "open", "head": "x", "base": "main", "checks": "", "conflicts": False}])
+        before = len(self.asked("gh", "pr", "merge"))
+        code, _, err = self.drovr("merge", "a", "7")
+        merged = self.asked("gh", "pr", "merge")[before:]
+        self.assertEqual(code == 0, bool(merged), err)
+        return merged
+
+    def test_only_what_passed_its_review_and_only_onto_the_default_branch(self):
+        self.assertEqual(self.merge(), [["pr", "merge", self.URL, "--squash", "--match-head-commit", OID, "--subject", "A title", "--body", ""]])
+        self.assertEqual(self.merge(review="changes"), [])
+        self.assertEqual(self.merge(review="changes", allow=["merge"]), [])
+        self.assertEqual(self.merge(review=""), [])
+        self.assertEqual(len(self.merge(review="", allow=["merge"])), 1)  # no review asked for on this task
+        self.assertEqual(self.merge(base="feature"), [])
+        self.assertEqual(self.merge(checks=[{"conclusion": "FAILURE"}]), [])
 
 
 class Close(Case):
