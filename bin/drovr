@@ -2804,19 +2804,24 @@ def branch_places(task, names):
 def repo_prs(repo, cache={}):
     """The repo's recent pull requests as GitHub lists them, or None when gh cannot say. Asked once per run.
 
+    Once per repository, not per folder: every task has its own worktree of the same repos, and each gh run costs
+    a request to GitHub and a token lookup (a keyring leaks a little memory on each; with a submodule-heavy repo
+    this was a hundred lookups every few minutes). The remotes say which repository gh would ask about.
+
     Two lists, because checks and conflicts are slow to ask for: every recent one plainly, the open ones in full.
     """
     def ask(state, limit, more=""):
         r = sh("gh", "pr", "list", "--state", state, "--limit", limit, "--json",
                "number,url,state,isDraft,headRefName,baseRefName,isCrossRepository,closedAt" + more, cwd=repo, check=False, timeout=90)
         return {p["number"]: p for p in json.loads(r.stdout)} if r.returncode == 0 else None
-    if repo not in cache:
+    key = sh("git", "config", "--get-regexp", r"^remote\..*\.(url|gh-resolved)$", cwd=repo, check=False).stdout or repo
+    if key not in cache:
         try:
             every, live = ask("all", "200"), ask("open", "100", ",mergeable,statusCheckRollup")
-            cache[repo] = None if every is None or live is None else list({**every, **live}.values())
+            cache[key] = None if every is None or live is None else list({**every, **live}.values())
         except (OSError, ValueError, subprocess.TimeoutExpired):
-            cache[repo] = None
-    return cache[repo]
+            cache[key] = None
+    return cache[key]
 
 
 def pr_repo(p):
