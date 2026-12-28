@@ -1599,9 +1599,10 @@ export default class Tasks extends View {
     const machineName = (m) => m || LOCAL.name || "this computer";
     // Machines to open shells on: this computer always, and every other machine Herdr reaches and has the layout of
     // (while it loads, its Shells space isn't known yet, and a click would make a second one). Not hidden with its
-    // tasks: hiding a machine's tasks isn't hiding its shells, and a hidden machine may have no chip left to unhide it.
+    // tasks, and nor is its orchestrator: hiding a machine's tasks isn't hiding its shells or its orchestrator (which
+    // then looked lost), and a hidden machine may have no chip left to unhide it.
     const layouts = machines();
-    const launchMachines = [...new Set(["", ...layouts.filter((m) => m.layout === "ready").map((m) => mkey(m.name)), ...orchs.filter((o) => !hidden.has(mkey(o.on))).map((o) => mkey(o.on))])]
+    const launchMachines = [...new Set(["", ...layouts.filter((m) => m.layout === "ready").map((m) => mkey(m.name)), ...orchs.map((o) => mkey(o.on))])]
       .sort((a, b) => (a !== "") - (b !== "") || a.localeCompare(b));
     const shellsReady = (m) => { const l = layouts.find((x) => mkey(x.name) === m); return l ? l.layout === "ready" : m === ""; };
     if (!checking()) launchMachines.forEach((m) => m && shellsReady(m) && askHome(m)); // ahead, so the first + needn't wait
@@ -2094,10 +2095,10 @@ export default class Tasks extends View {
           .text_size(12).text_color(c.accent).hover((x) => x.bg(c.hover))
           .on_click((_e, cx) => { this.show({ ...next }); cx.notify(); })
           .child(`${need.length} need you →`))))
-      // Buttons, one line per machine shown: its orchestrator (where one runs) and its shells, named with the machine
+      // Buttons, one line per machine, hidden tasks or not: its orchestrator (where one runs) and its shells, named with the machine
       // when there are several. Shells goes to that machine's open shells; + opens another there.
       .children(launchMachines.map((m) => {
-        const on = m || null, o = hidden.has(m) ? null : orchs.find((x) => mkey(x.on) === m);
+        const on = m || null, o = orchs.find((x) => mkey(x.on) === m);
         return v_flex().px(10).pt(4).gap(3)
           .when(launchMachines.length > 1, (el) => el.child(div().text_size(11).text_color(c.dim).child(machineName(m))))
           .child(h_flex().gap(6).flex_wrap()
