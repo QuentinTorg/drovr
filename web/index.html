@@ -83,6 +83,8 @@
   .prs a.ready { color:var(--done); } .prs a.bad { color:var(--bad); } .prs a.wait { color:var(--muted); } .prs a.gone { color:var(--dim); text-decoration:line-through; }
   .more { margin:2px 10px 8px 34px; font-size:13px; color:var(--muted); }
   .more .summary { margin:6px 0; }
+  .more .summary.old { opacity:.55; }  /* from before the work now under way */
+  .more .summary .was { display:block; }
   .controls { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px; }
   .btn { padding:6px 12px; border-radius:8px; background:var(--hover); color:var(--accent); font-size:13px; }
   .btn.main { background:var(--accent); color:#0b1020; font-weight:600; }
@@ -514,7 +516,7 @@ function taskRow(t, showRepo) {
   const mark = `<span style="color:${color}">${t.mark === "error" ? "!" : t.mark === "parked" ? "z" : blocked(t) ? "?"
     : spinning(t) ? `<i class="spin"></i>` : working(t) ? "…" : st === "done" ? "✓" : mine ? (news ? "●" : "○") : "·"}</span>`;
   const ask = t.error ? `status failed: ${t.error}` : blocked(t) ? `${t.doing.split(" ")[0]} is asking`
-    : working(t) && (t.mark === "" || t.mark === "waiting") ? `${t.doing}…` : (open ? s.ask : brief(s.ask)) || "no status yet";
+    : working(t) && (t.mark === "" || t.mark === "waiting" || t.behind) ? `${t.doing}…` : (open ? s.ask : brief(s.ask)) || "no status yet";
   // Open: its open PRs, and the merged and closed ones folded into one count that opens them (a long task had a
   // hundred). Shut: the open ones only.
   const done = open ? (t.prs ?? []).filter((p) => !OPEN(p)) : [], showDone = open && S.doneShown?.has(t.id);
@@ -529,7 +531,7 @@ function taskRow(t, showRepo) {
   let more = "";
   if (open) {
     more = `<div class="more">
-      ${s.summary ? `<div class="summary">${md(s.summary, t.prs, t.id)}</div>` : ""}
+      ${s.summary || t.behind ? `<div class="summary${t.behind ? " old" : ""}">${t.behind ? `<span class="was">Before this: ${esc(s.ask)}</span>` : ""}${s.summary ? md(s.summary, t.prs, t.id) : ""}</div>` : ""}
       ${(() => {
         // Three tiers. The one thing to do now, big; what the task may do on its own, as switches; the rare and
         // final, as small words at the end.

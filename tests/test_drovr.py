@@ -20,6 +20,7 @@ note(*a)
 def say(x): print(x if isinstance(x, str) else json.dumps(x))
 if a[0] == "read": say({"text": w["screen"]})
 elif a[0] == "get": say({"status": {"state": w["state"]}})
+elif a[0] == "ls": say({"terminals": w.get("terminals", [])})
 elif a[:2] == ["pr", "view"]:
     if "-q" not in a and "baseRefName,title" not in a: time.sleep(0.3); note("answered", "view")  # the whole pull request: slow, and says when it has answered
     say(w["head"] if ".headRefOid" in a else {"baseRefName": w["base"], "title": " A title ", "state": "OPEN", "headRefOid": w["head"]})
@@ -244,6 +245,30 @@ class Held(Case):
         self.task(status={"ask": "Send it to review", "next": "orchestrator", "summary": "s", "updated": "t"})
         self.assertNotIn("held for the person", self.drovr("show", "a")[1])
         self.assertEqual(self.drovr("continue", "a")[0], 1)
+
+
+class Behind(Case):
+    """A status older than the work under way is marked so, and a viewer then says who is working, not the old ask."""
+
+    def behind(self):
+        return json.loads(self.drovr("ls", "--json")[1])[0]["behind"]
+
+    def test_an_agent_put_to_work_after_the_status_makes_it_behind_and_a_fresh_flag_does_not(self):
+        self.world(state="working", terminals=[{"address": "t1", "agent": "codex", "status": "working", "turn": 3}])
+        self.task(repo="/r", status={"ask": "Close it?", "next": "you", "summary": "s", "updated": "t", "states": "author: done; reviewer: done"})
+        self.assertTrue(self.behind())
+        # Written while that agent was already at work (another's turn ended): the status knew.
+        self.task(repo="/r", status={"ask": "Subtle or bold?", "next": "you", "summary": "s", "updated": "t", "states": "author: working; reviewer: done"})
+        self.assertFalse(self.behind())
+        # A question flagged now is of now, whatever the status before it knew.
+        self.task(repo="/r", status={"ask": "Close it?", "next": "you", "summary": "s", "updated": "t", "states": "author: done; reviewer: done"})
+        self.assertEqual(self.drovr("flag", "a", "Subtle or bold?")[0], 0)
+        self.assertFalse(self.behind())
+        # Nor is an agent the status says nothing of, or a status that says another agent ended.
+        self.task(repo="/r", status={"ask": "Close it?", "next": "you", "summary": "s", "updated": "t"})
+        self.assertFalse(self.behind())
+        self.task(repo="/r", status={"ask": "The reviewer ended; decide what next", "next": "you", "summary": "s", "updated": "t", "states": "author: done; reviewer: ended"})
+        self.assertFalse(self.behind())
 
 
 if __name__ == "__main__":

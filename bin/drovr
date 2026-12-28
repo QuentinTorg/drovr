@@ -1527,9 +1527,16 @@ def cmd_continue(a):
 
 def cmd_flag(a):
     """Put a task in front of the person, with what is needed from them."""
+    task = read_json(TASKS / f"{a.task}.json")
+    if not task:
+        sys.exit(no_task(a.task))
+    states = agent_states(task)  # asked of hc before the change, which holds the lock
+
     def change(t):
         prev = t.get("status") or {}
-        t["status"] = {"summary": "", "upto": {}, **prev, "ask": a.ask, "next": "you", "updated": now(), "handed": False, "flagged": True, "ready": False}
+        # states as they are now: an agent at work does not make this ask an old one (see behind in cmd_ls)
+        t["status"] = {"summary": "", "upto": {}, **prev, "ask": a.ask, "next": "you", "updated": now(), "handed": False, "flagged": True, "ready": False,
+                       "states": states}
         t["unseen"] = 0
     if not update(a.task, change):
         sys.exit(no_task(a.task))
@@ -2681,6 +2688,18 @@ def cmd_ls(a):
                       and states.get(ag["terminal"], {}).get("turn", 0) > seen[ag["terminal"]]), None)
         return f"{ended} finished" if ended else ""
 
+    def behind(t):
+        """The status is older than the work now under way: an agent it knew as stopped is working (given something
+        new since). Its ask and summary are from before that, and a viewer says who is working instead."""
+        s, d = t.get("status") or {}, doing(t)
+        if not s or ENDED in s.get("ask", ""):  # an agent that ended is for the person whatever the others are doing
+            return False
+        if d.endswith(" finished"):  # that turn is over and its status not yet written
+            return True
+        # Only an agent the status recorded, and not as working: one it says nothing of (hc did not answer, or a
+        # record from before states were kept) is not taken for put to work since.
+        return d.endswith(" working") and any(x.startswith(f"{d.split()[0]}: ") and x != f"{d.split()[0]}: working" for x in s.get("states", "").split("; "))
+
     def stage(t):
         """Where a task stands, for a viewer's groups: it needs you, only your merge is left, it is under way, or done.
         A working agent's task is under way even if its last summary asked you something: that summary is a turn behind."""
@@ -2694,7 +2713,7 @@ def cmd_ls(a):
         return stage(t) == "done" and time.time() - max([_epoch(x or "") for x in [s.get("updated"), *(s.get("upto") or {}).values()]]) > 86400
     if a.json:  # what a viewer needs, so it does not have to repeat any of this
         print(json.dumps([{**t, "agents": [{**ag, "state": states.get(ag["terminal"], {}).get("state"), "away": to_bring_back(ag)} for ag in t["agents"]],
-                           "mark": mark(t), "doing": doing(t), "stage": stage(t), "stale": stale(t), "watched": live, "repo_name": Path(t["repo"]).name,
+                           "mark": mark(t), "doing": doing(t), "stage": stage(t), "behind": behind(t), "stale": stale(t), "watched": live, "repo_name": Path(t["repo"]).name,
                            "space": herdr_id(Path(t["repo"]).name), "tab": herdr_id(t["id"])} for t in tasks], indent=2))
         return
     if tasks and not live:

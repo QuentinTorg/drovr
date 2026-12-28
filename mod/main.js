@@ -1677,7 +1677,7 @@ export default class Tasks extends View {
       const line = t.error ? `status failed: ${t.error}`
         // While an agent works, what it does now says more than the ask it is answering.
         : blocked(t) ? `${t.doing.split(" ")[0]} is asking something — open it to answer`
-        : working(t) && (t.mark === "" || t.mark === "waiting") ? `${t.doing}${t.doing.endsWith(" finished") ? " — reading…" : "…"}`
+        : working(t) && (t.mark === "" || t.mark === "waiting" || t.behind) ? `${t.doing}${t.doing.endsWith(" finished") ? " — reading…" : "…"}`
         : brief(s.ask) || "no status yet";
       // Only what shows of the line counts: folded, it is cut at the row's width (about 6.7 px a character at this
       // size), and a number past the cut names nothing. One named with its repo only stands for that repo's.
@@ -1754,8 +1754,10 @@ export default class Tasks extends View {
         .when(!open && prs.length > 0 && !oneLine(t, prs), (el) => el.child(h_flex().pl(16).pt(2).child(dots(prs))))
         .when((prs.length > 0 && (open || oneLine(t, prs))) || !!doneWord, (el) => el.child(h_flex().pl(16).gap_x(10).gap_y(2).flex_wrap().items_center()
           .children(prs.map((p) => pr(t, p))).when(!!doneWord, (x) => x.child(doneWord))))
-        .when(open && !!s.summary, (el) => el.child(div().pl(16).pt(3).text_size(12).text_color(c.muted)
-          .child(links(t, `summary-${t.key}`, linked(s.summary, t.prs)))))
+        // Behind (see drovr ls): the ask the row no longer shows, and the summary, both as what was before this work.
+        .when(open && (!!s.summary || !!t.behind), (el) => el.child(div().pl(16).pt(3).text_size(12).text_color(t.behind ? c.dim : c.muted)
+          .when(!!t.behind, (x) => x.child(div().child(`Before this: ${s.ask ?? ""}`)))
+          .when(!!s.summary, (x) => x.child(links(t, `summary-${t.key}`, linked(s.summary, t.prs))))))
         // Its agents by role; a click on a running one goes to its terminal.
         .when(open, (el) => el.child(h_flex().pl(16).pt(3).gap(8).flex_wrap().text_size(11).text_color(c.dim)
           .when(!(t.agents ?? []).length, (x) => x.child("no agents"))
