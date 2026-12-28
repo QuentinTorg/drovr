@@ -1575,6 +1575,7 @@ export default class Tasks extends View {
   }
 
   render(cx) {
+    this.selDrawn = false; // set by the text that holds the selection, if it is drawn this time (see picks)
     asked = {};
     if (this.view) return this.renderView(cx);
     if (this.footer) return this.renderFooter();
@@ -2933,11 +2934,36 @@ export default class Tasks extends View {
   // drawn). A text of more than 4 KB is then laid out again a few frames late: its box shrank to a line and grew
   // back, moving everything under it, and at the end of a chat leaving the view that far above the end.
   ctrlLinks(id, view, open, browser = openUrl) {
+    if (this.sel?.id === id) this.selDrawn = true; // see picks
     return div().id(`${id}-links`).on_mouse_down("left", (e) => { this.ctrlAt = withCtrl(e) ? Date.now() : 0; })
       .on_mouse_down("middle", () => { this.ctrlAt = Date.now(); })
-      .child(view.on_link_click((url, cx) => {
+      // What is selected in it, kept for copyPicked: Herdr reports a selection once it settles, and its clearing.
+      .child(view.on_selection_change((s, cx) => {
+        const was = !!this.picks();
+        if (s?.text) this.sel = { id, text: s.text, to: this.to }; // of that agent's chat: gone with it
+        // Cleared: kept a moment longer, as a press on the Copy button may be what cleared it.
+        else if (this.sel?.id === id && !this.sel.goneAt) { this.sel.goneAt = Date.now(); cx.timer.after(600, (cx) => cx.notify()); }
+        if (was !== !!this.picks()) cx.notify(); // the copy button comes and goes
+      }).on_link_click((url, cx) => {
         if (Date.now() - (this.ctrlAt ?? 0) < 2000) { this.ctrlAt = 0; browser(url, cx); } else open(url, cx);
       }));
+  }
+
+  // The text selected in the chat, onto the clipboard. Done here and not left to the text's own Ctrl+C: selecting
+  // doesn't reliably give the text the keyboard (the message box may keep it), and then that key copied nothing.
+  // Only while its text is still drawn: one scrolled far off, or behind the Terminal view, is not what Copy would
+  // be read as meaning.
+  picks() {
+    const s = this.sel;
+    return s && s.to === this.to && this.selDrawn && !(s.goneAt && Date.now() - s.goneAt > 500) ? s.text : "";
+  }
+  copyPicked(cx) {
+    if (!this.picks()) return false;
+    cx.write_to_clipboard(this.picks());
+    this.copiedAt = Date.now();
+    cx.timer.after(1500, (cx) => cx.notify());
+    cx.notify();
+    return true;
   }
 
   // A pull request beside this chat (drawn by renderPR, as in its own window), replacing the one shown.
@@ -3293,6 +3319,11 @@ export default class Tasks extends View {
       // Typing while the keyboard is elsewhere in the chat (on selected text, say) goes into the box as well. Copy and
       // other shortcuts are left alone: only a key that types a character, without Ctrl, Alt or the system key.
       .on_key_down((e, cx) => {
+        // Copy, by the usual key or a terminal's, takes the chat's selection unless text is selected in the box itself.
+        if (["ctrl-c", "ctrl-shift-c", "ctrl-insert", "cmd-c"].includes(e.keystroke) && this.picks()) {
+          const r = this.input.selected_range();
+          if (!(this.typing && r.start !== r.end) && this.copyPicked(cx)) { cx.stop_propagation(); return; }
+        }
         if (this.typing || !e.key_char || e.key_char.length !== 1 || e.key_char < " "
           || e.modifiers.control || e.modifiers.alt || e.modifiers.platform) return;
         const text = this.input.value() + e.key_char;
@@ -3413,6 +3444,8 @@ export default class Tasks extends View {
             .child(this.holdsByDefault()
               ? btn("view-now", "Send now", (cx) => this.send(cx, true))
               : btn("view-wait", "Queue", (cx) => this.send(cx, false))))
+          .when(!!this.picks() || Date.now() - (this.copiedAt ?? 0) < 1500, (el) => el.child(Date.now() - (this.copiedAt ?? 0) < 1500
+            ? div().flex_none().text_color(c.done).child("copied") : btn("view-copy", "Copy", (cx) => this.copyPicked(cx))))
           .child(btn("view-notes", `${this.notes ? "☑" : "☐"} notes`, () => { this.notes = !this.notes; this.atEnd = false; }, this.notes)))));
   }
 }
