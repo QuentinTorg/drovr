@@ -510,7 +510,7 @@ function prLink(p, task) {
 
 function taskRow(t, showRepo) {
   const s = t.status ?? {}, open = S.open === t.id, here = route()?.task === t.id;
-  const mine = t.mark === "you" || t.mark === "error", st = stage(t), news = mine && fresh(t);
+  const st = stage(t), mine = st === "you" || st === "merge", news = mine && fresh(t);
   // Filled while it has news you haven't opened, hollow once you have; green when only a merge is left.
   const color = t.mark === "error" ? "var(--bad)" : st === "merge" || st === "done" ? "var(--done)" : mine || blocked(t) ? "var(--accent)" : "var(--dim)";
   const mark = `<span style="color:${color}">${t.mark === "error" ? "!" : t.mark === "parked" ? "z" : blocked(t) ? "?"

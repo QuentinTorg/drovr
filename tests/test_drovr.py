@@ -273,6 +273,22 @@ class Behind(Case):
         self.assertFalse(self.behind())
 
 
+class Stage(Case):
+    """Done is what leaves nothing for the person: merged work, not a result nobody has read."""
+
+    def stage(self, **task):
+        self.task(repo="/r", **task)
+        return json.loads(self.drovr("ls", "--json")[1])[0]["stage"]
+
+    def test_merged_work_is_done_and_a_result_to_read_needs_you(self):
+        pr = lambda state: [{"number": 1, "url": "https://github.com/o/r/pull/1", "state": state, "wait": ""}]
+        close = {"ask": "Its pull requests are all merged or closed; close it?", "next": "you", "flagged": True}
+        self.assertEqual(self.stage(status=close, prs=pr("merged")), "done")
+        self.assertEqual(self.stage(status={"ask": "finished", "next": "nobody"}, prs=pr("merged")), "done")
+        self.assertEqual(self.stage(status={"ask": "Read the findings", "next": "nobody"}), "you")  # an investigation
+        self.assertEqual(self.stage(status={"ask": "Read the review", "next": "nobody"}, prs=pr("open")), "you")  # someone's PR, reviewed
+        self.assertEqual(self.stage(status={"ask": "Resumed; nothing asked of it yet", "next": "nobody"}), "done")
+
 
 class RateLimit(Case):
     """Once GitHub says the limit is used up, it is not asked again until the time it gives."""

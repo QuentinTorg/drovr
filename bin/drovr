@@ -87,6 +87,7 @@ CLAUDE = ["env", "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1", "CLAUDE_CODE_ENABLE_PR
 
 ENDED = " ended; decide what next"  # how the flag for agents that ended reads
 CLOSE_IT = "Its pull requests are all merged or closed; close it?"  # and the one for a task that looks finished
+RESUMED = "Resumed; nothing asked of it yet"  # agents brought back with nothing to go on with: no result to read
 CHECKIN = " steps without you; continue?"  # and the check-in after that many steps
 NO_AGENT = "Orchestrator's step reached no agent: "  # a step that went nowhere, until the task's status is read again
 
@@ -805,7 +806,7 @@ def start_agent(task, role, prompt, model=None, resume=False, kind=None, effort=
             # Everything that ended is back. Given a prompt, it is working on that; otherwise the task waits for
             # whatever it waited for before (the caller then looks again, since an interrupted turn is not running).
             before = ({"next": role, "ask": "nothing, still working"} if prompt else st.get("before")
-                      or {"next": "nobody", "ask": "Resumed; nothing asked of it yet"})
+                      or {"next": "nobody", "ask": RESUMED})
             t["status"] = {**{k: v for k, v in st.items() if k != "before"}, "flagged": False, **before, "updated": now(), "handed": False}
     update(task["id"], change)  # on record as soon as it runs; the log is found once its session opens
     if agent.get("ended"):
@@ -2747,10 +2748,24 @@ def cmd_ls(a):
 
     def stage(t):
         """Where a task stands, for a viewer's groups: it needs you, only your merge is left, it is under way, or done.
-        A working agent's task is under way even if its last summary asked you something: that summary is a turn behind."""
+        A working agent's task is under way even if its last summary asked you something: that summary is a turn behind.
+
+        Done is what leaves nothing for the person either. Merged work does: they merged it or let it be merged, and
+        whether to close the task is housekeeping, not a question that holds anything up. Work that ended any other
+        way (an investigation, a review of someone's pull request) ends in something to read, and that needs them
+        until they answer, close or park it: put with the done, it was never seen."""
         s, m, d = t.get("status") or {}, mark(t), doing(t)
-        return ("you" if m == "error" or d.endswith(" blocked") else "busy" if d else ("merge" if s.get("ready") else "you") if m == "you"
-                else "done" if s.get("next") == "nobody" else "busy")
+        prs = t.get("prs") or []
+        landed = bool(prs) and not any(p["state"] in ("open", "draft") for p in prs)
+        if m == "error" or d.endswith(" blocked"):
+            return "you"
+        if d:
+            return "busy"
+        if m == "you":
+            return "done" if s.get("ask") == CLOSE_IT else "merge" if s.get("ready") else "you"
+        if s.get("next") != "nobody":
+            return "busy"
+        return "done" if landed or m == "parked" or s.get("ask") == RESUMED else "you"
 
     def stale(t):
         """Done, with nothing new from it for over a day: a viewer folds it away."""
