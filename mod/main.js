@@ -452,6 +452,7 @@ const GAP = 20; // lines a ↑ or ↓ shows around a change
 const ALL = 400; // the longest run of them shown at once
 // A file in the pull request view: the space above its card, and the height of its header.
 const FILE_GAP = 16, FILE_HEAD = 40;
+const NEAR = 40, SCREEN = 2400; // a diff's rows are drawn NEAR at a time, for a view up to SCREEN tall (see rowsNear)
 const PR_STEP = 400; // a file's lines drawn at a time: a huge one (a lockfile) opened whole would stall the view
 // A check's result as the phone page reads it: ok, bad, or still waiting.
 const checkResult = (k) => k.__typename === "StatusContext" ? (k.state === "SUCCESS" ? "ok" : k.state === "FAILURE" || k.state === "ERROR" ? "bad" : "wait")
@@ -1036,6 +1037,31 @@ export default class Tasks extends View {
   }
 
   // Fetched on the machine that named it, once; "↻" fetches again.
+  // A fetched pull request's diff made into the rows to draw, by file (prFiles). Here, when it arrives, and not while
+  // drawing: Herdr stops a drawing that takes too long (about 50 ms), and a large diff parsed there was stopped every
+  // time, which left the view on "Fetching it…" or on its last picture, unable even to close.
+  rowsFor(d, url) {
+    // Fetched again with the same diff (as on every look): kept as they are, with the lines you showed around changes.
+    const same = (a, b) => a && b && a.length === b.length && a.every((l, i) => l === b[i]);
+    if (this.prRowsOf !== d && this.prRowsOf && this.prFoldsFor === url && this.prRowsOf.headRefOid === d.headRefOid
+      && !!this.prRowsOf.diff_cut === !!d.diff_cut && same(this.prRowsOf.diff, d.diff)) this.prRowsOf = d;
+    if (this.prRowsOf !== d) {
+      if (this.prRowsOf && this.prFoldsFor === url) this.prShown = {}; // a changed diff: its files paged afresh
+      this.prRowsOf = d;
+      const rows = diffRows(d.diff ?? [], d.diff_cut);
+      this.prFiles = [];
+      for (const r of rows) if (r.kind === "file") this.prFiles.push({ ...r, rows: [] }); else if (this.prFiles.length) { r.file = this.prFiles.at(-1); r.file.rows.push(r); }
+      // Fetched again (↻, or after a merge or update): what you folded or opened stays so; a new PR starts afresh.
+      if (this.prFoldsFor !== url) {
+        this.prFoldsFor = url;
+        this.prFolded = new Set();
+        this.prShown = {};
+        let open = 0;
+        for (const f of this.prFiles) { if (f.rows.length >= 300 || open + f.rows.length > 1000) this.prFolded.add(f.path); else open += f.rows.length; }
+      }
+    }
+  }
+
   async loadPR(cx) {
     if (!this.pr) return;
     if (ISSUE_LINK.test(this.pr.url)) return this.loadIssue(cx);
@@ -1047,7 +1073,7 @@ export default class Tasks extends View {
       pr.diff = pr.diff ? pr.diff.replace(/\n$/, "").split("\n") : [];
     } catch (e) { err = String(e?.message ?? e); }
     if (gen !== this.prGen) return;
-    if (pr) this.prData = pr;
+    if (pr) { this.rowsFor(pr, url); this.prData = pr; }
     this.prErr = pr ? null : err;
     this.prBusy = false; cx.notify();
     // GitHub starts working out whether it can merge when asked: look once more shortly (only the gate), unless a
@@ -1218,7 +1244,25 @@ export default class Tasks extends View {
 
   // Scrolling doesn't draw this view again by itself, and a whole redraw each time would make it slow: only when the
   // name to show has changed.
-  lookPinned(cx) { if (this.pinnedFile() !== this.prPinned) cx.notify(); }
+  lookPinned(cx) { if (this.pinnedFile() !== this.prPinned || JSON.stringify(this.rowsNear()) !== this.prNear) cx.notify(); }
+
+  // Which rows of each file's diff are in or near the view, as [first, one past the last] by the file's place in the
+  // list. Only those are drawn, with empty space of the same height for the rest: every row of a large pull request,
+  // built anew on each redraw, took longer than Herdr allows a view, which then stopped redrawing (and could not be
+  // closed). In steps of NEAR rows, so a redraw is asked for only when a step is crossed. From the last layout, like
+  // pinnedFile; a file not laid out yet draws none until it is, a moment later.
+  rowsNear() {
+    const y = this.prOverScroll?.offset().y ?? 0, hs = this.prCardH, lh = this.prLH || 24, out = [];
+    let top = this.prAboveH || null;
+    for (let i = 0; i < (this.prFiles ?? []).length; i++) {
+      if (top != null) top += FILE_GAP;
+      const at = top == null ? null : Math.floor((y - top - FILE_HEAD) / lh / NEAR);
+      out.push(at == null ? [0, 0] : [Math.max(0, (at - 1) * NEAR), Math.max(0, at * NEAR + Math.ceil(SCREEN / lh / NEAR + 2) * NEAR)]);
+      const h = hs?.get(i);
+      top = top == null || h == null ? null : top + h;
+    }
+    return out;
+  }
 
   renderPR() {
     if (ISSUE_LINK.test(this.pr.url)) return this.renderIssue();
@@ -1351,25 +1395,6 @@ export default class Tasks extends View {
     // Each file's changes under the Files list, as on the phone page: one card per file, a header that folds it (a big
     // one, or any past the first thousand lines, starts folded so the view stays quick), then its lines with
     // old and new numbers, added and removed lines tinted and the words that changed marked.
-    // Fetched again with the same diff (as on every look): kept as they are, with the lines you showed around changes.
-    const same = (a, b) => a && b && a.length === b.length && a.every((l, i) => l === b[i]);
-    if (this.prRowsOf !== d && this.prRowsOf && this.prFoldsFor === url && this.prRowsOf.headRefOid === d.headRefOid
-      && !!this.prRowsOf.diff_cut === !!d.diff_cut && same(this.prRowsOf.diff, d.diff)) this.prRowsOf = d;
-    if (this.prRowsOf !== d) {
-      if (this.prRowsOf && this.prFoldsFor === url) this.prShown = {}; // a changed diff: its files paged afresh
-      this.prRowsOf = d;
-      const rows = diffRows(d.diff ?? [], d.diff_cut);
-      this.prFiles = [];
-      for (const r of rows) if (r.kind === "file") this.prFiles.push({ ...r, rows: [] }); else if (this.prFiles.length) { r.file = this.prFiles.at(-1); r.file.rows.push(r); }
-      // Fetched again (↻, or after a merge or update): what you folded or opened stays so; a new PR starts afresh.
-      if (this.prFoldsFor !== url) {
-        this.prFoldsFor = url;
-        this.prFolded = new Set();
-        this.prShown = {};
-        let open = 0;
-        for (const f of this.prFiles) { if (f.rows.length >= 300 || open + f.rows.length > 1000) this.prFolded.add(f.path); else open += f.rows.length; }
-      }
-    }
     const folded = this.prFolded, dfiles = this.prFiles, shown = this.prShown;
     // GitHub's diff colours (its dark theme's, as see-through tints so a light theme works too), in the terminal's font.
     const GD = { add: "#2ea04326", addNum: "#3fb9504d", addWord: "#2ea04380", addMark: "#3fb950",
@@ -1444,10 +1469,17 @@ export default class Tasks extends View {
         .child(h_flex().flex_none().gap(6).items_center().text_size(12).font_semibold()
           .child(div().text_color(GD.addMark).child(`+${f.add}`)).child(div().text_color(GD.delMark).child(`−${f.del}`)).child(blocks(f.add, f.del)));
     };
-    const fileDiff = (f, i) => {
-      const all = split ? (f.split ??= splitRows(f.rows)) : f.rows; // (made once per fetch: prFiles is made anew)
-      const shut = folded.has(f.path), upto = shown[f.path] ?? PR_STEP, part = all.slice(0, upto);
-      const longest = (split ? f.rows : part).reduce((m, r) => Math.max(m, split ? cols(r.text) : (r.text ?? "").length), 0);
+    const fileDiff = (f, i, near) => {
+      // (a file's split rows are made once per fetch, prFiles being made anew, and only once it is open: every file's
+      // at once, on the click on Split, was more than one drawing has time for)
+      const shut = folded.has(f.path), all = shut ? [] : split ? (f.split ??= splitRows(f.rows)) : f.rows;
+      const upto = shown[f.path] ?? PR_STEP, part = all.slice(0, upto);
+      // (kept until the rows or how many show change: measuring every line on every redraw was part of the cost)
+      const lk = `${split}:${f.rows.length}:${part.length}`;
+      if (!shut && f.longestFor !== lk) [f.longestFor, f.longest] = [lk, (split ? f.rows : part).reduce((m, r) => Math.max(m, split ? cols(r.text) : (r.text ?? "").length), 0)];
+      const longest = shut ? 0 : f.longest; // (a folded file draws no lines: not measured until it is opened)
+      const [from, to] = (near[i] ?? [0, 0]).map((n) => Math.min(n, part.length));
+      const space = (n) => div().flex_none().h(n * LH);
       // Split: each side as wide as the longest line and a margin (a side clips what passes its edge), so both scroll
       // together and pairs stay side by side.
       const sideW = Math.round(Math.max(300, longest * fs * 0.62 * 1.15 + 110));
@@ -1457,14 +1489,18 @@ export default class Tasks extends View {
         .child(fileHead(f, i, shut))
         .when(!shut, (x) => x.child(div().id(`pr-fx-${i}`).w_full().overflow_x_scrollbar()
             .child(v_flex().min_w(wide).py(4).font_family(mono).text_size(fs).whitespace_nowrap()
-              .children(f.rows.length ? part.map(split ? pairLine(sideW) : line) : [line({ kind: "note", text: "No text changes" })])))
+              .children(f.rows.length ? [space(from), ...part.slice(from, to).map(split ? pairLine(sideW) : line), space(part.length - to)]
+                : [line({ kind: "note", text: "No text changes" })])))
           .when(all.length > upto, (x) => x.child(div().id(`pr-fm-${i}`).h(36).flex().items_center().justify_center().border_t_1().border_color(c.border)
             .bg(GD.hunk).text_size(12).text_color(c.accent).cursor_pointer().hover((y) => y.bg(GD.hunkNum))
             .on_click((_e, cx) => { shown[f.path] = upto + PR_STEP; cx.notify(); })
             .child(`Show ${Math.min(PR_STEP, all.length - upto)} more of ${all.length - upto} lines`))));
     };
     const fileDiffs = () => {
-      const out = dfiles.map(fileDiff);
+      this.prLH = LH;
+      const near = this.rowsNear();
+      this.prNear = JSON.stringify(near);
+      const out = dfiles.map((f, i) => fileDiff(f, i, near));
       if (d.diff_cut) out.push(div().px(16).pt(10).text_size(12).text_color(c.dim).child("… the rest is cut: ↗ opens all of it on GitHub"));
       if (d.diff_error) out.push(div().px(16).pt(10).text_size(12).text_color(c.blocked).child(`The diff could not be fetched: ${d.diff_error}`));
       return out;
