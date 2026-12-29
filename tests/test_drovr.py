@@ -285,6 +285,11 @@ class Stage(Case):
         close = {"ask": "Its pull requests are all merged or closed; close it?", "next": "you", "flagged": True}
         self.assertEqual(self.stage(status=close, prs=pr("merged")), "done")
         self.assertEqual(self.stage(status={"ask": "finished", "next": "nobody"}, prs=pr("merged")), "done")
+        self.assertEqual(self.stage(status={"ask": "Finished.", "next": "nobody"}), "done")  # nothing to read, and no pull request known
+        # A question answered after the merge, on the same task, is still something to read.
+        self.assertEqual(self.stage(status={"ask": "Read the slow start findings", "next": "nobody"}, prs=pr("merged")), "you")
+        self.stage(status=close, prs=pr("merged"))
+        self.assertNotIn("need you", self.drovr("ls")[1])  # the text list counts as the viewers group
         self.assertEqual(self.stage(status={"ask": "Read the findings", "next": "nobody"}), "you")  # an investigation
         self.assertEqual(self.stage(status={"ask": "Read the review", "next": "nobody"}, prs=pr("open")), "you")  # someone's PR, reviewed
         self.assertEqual(self.stage(status={"ask": "Resumed; nothing asked of it yet", "next": "nobody"}), "done")

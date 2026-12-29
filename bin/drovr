@@ -1500,7 +1500,9 @@ def refresh(task_id, settle, tries=2, force=False):
         prev = t.get("status") or {}
         if prev.get("updated") != based or t.get("parked") != task.get("parked"):
             return False  # someone (a flag, another job, a park) wrote while the model ran; theirs stands
-        if prev.get("flagged") and not heard:  # a flag holds until the person has said something
+        # A flag holds until the person has said something. Not the one that only says the work has landed: work
+        # the orchestrator starts after a merge may end in a question for them, which that flag would hide.
+        if prev.get("flagged") and not heard and prev.get("ask") != CLOSE_IT:
             if ENDED in prev["ask"]:
                 status["before"] = dict(status)  # the newest reading, put back when the agents are resumed
             status.update(next="you", ask=prev["ask"], flagged=True, ready=False)  # the flag is the ask, not a merge
@@ -2751,12 +2753,12 @@ def cmd_ls(a):
         A working agent's task is under way even if its last summary asked you something: that summary is a turn behind.
 
         Done is what leaves nothing for the person either. Merged work does: they merged it or let it be merged, and
-        whether to close the task is housekeeping, not a question that holds anything up. Work that ended any other
-        way (an investigation, a review of someone's pull request) ends in something to read, and that needs them
-        until they answer, close or park it: put with the done, it was never seen."""
+        whether to close the task is housekeeping, not a question that holds anything up. Work that ended in
+        something to read (an investigation, a review of someone's pull request) needs them until they close or
+        park it: put with the done, it was never seen. The status says which: its ask is "finished", or names what
+        there is to read. Not told by the task's pull requests: a question often follows a merge on the same task."""
         s, m, d = t.get("status") or {}, mark(t), doing(t)
-        prs = t.get("prs") or []
-        landed = bool(prs) and not any(p["state"] in ("open", "draft") for p in prs)
+        nothing = (s.get("ask") or "").strip(" .").lower() == "finished" or s.get("ask") == RESUMED
         if m == "error" or d.endswith(" blocked"):
             return "you"
         if d:
@@ -2765,7 +2767,7 @@ def cmd_ls(a):
             return "done" if s.get("ask") == CLOSE_IT else "merge" if s.get("ready") else "you"
         if s.get("next") != "nobody":
             return "busy"
-        return "done" if landed or m == "parked" or s.get("ask") == RESUMED else "you"
+        return "done" if nothing or m == "parked" else "you"
 
     def stale(t):
         """Done, with nothing new from it for over a day: a viewer folds it away."""
@@ -2785,13 +2787,14 @@ def cmd_ls(a):
     for t in tasks:
         by_repo.setdefault(Path(t["repo"]).name, []).append(t)
     for repo, ts in by_repo.items():
-        need = sum(1 for t in ts if (t.get("status") or {}).get("next") == "you")
+        need = sum(1 for t in ts if stage(t) in ("you", "merge"))
         print(f"{repo}" + (f"  ({need} need you)" if need else ""))
         for t in sorted(ts, key=lambda t: mark(t) == "parked"):
             s = t.get("status") or {}
             # ● needs you; ○ a step for the orchestrator that has not reached one; ! status could not be refreshed; z parked
             busy = doing(t)
             sign = {"error": "!", "you": "●", "waiting": "○", "parked": "z", "": "~" if busy else " "}[mark(t)]
+            sign = {"done": " ", "you": "●"}.get(stage(t), sign) if sign in "● " else sign  # as the viewers group it
             note = " (worktree gone)" if t.get("worktree_gone") else ""
             # While an agent works, what it does now says more than the ask it is answering.
             print(f"  {sign} {t['name']} — {busy + (' — reading…' if busy.endswith(' finished') else '…') if busy and mark(t) in ('', 'waiting') else brief(s.get('ask', 'no status yet'))}{note}" + (f"   {pr_text(t)}" if t.get("prs") else ""))
