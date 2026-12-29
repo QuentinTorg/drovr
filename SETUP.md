@@ -9,7 +9,7 @@ You are an agent setting drovr up together with the person. Ask one thing at a t
    - In Herdr, where the panel and the agents run it: `hc exec drovr --help`. Herdr keeps the PATH it was started with, and `hc server restart` keeps it too. It takes `hc server stop`, then `hc server start` from a shell that finds `drovr`. Stopping ends everything running in Herdr, so ask first. If you run in Herdr yourself, that includes you: have them do both in a terminal outside Herdr, then start you again.
 2. Ask about the big things and set each with `drovr set`:
    - `review`: should new tasks send finished work to a reviewer agent and the findings back to the author without them? Off means every finished piece of work comes to them first.
-   - `merge`: may the orchestrator merge pull requests on new tasks once reviewed and passing? This is an instruction to an agent, not a lock; say that branch protection is what really prevents a merge.
+   - `merge`: may the orchestrator merge pull requests on new tasks once reviewed and passing? `drovr merge` checks this, but an agent could still run `gh`, so it is not a lock; say that branch protection is what really prevents a merge.
    - `method`: squash, merge or rebase, when it does merge.
    - `cycles`: how many review rounds may run in a row before they are asked to look anyway.
    - `prefix`: what goes before a new task's branch name, for example `yourname/`. Look for a branch convention in their agent instructions (`~/.codex/AGENTS.md`, `~/.claude/CLAUDE.md`) and offer it.
