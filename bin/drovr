@@ -156,8 +156,9 @@ def gh_budget(cmd, cwd):
     commands, GraphQL) apart, per server."""
     host = next((cmd[i + 1] for i, x in enumerate(cmd[:-1]) if x == "--hostname"), None) \
         or next((urllib.parse.urlsplit(x).hostname for x in cmd if x.startswith("https://")), None) or os.environ.get("GH_HOST")
-    if not host and cwd:  # gh goes by the folder's remote
-        url = subprocess.run(["git", "remote", "get-url", "origin"], cwd=cwd, text=True, capture_output=True).stdout.strip()
+    if not host and cwd:  # gh goes by the folder's remotes, whatever they are called
+        urls = subprocess.run(["git", "config", "--get-regexp", r"^remote\..*\.url$"], cwd=cwd, text=True, capture_output=True).stdout.split()
+        url = urls[1] if len(urls) > 1 else ""
         host = urllib.parse.urlsplit(url).hostname if "://" in url else url.split("@")[-1].split(":")[0]
     return host or "github.com", "core" if cmd[1:2] == ["api"] and "graphql" not in cmd[2:3] else "graphql"
 
@@ -172,17 +173,17 @@ def gh_limited(cmd, cwd, said=None):
     known = read_json(path) or {}
     if said is None and not any(t > time.time() for t in known.values()):
         return None  # the usual case: nothing to work out
+    if said is not None and "rate limit" not in said.lower():
+        return None
     key = " ".join(gh_budget(cmd, cwd))
     if said is not None:
-        if "rate limit" not in said.lower():
-            return None
         host, budget = key.split()
         until = time.time() + 300  # if it won't say when (a secondary limit, or a server with no such answer)
         with contextlib.suppress(OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
             r = subprocess.run(["gh", "api", "--hostname", host, "rate_limit"], text=True, capture_output=True, timeout=30)  # costs nothing
             left = json.loads(r.stdout)["resources"][budget]
             if not left["remaining"]:
-                until = left["reset"] + 5
+                until = max(left["reset"] + 5, time.time() + 60)  # at least a minute, should this clock run ahead of GitHub's
         with contextlib.suppress(OSError):
             write_json(path, {**{k: t for k, t in known.items() if t > time.time()}, key: until})
         return until

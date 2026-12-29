@@ -273,9 +273,6 @@ class Behind(Case):
         self.assertFalse(self.behind())
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class RateLimit(Case):
     """Once GitHub says the limit is used up, it is not asked again until the time it gives."""
@@ -284,12 +281,16 @@ class RateLimit(Case):
     def test_waits_for_the_reset(self):
         import time
         go = lambda: self.drovr("pr", self.URL, "approve", "--oid", OID)
-        self.world(limited=int(time.time()) + 2)
+        self.world(limited=int(time.time()) - 62)  # so the minute it waits at least is nearly over
         self.assertIn("rate limit", go()[2])
         asked = len(self.asked("gh"))
         self.world()  # GitHub would answer now, but the time it gave has not come
         code, _, err = go()
         self.assertEqual((code, len(self.asked("gh"))), (1, asked))
         self.assertIn("not asking again until", err)
-        time.sleep(8)  # the reset, and the few seconds allowed past it
+        f = self.tmp / "state" / "gh-limits.json"
+        f.write_text(json.dumps({k: 0 for k in json.loads(f.read_text())}))  # the time it gave has come
         self.assertEqual(go()[0], 0)
+
+if __name__ == "__main__":
+    unittest.main()
