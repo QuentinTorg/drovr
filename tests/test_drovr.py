@@ -18,7 +18,9 @@ w, a = json.load(open(os.environ["WORLD"])), sys.argv[1:]
 def note(*what): open(os.environ["ASKED"], "a").write(json.dumps([os.path.basename(sys.argv[0]), *what]) + "\\n")
 note(*a)
 def say(x): print(x if isinstance(x, str) else json.dumps(x))
-if a[0] == "read": say({"text": w["screen"]})
+if w.get("limited") and "rate_limit" in a: say({"resources": {"graphql": {"remaining": 0, "reset": w["limited"]}, "core": {"remaining": 9, "reset": 0}}})
+elif w.get("limited") and a[:2] == ["pr", "view"]: sys.exit("GraphQL: API rate limit already exceeded for user ID 1.")
+elif a[0] == "read": say({"text": w["screen"]})
 elif a[0] == "get": say({"status": {"state": w["state"]}})
 elif a[0] == "ls": say({"terminals": w.get("terminals", [])})
 elif a[:2] == ["pr", "view"]:
@@ -273,3 +275,21 @@ class Behind(Case):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RateLimit(Case):
+    """Once GitHub says the limit is used up, it is not asked again until the time it gives."""
+    URL = "https://github.com/o/r/pull/7"
+
+    def test_waits_for_the_reset(self):
+        import time
+        go = lambda: self.drovr("pr", self.URL, "approve", "--oid", OID)
+        self.world(limited=int(time.time()) + 2)
+        self.assertIn("rate limit", go()[2])
+        asked = len(self.asked("gh"))
+        self.world()  # GitHub would answer now, but the time it gave has not come
+        code, _, err = go()
+        self.assertEqual((code, len(self.asked("gh"))), (1, asked))
+        self.assertIn("not asking again until", err)
+        time.sleep(8)  # the reset, and the few seconds allowed past it
+        self.assertEqual(go()[0], 0)

@@ -151,8 +151,52 @@ SANDBOXED = (" (drovr ran inside your sandbox, which can't write here. The rule 
              "command: run it again on its own, with full paths and no ~, $, pipes, redirects, && or ;)")
 
 
+def gh_budget(cmd, cwd):
+    """(server, budget) a gh command spends from: GitHub counts plain REST calls and everything else (gh's own pr
+    commands, GraphQL) apart, per server."""
+    host = next((cmd[i + 1] for i, x in enumerate(cmd[:-1]) if x == "--hostname"), None) \
+        or next((urllib.parse.urlsplit(x).hostname for x in cmd if x.startswith("https://")), None) or os.environ.get("GH_HOST")
+    if not host and cwd:  # gh goes by the folder's remote
+        url = subprocess.run(["git", "remote", "get-url", "origin"], cwd=cwd, text=True, capture_output=True).stdout.strip()
+        host = urllib.parse.urlsplit(url).hostname if "://" in url else url.split("@")[-1].split(":")[0]
+    return host or "github.com", "core" if cmd[1:2] == ["api"] and "graphql" not in cmd[2:3] else "graphql"
+
+
+def gh_limited(cmd, cwd, said=None):
+    """Until when (a time) GitHub has said this command's budget is used up, or None.
+
+    Asking again while limited is what GitHub warns it may restrict an account for, and the jobs here ask every few
+    minutes and on every agent turn: once it says so, nothing more is asked of that budget until it says it resets.
+    said: what gh just answered; a rate limit in it is written down."""
+    path = STATE / "gh-limits.json"
+    known = read_json(path) or {}
+    if said is None and not any(t > time.time() for t in known.values()):
+        return None  # the usual case: nothing to work out
+    key = " ".join(gh_budget(cmd, cwd))
+    if said is not None:
+        if "rate limit" not in said.lower():
+            return None
+        host, budget = key.split()
+        until = time.time() + 300  # if it won't say when (a secondary limit, or a server with no such answer)
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
+            r = subprocess.run(["gh", "api", "--hostname", host, "rate_limit"], text=True, capture_output=True, timeout=30)  # costs nothing
+            left = json.loads(r.stdout)["resources"][budget]
+            if not left["remaining"]:
+                until = left["reset"] + 5
+        with contextlib.suppress(OSError):
+            write_json(path, {**{k: t for k, t in known.items() if t > time.time()}, key: until})
+        return until
+    return known[key] if known.get(key, 0) > time.time() else None
+
+
 def sh(*cmd, check=True, cwd=None, stdin=None, timeout=None):
-    r = subprocess.run(cmd, cwd=cwd, input=stdin, text=True, capture_output=True, timeout=timeout)
+    until = gh_limited(cmd, cwd) if cmd[0] == "gh" else None
+    if until:
+        r = subprocess.CompletedProcess(cmd, 1, "", f"GitHub's rate limit is used up; not asking again until {time.strftime('%H:%M', time.localtime(until))}")
+    else:
+        r = subprocess.run(cmd, cwd=cwd, input=stdin, text=True, capture_output=True, timeout=timeout)
+        if cmd[0] == "gh" and r.returncode:
+            gh_limited(cmd, cwd, r.stderr or r.stdout)
     if check and r.returncode:
         out = r.stderr.strip() or r.stdout.strip()
         sys.exit(f"drovr: {' '.join(cmd[:3])}… failed: {out}" + (SANDBOXED if "Read-only file system" in out else ""))
