@@ -453,17 +453,24 @@ class Handler(BaseHTTPRequestHandler):
     # this origin it could do anything the page can. Sandboxed, it is only a picture.
     RAW_CSP = "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'"
 
-    def reply(self, code, body, kind="application/json", csp=PAGE_CSP):
+    def reply(self, code, body, kind="application/json", csp=PAGE_CSP, tag=None):
         data = body if isinstance(body, bytes) else json.dumps(body).encode()
-        self.send_response(code)
-        self.send_header("Content-Type", kind)
-        self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store")
+        # tag: what names this version of a file (see /api/raw). The browser keeps its copy and asks only whether it
+        # still holds, so a chat drawn again does not fetch its pictures again; one an agent has rewritten is new.
+        same = bool(tag) and self.headers.get("If-None-Match") == tag
+        self.send_response(304 if same else code)
+        if not same:
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "private, no-cache" if tag else "no-store")
+        if tag:
+            self.send_header("ETag", tag)
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy", csp)
         self.end_headers()
-        self.wfile.write(data)
+        if not same:
+            self.wfile.write(data)
 
     def do_GET(self):
         if not self.allowed():
@@ -567,7 +574,10 @@ class Handler(BaseHTTPRequestHandler):
                 if url.path == "/api/raw":  # the image itself, for <img>
                     if not kind or real.stat().st_size > IMAGE_LIMIT:
                         return self.reply(400, {"error": "not an image this page shows"})
-                    return self.reply(200, real.read_bytes(), kind, csp=self.RAW_CSP)
+                    at = real.stat()
+                    tag = f'"{at.st_mtime_ns:x}-{at.st_size:x}"'
+                    same = self.headers.get("If-None-Match") == tag  # unchanged: not read again either
+                    return self.reply(200, b"" if same else real.read_bytes(), kind, csp=self.RAW_CSP, tag=tag)
                 if kind:
                     return self.reply(200, {"kind": "image", "path": str(real), "size": real.stat().st_size})
                 data = real.read_bytes()[:TEXT_LIMIT]

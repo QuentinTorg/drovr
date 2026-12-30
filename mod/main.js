@@ -3109,11 +3109,16 @@ export default class Tasks extends View {
   // The pictures a message names by path (one you attached, a screenshot an agent made), small, under its text, as the
   // page shows them. A mod can only show an image from under Herdr's folder, so each is copied there once from the
   // agent's machine (copies over a month old are cleared out); one that isn't there, or isn't a picture, shows nothing. A click
-  // shows one as large as the pane allows, over the chat (see bigPic); a click there puts it away. Only plain absolute paths, which also
-  // makes them safe to hand to a shell.
+  // shows one as large as the pane allows, over the chat (see bigPic); a click there puts it away. Only plain paths, which also
+  // makes them safe to hand to a shell: absolute ones anywhere, and ones under the task's worktree (where agents write
+  // from) when written as a link's or image's address, in a code span, or from "./".
   pictures(id, text, sz, cx) {
     const on = this.view.on ?? "", fnv = (s, h) => { for (let k = 0; k < s.length; k++) h = Math.imul(h ^ s.charCodeAt(k), 16777619) >>> 0; return h.toString(16).padStart(8, "0"); };
-    const paths = [...new Set([...String(text ?? "").matchAll(/(?<![\w@%+=:,.\/~-])\/[\w@%+=:,.\/-]+\.(?:png|jpe?g|gif|webp)\b/gi)].map((m) => m[0]))].slice(0, 6);
+    const wt = String(this.task?.worktree ?? "").replace(/\/+$/, "");
+    const paths = [...new Set([...[...String(text ?? "").matchAll(/(?<![\w@%+=:,.\/~-])\/[\w@%+=:,.\/-]+\.(?:png|jpe?g|gif|webp)\b/gi)].map((m) => m[0]),
+      ...(/^\/[\w@%+=:,.\/-]+$/.test(wt) && !this.turnsOrch // the orchestrator's chat, shown in a task's view, is not written from its worktree
+        // Each part starts with something other than a dot, so a long run of "./" can be read one way only.
+        ? [...String(text ?? "").matchAll(/(?:\]\(|`|(?<![\w@%+=:,.\/~-])(?=\.\/))((?:\.{1,2}\/)*[\w@%+=:,-][\w@%+=:,.-]*(?:\/[\w@%+=:,-][\w@%+=:,.-]*)*\.(?:png|jpe?g|gif|webp))(?=[)`\s,;:!?"'*]|\.(?:\s|$)|$)/gi)].map((m) => `${wt}/${m[1].replace(/^(?:\.\/)+/, "")}`) : [])])].slice(0, 6);
     const shown = paths.map((path) => {
       const key = `${on}|${path}`, name = `${fnv(key, 2166136261)}${fnv(key, 3735928559)}${path.slice(path.lastIndexOf(".")).toLowerCase()}`;
       const d = PICTURES.get(name);

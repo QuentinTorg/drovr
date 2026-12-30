@@ -340,7 +340,7 @@ async function api(path, body) {
 // One pass over the text, so nothing a replacement wrote (an href) is matched again: a second pass could open a new
 // <a> inside an earlier href and let a crafted link break out of the attribute.
 // "[Image #2]" is how an agent's log names a picture you attached: its number is no pull request's.
-const INLINE = /`([^`\n]+)`|\*\*([^*\n]+)\*\*|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(^|[\s(])(https?:\/\/[^\s<)]*[^\s<).,;:!?'"])|(^|[\s(])#(\d+)\b|(^|[\s(])(~?\/[\w.@+-]+(?:\/[\w.@+-]+)+\.\w{1,8}(?::\d+)?)(?=[\s).,;:!?]|$)|(\[Image #\d+\])/g;
+const INLINE = /`([^`\n]+)`|\*\*([^*\n]+)\*\*|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+|(?:~?\/|\.{1,2}\/)?[\w.@+-]+(?:\/[\w.@+-]+)*\.\w{1,8})\)|(^|[\s(])(https?:\/\/[^\s<)]*[^\s<).,;:!?'"])|(^|[\s(])#(\d+)\b|(^|[\s(])(~?\/[\w.@+-]+(?:\/[\w.@+-]+)+\.\w{1,8}(?::\d+)?)(?=[\s).,;:!?]|$)|(\[Image #\d+\])/g;
 // host/owner/name of a GitHub address: a bare #N in a pull request or issue is that repo's, not the task's home one.
 const repoOf = (url) => String(url ?? "").split("/").slice(2, 5).join("/") || null;
 // The task's own pull requests open in this page (the computer fetches them), not on GitHub.
@@ -395,8 +395,9 @@ function md(text, prs = [], task = null, repo = null, refs = null) {
   const imgs = [];
   const shown = (src) => {
     const ok = /^https:\/\/[^/\s"'<>]+\/[^/\s"'<>]+\/[^/\s"'<>]+\/(blob|raw)\/[^\s"'<>]+$/.test(src);
-    // A file on this computer (an agent's screenshot) as any path is drawn: a thumbnail and a link to it.
-    if (/^~?\/[^\s"'<>]+$/.test(src) && (task || UPLOAD.test(src))) return `<p>${pathLink(task ?? "-", src, esc(src))}</p>`;
+    // A file on this computer (an agent's screenshot) as any path is drawn: a thumbnail and a link to it. One with no
+    // leading slash is in the task's worktree, where agents write from.
+    if ((/^~?\/[^\s"'<>]+$/.test(src) || (task && (CODEPATH.test(src) || /^[\w.@+-]+$/.test(src) && IMG.test(src)))) && (task || UPLOAD.test(src))) return `<p>${pathLink(task ?? "-", src, esc(src))}</p>`;
     if (!/^https?:\/\//i.test(src)) return "<p>image</p>"; // a link only to a web address, never javascript: or the like
     if (!task || !ok) return `<p><a href="${esc(src)}" target="_blank" rel="noopener">image</a></p>`;
     return `<p><img class="mdimg" data-act="viewimg" loading="lazy" alt="image" src="/api/repoimg?task=${encodeURIComponent(task)}&amp;url=${encodeURIComponent(src)}" onerror="this.replaceWith(this.alt)"></p>`;
@@ -436,7 +437,7 @@ function md(text, prs = [], task = null, repo = null, refs = null) {
         img ? m
         : code ? (task && CODEPATH.test(code.replace(/:\d+(:\d+)?$/, "")) ? pathLink(task, code, `<code>${code}</code>`) : `<code>${code}</code>`)
         : bold ? `<b>${bold}</b>`
-        : label ? link(href, label)
+        : label ? (/^https?:/i.test(href) ? link(href, label) : (task || UPLOAD.test(href)) && (href.includes("/") || IMG.test(href)) ? pathLink(task ?? "-", href, label) : m) // a file, as its path alone is drawn
         : bare ? pre + link(bare, bare)
         : n ? (num[n] ? pre2 + (task ? `<a href="${prHref(task, num[n])}">#${n}</a>` : `<a href="${esc(num[n].url)}" target="_blank" rel="noopener">#${n}</a>`)
           : task ? pre2 + `<a href="${issueHref(task, ((r) => (r ? `https://${r}/issues/${n}` : (refs && (refs[n] ?? liveRef(task, n, [...(prs ?? []).map((p) => p.url), ...Object.values(refs)].filter(Boolean)))) || n))(repo))}">#${n}</a>` : m)
