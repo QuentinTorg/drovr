@@ -257,7 +257,8 @@ def gh_api(url, endpoint, *args):
 # An issue as the page draws it, with its comments, fetched like a pull request and kept a minute. Only in a repo a
 # task works in (its checkout's origin, or one of its pull requests'), so this page is not a way to read any URL.
 issue_cache, origins = {}, {}
-ISSUE_URL = re.compile(r"^https?://([^/]+)/([^/]+)/([^/]+)/issues/(\d+)/?$")
+# Owner and name as GitHub allows them, and no more: they go into the API's path, on any repo of the server.
+ISSUE_URL = re.compile(r"^https?://([^/]+)/([\w-][\w.-]*)/([\w-][\w.-]*)/issues/(\d+)/?$")
 
 
 def origin_repo(path):
@@ -289,8 +290,9 @@ def repo_image(tid, url):
     # Each segment as it is after decoding, so "..%2F" can't step out of the repo (GitHub resolves the "..").
     if not kind or len(segs) < 2 or any(x in ("", ".", "..") or "/" in x or "\\" in x for x in segs):
         raise ValueError("not an image in a repo")
-    if f"{host}/{owner_}/{name}".lower() not in [r.lower() for r in task_repos(tid)]:
-        raise ValueError("not an image in this task's repos")
+    # On a server the task has a repo on, as the issues it may open (see /api/issue): their screenshots with them.
+    if host.lower() not in [r.split("/")[0].lower() for r in task_repos(tid)] or not re.fullmatch(r"[\w-][\w.-]*", owner_) or not re.fullmatch(r"[\w-][\w.-]*", name):
+        raise ValueError("not an image on this task's GitHub server")
     with repo_images_lock:
         hit = repo_images.get(url)
         if hit and time.time() - hit[0] < 600:

@@ -351,23 +351,32 @@ const prHref = (task, p) => `#pr/${encodeURIComponent(task)}/${encodeURIComponen
 const ISSUE = /^https?:\/\/[^/]+\/[^/]+\/[^/]+\/issues\/\d+\/?$/;
 // A pull request's or issue's page: its repository and number first, as GitHub names it, then the task it is for.
 const viewTitle = (repo, n, task) => `<h1>${repo && !/^\d+$/.test(repo) ? `${esc(repo)} ` : ""}#${esc(n)} <span class="dim" style="font-weight:400">· ${esc(task)}</span></h1>`;
-// What a bare #N means in a task's chat, from the chat itself: the item its own links give that number, else the
-// repo most of its links point at. A task that sorts another repo's issues has no pull request there to say so, and
-// its home repo (a parent of submodules, say) has other items under the same numbers.
+// What a bare #N means in a task's chat, where the chat's own links have given that number: that item, in its repo.
+// A task that sorts another repo's issues has no pull request there to say so, and its home repo (a parent of
+// submodules, say) has other items under the same numbers. Only a number the chat linked: any other is the home
+// repo's, as agents write those bare. Kept as they are seen, on this device: the page holds a chat's latest turns
+// only, and a number is talked about long after the message that linked it.
 const REFS = {};
-function chatRefs(task) {
+const refsKept = () => { try { return JSON.parse(localStorage.refs || "{}"); } catch { return {}; } };
+function chatRef(task, n) {
+  const r = REFS[task] ??= { at: 0, by: refsKept()[task] ?? {} };
   const at = S.chatsAt?.[task];
-  if (!at || !S.chats[task]) return null;
-  if (REFS[task]?.at === at) return REFS[task];
-  const by = {}, count = {}, name = {}; // repos compared without case, and named as first written
-  for (const [, repo, n] of JSON.stringify(S.chats[task]).matchAll(/https?:\/\/([^/\s"\\]+\/[\w.-]+\/[\w.-]+)\/(?:issues|pull)\/(\d+)/g)) {
-    name[repo.toLowerCase()] ??= repo;
-    (by[n] ??= new Set()).add(repo.toLowerCase());
-    (count[repo.toLowerCase()] ??= new Set()).add(n);
+  if (at && at !== r.at && S.chats[task]) {
+    r.at = at;
+    let more = false;
+    for (const [, repo, k] of JSON.stringify(S.chats[task]).matchAll(/https?:\/\/([^/\s"\\]+\/[\w.-]+\/[\w.-]+)\/(?:issues|pull)\/(\d+)/g)) {
+      // "": linked in two repos, so its links don't say which.
+      const was = r.by[k], now = was === undefined ? repo : was && was.toLowerCase() !== repo.toLowerCase() ? "" : was;
+      if (now !== was) { r.by[k] = now; more = true; }
+    }
+    if (more) {
+      const all = refsKept();
+      for (const id of Object.keys(all)) if (S.tasks.length && !S.tasks.some((t) => t.id === id)) delete all[id]; // closed tasks
+      all[task] = r.by;
+      try { localStorage.refs = JSON.stringify(all); } catch { /* full: known for this visit only */ }
+    }
   }
-  const most = Object.entries(count).sort((a, b) => b[1].size - a[1].size)[0]?.[0] ?? null;
-  // A number linked in two repos is not known by its links: the repo most are in, as for one never linked.
-  return REFS[task] = { at, repo: (n) => name[by[n]?.size === 1 ? [...by[n]][0] : most] ?? null };
+  return r.by[n] || null;
 }
 const issueHref = (task, ref) => `#issue/${encodeURIComponent(task)}/${encodeURIComponent(ref)}`;
 // Paths in what agents write open in the page; images also show inline, so a screenshot appears where it is named.
@@ -440,7 +449,7 @@ function md(text, prs = [], task = null, repo = null) {
         : label ? link(href, label)
         : bare ? pre + link(bare, bare)
         : n ? (num[n] ? pre2 + (task ? `<a href="${prHref(task, num[n])}">#${n}</a>` : `<a href="${esc(num[n].url)}" target="_blank" rel="noopener">#${n}</a>`)
-          : task ? pre2 + `<a href="${issueHref(task, ((r) => (r ? `https://${r}/issues/${n}` : n))(repo ?? chatRefs(task)?.repo(n)))}">#${n}</a>` : m)
+          : task ? pre2 + `<a href="${issueHref(task, ((r) => (r ? `https://${r}/issues/${n}` : n))(repo ?? chatRef(task, n)))}">#${n}</a>` : m)
         : task || UPLOAD.test(path) ? pre3 + pathLink(task ?? "-", path, path) : m)
       .replace(/\n/g, "<br>");
   }
