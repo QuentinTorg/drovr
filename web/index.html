@@ -351,6 +351,24 @@ const prHref = (task, p) => `#pr/${encodeURIComponent(task)}/${encodeURIComponen
 const ISSUE = /^https?:\/\/[^/]+\/[^/]+\/[^/]+\/issues\/\d+\/?$/;
 // A pull request's or issue's page: its repository and number first, as GitHub names it, then the task it is for.
 const viewTitle = (repo, n, task) => `<h1>${repo && !/^\d+$/.test(repo) ? `${esc(repo)} ` : ""}#${esc(n)} <span class="dim" style="font-weight:400">· ${esc(task)}</span></h1>`;
+// What a bare #N means in a task's chat, from the chat itself: the item its own links give that number, else the
+// repo most of its links point at. A task that sorts another repo's issues has no pull request there to say so, and
+// its home repo (a parent of submodules, say) has other items under the same numbers.
+const REFS = {};
+function chatRefs(task) {
+  const at = S.chatsAt?.[task];
+  if (!at || !S.chats[task]) return null;
+  if (REFS[task]?.at === at) return REFS[task];
+  const by = {}, count = {}, name = {}; // repos compared without case, and named as first written
+  for (const [, repo, n] of JSON.stringify(S.chats[task]).matchAll(/https?:\/\/([^/\s"\\]+\/[\w.-]+\/[\w.-]+)\/(?:issues|pull)\/(\d+)/g)) {
+    name[repo.toLowerCase()] ??= repo;
+    (by[n] ??= new Set()).add(repo.toLowerCase());
+    (count[repo.toLowerCase()] ??= new Set()).add(n);
+  }
+  const most = Object.entries(count).sort((a, b) => b[1].size - a[1].size)[0]?.[0] ?? null;
+  // A number linked in two repos is not known by its links: the repo most are in, as for one never linked.
+  return REFS[task] = { at, repo: (n) => name[by[n]?.size === 1 ? [...by[n]][0] : most] ?? null };
+}
 const issueHref = (task, ref) => `#issue/${encodeURIComponent(task)}/${encodeURIComponent(ref)}`;
 // Paths in what agents write open in the page; images also show inline, so a screenshot appears where it is named.
 const IMG = /\.(png|jpe?g|gif|webp|svg)$/i;
@@ -422,7 +440,7 @@ function md(text, prs = [], task = null, repo = null) {
         : label ? link(href, label)
         : bare ? pre + link(bare, bare)
         : n ? (num[n] ? pre2 + (task ? `<a href="${prHref(task, num[n])}">#${n}</a>` : `<a href="${esc(num[n].url)}" target="_blank" rel="noopener">#${n}</a>`)
-          : task ? pre2 + `<a href="${issueHref(task, repo ? `https://${repo}/issues/${n}` : n)}">#${n}</a>` : m)
+          : task ? pre2 + `<a href="${issueHref(task, ((r) => (r ? `https://${r}/issues/${n}` : n))(repo ?? chatRefs(task)?.repo(n)))}">#${n}</a>` : m)
         : task || UPLOAD.test(path) ? pre3 + pathLink(task ?? "-", path, path) : m)
       .replace(/\n/g, "<br>");
   }
