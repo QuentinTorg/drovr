@@ -3116,7 +3116,9 @@ export default class Tasks extends View {
     const on = this.view.on ?? "", fnv = (s, h) => { for (let k = 0; k < s.length; k++) h = Math.imul(h ^ s.charCodeAt(k), 16777619) >>> 0; return h.toString(16).padStart(8, "0"); };
     const wt = String(this.task?.worktree ?? "").replace(/\/+$/, "");
     const paths = [...new Set([...[...String(text ?? "").matchAll(/(?<![\w@%+=:,.\/~-])\/[\w@%+=:,.\/-]+\.(?:png|jpe?g|gif|webp)\b/gi)].map((m) => m[0]),
-      ...(/^\/[\w@%+=:,.\/-]+$/.test(wt) ? [...String(text ?? "").matchAll(/(?:\]\(|`|(?<![\w@%+=:,.\/~-])(?=\.\/))((?:\.{1,2}\/)*[\w@%+=:,.-]+(?:\/[\w@%+=:,.-]+)*\.(?:png|jpe?g|gif|webp))(?=[)`\s]|$)/gi)].map((m) => `${wt}/${m[1]}`) : [])])].slice(0, 6);
+      ...(/^\/[\w@%+=:,.\/-]+$/.test(wt) && !this.turnsOrch // the orchestrator's chat, shown in a task's view, is not written from its worktree
+        // Each part starts with something other than a dot, so a long run of "./" can be read one way only.
+        ? [...String(text ?? "").matchAll(/(?:\]\(|`|(?<![\w@%+=:,.\/~-])(?=\.\/))((?:\.{1,2}\/)*[\w@%+=:,-][\w@%+=:,.-]*(?:\/[\w@%+=:,-][\w@%+=:,.-]*)*\.(?:png|jpe?g|gif|webp))(?=[)`\s,;:!?"'*]|\.(?:\s|$)|$)/gi)].map((m) => `${wt}/${m[1].replace(/^(?:\.\/)+/, "")}`) : [])])].slice(0, 6);
     const shown = paths.map((path) => {
       const key = `${on}|${path}`, name = `${fnv(key, 2166136261)}${fnv(key, 3735928559)}${path.slice(path.lastIndexOf(".")).toLowerCase()}`;
       const d = PICTURES.get(name);
