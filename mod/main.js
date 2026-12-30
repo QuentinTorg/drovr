@@ -1874,7 +1874,7 @@ export default class Tasks extends View {
     const group = (repo) => {
       const ts = tasks.filter((t) => where(t) === repo && !stale(t) && !t.pinned)
         .sort((a, b) => (ORDER[a.mark] ?? 3) - (ORDER[b.mark] ?? 3) || a.name.localeCompare(b.name));
-      const n = ts.filter((t) => t.mark === "you" || t.mark === "error").length;
+      const n = ts.filter((t) => stage(t) === "you").length; // as the count at the top
       return v_flex().gap(1)
         .child(h_flex().px(10).pt(8).pb(2).gap(6).text_size(11).text_color(c.dim)
           .child(div().flex_1().min_w(0).truncate().child(repo.replace(/\n.*$/, "")))
