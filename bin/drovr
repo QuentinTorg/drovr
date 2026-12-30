@@ -1378,6 +1378,34 @@ def agent_links(turns):
             for u in PR_URL.findall(m.get("text") or "")}
 
 
+REF_URL = re.compile(r"https?://([^\s/\"\\]+)/([\w.-]+/[\w.-]+)/(?:issues|pull)/(\d+)(?![\w-])")
+
+
+def task_hosts(task):
+    """The GitHub servers the task works with: its home repo's remotes, and its pull requests'."""
+    urls = subprocess.run(["git", "config", "--get-regexp", r"^remote\..*\.url$"], cwd=task["repo"], text=True,
+                          capture_output=True).stdout.split()[1::2] if os.path.isdir(task.get("repo") or "") else []
+    urls += [p["url"] for p in task.get("prs") or []]
+    return {((urllib.parse.urlsplit(u).hostname if "://" in u else u.split("@")[-1].split(":")[0]) or "").lower() for u in urls} - {""}
+
+
+def chat_refs(turns, hosts, refs=None):
+    """What a bare #N means in the task's chat, for the numbers its messages have linked: number -> that item's
+    address. A task that sorts another repo's issues has no pull request there to say so, and its home repo (a parent
+    of submodules, say) has other items under the same numbers. Anyone's messages count, the person's too: this only
+    places a number, it claims nothing as the task's. "" for a number linked in two repos: its links don't say which.
+    Addresses are kept in their /issues/ form, which GitHub answers for a pull request as well. Only on the task's
+    own servers (hosts): another site's address of the same shape (a bug tracker's, say) is no item GitHub can show."""
+    refs = dict(refs or {})
+    for t in turns:
+        for m in t.get("msgs") or []:
+            for host, repo, n in REF_URL.findall(m.get("text") or ""):
+                url = f"https://{host}/{repo}/issues/{n}"
+                if host.lower() in hosts:
+                    refs[n] = url if refs.get(n, url).lower() == url.lower() else ""
+    return refs
+
+
 def next_status(task, turns, states="", final=True, force=False):
     """Status after `turns`, given the task's previous status. None if nothing is new.
 
@@ -1426,6 +1454,7 @@ def next_status(task, turns, states="", final=True, force=False):
     # An agent may open pull requests from a branch drovr never sees (another worktree of its own, say), so the
     # links it writes are kept too. All finished turns the first time, so tasks from before this catch up.
     status["linked"] = sorted(set(prev.get("linked") or []) | agent_links(new if "linked" in prev else done))
+    status["refs"] = chat_refs(new if "refs" in prev else done, task_hosts(task), prev.get("refs"))
     for t in new:
         upto[t["role"]] = max(upto.get(t["role"], ""), t["ts"])
     heard = any(" from the person: " in line for t in new for line in t["lines"])
@@ -3059,10 +3088,11 @@ def refresh_prs(task):
     """Find the task's pull requests by its branches and note what each waits for. No model."""
     if not os.path.isdir(task["repo"]):
         return
-    if (task.get("status") or {}) and "linked" not in task["status"]:
+    if (task.get("status") or {}) and not {"linked", "refs"} <= set(task["status"]):
         # A task from before links were kept: read its finished turns once, rather than wait for its next summary.
-        links = sorted(agent_links([t for t in chat_turns(task) if t["done"]]))
-        task = update(task["id"], lambda t: t.setdefault("status", {}).update(linked=links)) or task
+        done = [t for t in chat_turns(task) if t["done"]]
+        kept = {"linked": sorted(agent_links(done)), "refs": chat_refs(done, task_hosts(task))}
+        task = update(task["id"], lambda t: [t.setdefault("status", {}).setdefault(k, v) for k, v in kept.items()]) or task
     names = task_branches(task)
     places = branch_places(task, names)
     listed = {d: repo_prs(d) for d in places}

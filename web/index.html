@@ -351,33 +351,6 @@ const prHref = (task, p) => `#pr/${encodeURIComponent(task)}/${encodeURIComponen
 const ISSUE = /^https?:\/\/[^/]+\/[^/]+\/[^/]+\/issues\/\d+\/?$/;
 // A pull request's or issue's page: its repository and number first, as GitHub names it, then the task it is for.
 const viewTitle = (repo, n, task) => `<h1>${repo && !/^\d+$/.test(repo) ? `${esc(repo)} ` : ""}#${esc(n)} <span class="dim" style="font-weight:400">· ${esc(task)}</span></h1>`;
-// What a bare #N means in a task's chat, where the chat's own links have given that number: that item, in its repo.
-// A task that sorts another repo's issues has no pull request there to say so, and its home repo (a parent of
-// submodules, say) has other items under the same numbers. Only a number the chat linked: any other is the home
-// repo's, as agents write those bare. Kept as they are seen, on this device: the page holds a chat's latest turns
-// only, and a number is talked about long after the message that linked it.
-const REFS = {};
-const refsKept = () => { try { return JSON.parse(localStorage.refs || "{}"); } catch { return {}; } };
-function chatRef(task, n, learn = false) {
-  const r = REFS[task] ??= { at: 0, by: refsKept()[task] ?? {} };
-  const at = S.chatsAt?.[task];
-  if (at && at !== r.at && S.chats[task]) {
-    r.at = at;
-    let more = false;
-    for (const [, repo, k] of JSON.stringify(S.chats[task]).matchAll(/https?:\/\/([^/\s"\\]+\/[\w.-]+\/[\w.-]+)\/(?:issues|pull)\/(\d+)/g)) {
-      // "": linked in two repos, so its links don't say which.
-      const was = r.by[k], now = was === undefined ? repo : was && was.toLowerCase() !== repo.toLowerCase() ? "" : was;
-      if (now !== was) { r.by[k] = now; more = true; }
-    }
-    if (more) {
-      const all = refsKept();
-      for (const id of Object.keys(all)) if (S.tasks.length && !S.tasks.some((t) => t.id === id)) delete all[id]; // closed tasks
-      all[task] = r.by;
-      try { localStorage.refs = JSON.stringify(all); } catch { /* full: known for this visit only */ }
-    }
-  }
-  return learn ? null : r.by[n] || null;
-}
 const issueHref = (task, ref) => `#issue/${encodeURIComponent(task)}/${encodeURIComponent(ref)}`;
 // Paths in what agents write open in the page; images also show inline, so a screenshot appears where it is named.
 const IMG = /\.(png|jpe?g|gif|webp|svg)$/i;
@@ -390,7 +363,24 @@ function pathLink(task, raw, label) {
   const path = raw.replace(/:\d+(:\d+)?$/, ""); // a :line suffix opens the file
   return (IMG.test(path) ? thumb(task, path) : "") + `<a href="${fileHref(task, path)}">${label}</a>`;
 }
-function md(text, prs = [], task = null, repo = null, chat = true) { // chat: its #N may be one the task's chat linked
+// refs: where the task's chat has linked a number (its status.refs, kept by the machine): a bare #N that is none of
+// its pull requests is that item; any other is the home repo's, as agents write those bare.
+// The machine's record is written as each turn ends. Until then, a number linked since is found in the chat as loaded.
+// Only on a server the task is known to use (known: its pull requests' and its record's), when any is known.
+const LIVE = {};
+function liveRef(task, n, known) {
+  const at = S.chatsAt?.[task], l = LIVE[task] && LIVE[task].at === at ? LIVE[task] : (LIVE[task] = { at, by: {} });
+  if (!l.read && S.chats[task]) {
+    l.read = true;
+    for (const [, repo, k] of JSON.stringify(S.chats[task]).matchAll(/https?:\/\/([^/\s"\\]+\/[\w.-]+\/[\w.-]+)\/(?:issues|pull)\/(\d+)(?![\w-])/g)) {
+      const url = `https://${repo}/issues/${k}`;
+      l.by[k] = (l.by[k] ?? url).toLowerCase() === url.toLowerCase() ? url : ""; // "": linked in two repos
+    }
+  }
+  const url = l.by[n], host = (u) => u.split("/")[2]?.toLowerCase();
+  return url && (!known.length || known.some((u) => host(u) === host(url))) ? url : null;
+}
+function md(text, prs = [], task = null, repo = null, refs = null) {
   // Within one repo's text, #N is only that repo's pull request.
   const num = Object.fromEntries((prs ?? []).filter((p) => !repo || repoOf(p.url)?.toLowerCase() === repo.toLowerCase()).map((p) => [String(p.number), p]));
   const byUrl = Object.fromEntries(prs.map((p) => [p.url, p]));
@@ -449,7 +439,7 @@ function md(text, prs = [], task = null, repo = null, chat = true) { // chat: it
         : label ? link(href, label)
         : bare ? pre + link(bare, bare)
         : n ? (num[n] ? pre2 + (task ? `<a href="${prHref(task, num[n])}">#${n}</a>` : `<a href="${esc(num[n].url)}" target="_blank" rel="noopener">#${n}</a>`)
-          : task ? pre2 + `<a href="${issueHref(task, ((r) => (r ? `https://${r}/issues/${n}` : n))(repo ?? (chat ? chatRef(task, n) : null)))}">#${n}</a>` : m)
+          : task ? pre2 + `<a href="${issueHref(task, ((r) => (r ? `https://${r}/issues/${n}` : (refs && (refs[n] ?? liveRef(task, n, [...(prs ?? []).map((p) => p.url), ...Object.values(refs)].filter(Boolean)))) || n))(repo))}">#${n}</a>` : m)
         : task || UPLOAD.test(path) ? pre3 + pathLink(task ?? "-", path, path) : m)
       .replace(/\n/g, "<br>");
   }
@@ -558,7 +548,7 @@ function taskRow(t, showRepo) {
   let more = "";
   if (open) {
     more = `<div class="more">
-      ${s.summary || t.behind ? `<div class="summary${t.behind ? " old" : ""}">${t.behind ? `<span class="was">Before this: ${esc(s.ask)}</span>` : ""}${s.summary ? md(s.summary, t.prs, t.id) : ""}</div>` : ""}
+      ${s.summary || t.behind ? `<div class="summary${t.behind ? " old" : ""}">${t.behind ? `<span class="was">Before this: ${esc(s.ask)}</span>` : ""}${s.summary ? md(s.summary, t.prs, t.id, null, s.refs ?? {}) : ""}</div>` : ""}
       ${(() => {
         // Three tiers. The one thing to do now, big; what the task may do on its own, as switches; the rare and
         // final, as small words at the end.
@@ -1156,7 +1146,7 @@ function historyHtml(r, role, turns) {
     const about = front && m.text.startsWith(front) ? [named.name, m.text.slice(front.length)] : loose ? [loose[2] || loose[1], loose[3]] : null;
     if (about) m = { ...m, text: about[1], about: about[0] };
     return `<div class="who ${you ? "mine" : ""}"><b>${esc(head)}</b> ${time(m.ts)}</div>
-      <div class="bub ${m.kind === "reply" ? "reply" : ""} ${you ? "mine" : ""}" ${id}>${m.about ? `<div class="about" style="padding:0 0 2px">▸ ${esc(m.about)}</div>` : ""}${md(m.text, t?.prs, t?.id)}</div>`;
+      <div class="bub ${m.kind === "reply" ? "reply" : ""} ${you ? "mine" : ""}" ${id}>${m.about ? `<div class="about" style="padding:0 0 2px">▸ ${esc(m.about)}</div>` : ""}${md(m.text, t?.prs, t?.id, null, t?.status?.refs ?? {})}</div>`;
   }).join("");
   // Held messages where they will land, at the end of the chat: hollow and muted, since they have not gone yet,
   // with who they wait for and "send now" over each. Tap the text to take it back into the box and change it: the
@@ -1749,7 +1739,7 @@ function renderFile(r) {
   else if (d.error) body = `<div class="err">${esc(d.error)}</div>`;
   else if (d.kind === "image") body = `<a href="${rawSrc(r.task, r.file)}" target="_blank" rel="noopener"><img class="fileimg" alt="" src="${rawSrc(r.task, r.file)}"></a>`;
   else if (d.kind === "binary") body = `<div class="dim">${(d.size / 1024).toFixed(0)} kB</div>`;
-  else if (/\.md$/i.test(r.file)) body = `<div class="card"><div class="cb">${md(d.text, t?.prs, r.task, null, false)}</div></div>`;
+  else if (/\.md$/i.test(r.file)) body = `<div class="card"><div class="cb">${md(d.text, t?.prs, r.task)}</div></div>`;
   else body = `<div class="card"><div class="diff">${d.text.replace(/\n$/, "").split("\n").map((l, i) =>
       `<div class="dl" style="grid-template-columns:3.4em max-content"><span class="n">${i + 1}</span><span class="c">${esc(l) || " "}</span></div>`).join("")}</div></div>${d.cut ? `<div class="dim">…</div>` : ""}`;
   $("#chat").innerHTML = head + `<div class="scroll"><div class="prview fileview"><div class="dim dpath" style="margin-bottom:8px;overflow-wrap:anywhere">${esc(d?.path ?? r.file)}</div>${body}</div></div>`;
@@ -1845,7 +1835,6 @@ async function chatOf(key) {
   if (n < (answered[key] ?? 0)) return null;
   answered[key] = n;
   S.chats[key] = turns; S.chatsAt[key] = Date.now();
-  if (key !== "orchestrator") chatRef(key, "", true); // its links noted as it lands: a number may be drawn only once they have gone
   landed(key, turns);
   return turns;
 }

@@ -474,22 +474,25 @@ function namedPR(prs, repo, n) {
 }
 
 // Plain text as Markdown with its links live: web addresses, and "#599" for the task's own pull requests.
-function linked(text, prs = []) {
+// refs: where the task's chat has linked a number (its status.refs): a bare #N that is no pull request of the task's
+// goes there, so an issue in another repo opens as the phone page opens it.
+function linked(text, prs = [], refs = null) {
   const plain = (s) => s.replace(/[\\`*_[\]<>]/g, "\\$&");
   return (text ?? "").split(/(https?:\/\/[^\s)<>]*[^\s)<>.,;:!?'"])/).map((part, i) => i % 2 ? `<${part}>`
     // "[Image #2]" is how an agent's log names a picture the person attached: its number is no pull request's.
     : part.split(/(\[Image #\d+\]|(?:[\w.-]+)?#\d+\b)/).map((x, j) => {
       const [, repo, n] = (j % 2 && x.match(/^(.*)#(\d+)$/)) || [], p = n && namedPR(prs, repo, n);
-      return p ? `[${plain(x)}](${p.url})` : plain(x);
+      const to = p?.url ?? (n && !repo && refs?.[n]); // not a pull request of the task's: where its chat linked that number
+      return to ? `[${plain(x)}](${to})` : plain(x);
     }).join("")).join("");
 }
 
 // An agent's own Markdown, kept as it wrote it, with "#599" linked for the task's own pull requests.
-const mdLinked = (text, prs = []) => {
+const mdLinked = (text, prs = [], refs = null) => {
   const url = prUrls(prs);
   // Links, addresses and code the agent wrote stay as they are: a number inside a link's text made a link in a link.
   return (text ?? "").split(/(\[[^\]\n]*\]\([^)\s]*\)|\[Image #\d+\]|`[^`\n]*`|https?:\/\/\S+)/).map((part, i) => i % 2 ? part
-    : part.replace(/(^|[\s(])#(\d+)\b/g, (m, pre, n) => (url[n] ? `${pre}[#${n}](${url[n]})` : m))).join("");
+    : part.replace(/(^|[\s(])#(\d+)\b/g, (m, pre, n) => (url[n] || refs?.[n] ? `${pre}[#${n}](${url[n] || refs[n]})` : m))).join("");
 };
 
 // Codex shows its model in the status line at the bottom, e.g. "GPT-6.2-Sol medium · Context 3% used".
@@ -1726,7 +1729,7 @@ export default class Tasks extends View {
       // can't be: there it is laid out in pieces, linking only the numbers that show; what follows the last is cut.
       // A number two of its repos share is left as text, as there is no telling which is meant.
       const lineOf = () => {
-        if (open) return links(t, `line-${t.key}`, linked(line, t.prs));
+        if (open) return links(t, `line-${t.key}`, linked(line, t.prs, t.status?.refs));
         // Nearer to what really fits (5.8 px a character) than `seen`, which errs short so that no number goes missing.
         const fits = line.slice(0, Math.max(0, Math.floor(((this.width ?? 280) - 16 - 20) / 5.8)));
         const parts = [];
@@ -1795,7 +1798,7 @@ export default class Tasks extends View {
         // Behind (see drovr ls): the ask the row no longer shows, and the summary, both as what was before this work.
         .when(open && (!!s.summary || !!t.behind), (el) => el.child(div().pl(16).pt(3).text_size(12).text_color(t.behind ? c.dim : c.muted)
           .when(!!t.behind, (x) => x.child(div().child(`Before this: ${s.ask ?? ""}`)))
-          .when(!!s.summary, (x) => x.child(links(t, `summary-${t.key}`, linked(s.summary, t.prs))))))
+          .when(!!s.summary, (x) => x.child(links(t, `summary-${t.key}`, linked(s.summary, t.prs, s.refs))))))
         // Its agents by role; a click on a running one goes to its terminal.
         .when(open, (el) => el.child(h_flex().pl(16).pt(3).gap(8).flex_wrap().text_size(11).text_color(c.dim)
           .when(!(t.agents ?? []).length, (x) => x.child("no agents"))
@@ -3228,7 +3231,7 @@ export default class Tasks extends View {
     const running = (a) => { const t = took(a); return !t || t.endsWith("s") && !t.includes("m") ? "" : ` for ${t.replace(/ \d+s$/, "")}`; };
     const gutter = (mark, color) => div().flex_none().w(sz(16)).text_color(color).child(mark);
     // A pull request's or issue's link opens beside the chat; with Ctrl held or a middle click, any link goes to the browser.
-    const mdOne = (id, text) => this.ctrlLinks(id, TextView.markdown(id, mdLinked(text, this.task?.prs)).selectable(true),
+    const mdOne = (id, text) => this.ctrlLinks(id, TextView.markdown(id, mdLinked(text, this.task?.prs, this.task?.status?.refs)).selectable(true),
       (url, cx) => (SHOWN_LINK(url) ? this.showPR(url.replace(/\/$/, ""), cx) : openLink(url, cx, this.view.on ?? null, this.task?.prs)));
     // A Mermaid diagram (a ```mermaid block) drawn as a picture between the text around it (see diagram). Code blocks
     // are found in order, as the page does, so one quoted inside another block stays text.
