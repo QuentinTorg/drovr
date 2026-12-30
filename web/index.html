@@ -365,6 +365,16 @@ function pathLink(task, raw, label) {
 }
 // refs: where the task's chat has linked a number (its status.refs, kept by the machine): a bare #N that is none of
 // its pull requests is that item; any other is the home repo's, as agents write those bare.
+// The machine's record is written as each turn ends. Until then, a number linked since is found in the chat as loaded.
+const LIVE = {};
+function liveRef(task, n) {
+  const at = S.chatsAt?.[task], l = LIVE[task]?.at === at ? LIVE[task] : (LIVE[task] = { at, by: {} });
+  if (!l.read && S.chats[task]) {
+    l.read = true;
+    for (const [, repo, k] of JSON.stringify(S.chats[task]).matchAll(/https?:\/\/([^/\s"\\]+\/[\w.-]+\/[\w.-]+)\/(?:issues|pull)\/(\d+)(?![\w-])/g)) l.by[k] ??= `https://${repo}/issues/${k}`;
+  }
+  return l.by[n];
+}
 function md(text, prs = [], task = null, repo = null, refs = null) {
   // Within one repo's text, #N is only that repo's pull request.
   const num = Object.fromEntries((prs ?? []).filter((p) => !repo || repoOf(p.url)?.toLowerCase() === repo.toLowerCase()).map((p) => [String(p.number), p]));
@@ -424,7 +434,7 @@ function md(text, prs = [], task = null, repo = null, refs = null) {
         : label ? link(href, label)
         : bare ? pre + link(bare, bare)
         : n ? (num[n] ? pre2 + (task ? `<a href="${prHref(task, num[n])}">#${n}</a>` : `<a href="${esc(num[n].url)}" target="_blank" rel="noopener">#${n}</a>`)
-          : task ? pre2 + `<a href="${issueHref(task, ((r) => (r ? `https://${r}/issues/${n}` : refs?.[n] || n))(repo))}">#${n}</a>` : m)
+          : task ? pre2 + `<a href="${issueHref(task, ((r) => (r ? `https://${r}/issues/${n}` : (refs && (refs[n] ?? liveRef(task, n))) || n))(repo))}">#${n}</a>` : m)
         : task || UPLOAD.test(path) ? pre3 + pathLink(task ?? "-", path, path) : m)
       .replace(/\n/g, "<br>");
   }

@@ -316,17 +316,20 @@ class RateLimit(Case):
         self.assertEqual(go()[0], 0)
 
 class Refs(unittest.TestCase):
-    """A bare #N goes where the chat's links put that number, on both viewers."""
+    """A bare #N goes where the chat's links put that number."""
 
     def test_a_number_goes_to_the_repo_its_links_name_and_nowhere_when_they_disagree(self):
-        from importlib.machinery import SourceFileLoader
+        import importlib.machinery, importlib.util
         with tempfile.TemporaryDirectory() as tmp, unittest.mock.patch.dict(os.environ, DROVR_STATE=tmp, DROVR_CONFIG=tmp):
-            d = SourceFileLoader("drovr_refs", DROVR).load_module()
+            spec = importlib.util.spec_from_loader("drovr_refs", importlib.machinery.SourceFileLoader("drovr_refs", DROVR))
+            d = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(d)
         turn = lambda *texts: {"msgs": [{"kind": "to", "text": t} for t in texts]}
-        refs = d.chat_refs([turn("see https://github.com/o/parts/issues/7, and https://github.com/o/parts/pull/9.", "#12 is ours")])
+        refs = d.chat_refs([turn("see http://github.com/o/parts/issues/7, and https://github.com/o/parts/pull/9.", "#12 is ours",
+                                 "https://tracker.example/organizations/o/issues/4521")], {"github.com"})
         self.assertEqual(refs, {"7": "https://github.com/o/parts/issues/7", "9": "https://github.com/o/parts/issues/9"})
         # Kept as later turns add to it; the same number in a second repo no longer says which.
-        refs = d.chat_refs([turn("https://github.com/o/home/issues/7 https://github.com/o/parts/issues/8")], refs)
+        refs = d.chat_refs([turn("https://github.com/o/home/issues/7 https://github.com/o/parts/issues/8")], {"github.com"}, refs)
         self.assertEqual((refs["7"], refs["8"], refs["9"]), ("", "https://github.com/o/parts/issues/8", "https://github.com/o/parts/issues/9"))
 
 
