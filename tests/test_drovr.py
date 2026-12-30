@@ -4,7 +4,7 @@ Nothing real is touched: `hc` and `gh` are stand-ins on PATH that answer from a 
 asked, drovr's state is a temporary folder, and the one git case builds its own repos there.
 A test belongs here if the rule it guards cost someone a message, a merge or their work when it broke. Not for a
 fix that the code's shape now makes impossible to undo, and not a second test of something already covered."""
-import json, os, subprocess, tempfile, unittest
+import json, os, subprocess, tempfile, unittest, unittest.mock
 from pathlib import Path
 
 DROVR = str(Path(__file__).resolve().parent.parent / "bin" / "drovr")
@@ -314,6 +314,21 @@ class RateLimit(Case):
         f = self.tmp / "state" / "gh-limits.json"
         f.write_text(json.dumps({k: 0 for k in json.loads(f.read_text())}))  # the time it gave has come
         self.assertEqual(go()[0], 0)
+
+class Refs(unittest.TestCase):
+    """A bare #N goes where the chat's links put that number, on both viewers."""
+
+    def test_a_number_goes_to_the_repo_its_links_name_and_nowhere_when_they_disagree(self):
+        from importlib.machinery import SourceFileLoader
+        with tempfile.TemporaryDirectory() as tmp, unittest.mock.patch.dict(os.environ, DROVR_STATE=tmp, DROVR_CONFIG=tmp):
+            d = SourceFileLoader("drovr_refs", DROVR).load_module()
+        turn = lambda *texts: {"msgs": [{"kind": "to", "text": t} for t in texts]}
+        refs = d.chat_refs([turn("see https://github.com/o/parts/issues/7, and https://github.com/o/parts/pull/9.", "#12 is ours")])
+        self.assertEqual(refs, {"7": "https://github.com/o/parts/issues/7", "9": "https://github.com/o/parts/issues/9"})
+        # Kept as later turns add to it; the same number in a second repo no longer says which.
+        refs = d.chat_refs([turn("https://github.com/o/home/issues/7 https://github.com/o/parts/issues/8")], refs)
+        self.assertEqual((refs["7"], refs["8"], refs["9"]), ("", "https://github.com/o/parts/issues/8", "https://github.com/o/parts/issues/9"))
+
 
 if __name__ == "__main__":
     unittest.main()
