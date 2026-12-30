@@ -1386,7 +1386,7 @@ def task_hosts(task):
     urls = subprocess.run(["git", "config", "--get-regexp", r"^remote\..*\.url$"], cwd=task["repo"], text=True,
                           capture_output=True).stdout.split()[1::2] if os.path.isdir(task.get("repo") or "") else []
     urls += [p["url"] for p in task.get("prs") or []]
-    return {(urllib.parse.urlsplit(u).hostname if "://" in u else u.split("@")[-1].split(":")[0] or "").lower() for u in urls} - {""}
+    return {((urllib.parse.urlsplit(u).hostname if "://" in u else u.split("@")[-1].split(":")[0]) or "").lower() for u in urls} - {""}
 
 
 def chat_refs(turns, hosts, refs=None):

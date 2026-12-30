@@ -366,14 +366,19 @@ function pathLink(task, raw, label) {
 // refs: where the task's chat has linked a number (its status.refs, kept by the machine): a bare #N that is none of
 // its pull requests is that item; any other is the home repo's, as agents write those bare.
 // The machine's record is written as each turn ends. Until then, a number linked since is found in the chat as loaded.
+// Only on a server the task is known to use (known: its pull requests' and its record's), when any is known.
 const LIVE = {};
-function liveRef(task, n) {
-  const at = S.chatsAt?.[task], l = LIVE[task]?.at === at ? LIVE[task] : (LIVE[task] = { at, by: {} });
+function liveRef(task, n, known) {
+  const at = S.chatsAt?.[task], l = LIVE[task] && LIVE[task].at === at ? LIVE[task] : (LIVE[task] = { at, by: {} });
   if (!l.read && S.chats[task]) {
     l.read = true;
-    for (const [, repo, k] of JSON.stringify(S.chats[task]).matchAll(/https?:\/\/([^/\s"\\]+\/[\w.-]+\/[\w.-]+)\/(?:issues|pull)\/(\d+)(?![\w-])/g)) l.by[k] ??= `https://${repo}/issues/${k}`;
+    for (const [, repo, k] of JSON.stringify(S.chats[task]).matchAll(/https?:\/\/([^/\s"\\]+\/[\w.-]+\/[\w.-]+)\/(?:issues|pull)\/(\d+)(?![\w-])/g)) {
+      const url = `https://${repo}/issues/${k}`;
+      l.by[k] = (l.by[k] ?? url).toLowerCase() === url.toLowerCase() ? url : ""; // "": linked in two repos
+    }
   }
-  return l.by[n];
+  const url = l.by[n], host = (u) => u.split("/")[2]?.toLowerCase();
+  return url && (!known.length || known.some((u) => host(u) === host(url))) ? url : null;
 }
 function md(text, prs = [], task = null, repo = null, refs = null) {
   // Within one repo's text, #N is only that repo's pull request.
@@ -434,7 +439,7 @@ function md(text, prs = [], task = null, repo = null, refs = null) {
         : label ? link(href, label)
         : bare ? pre + link(bare, bare)
         : n ? (num[n] ? pre2 + (task ? `<a href="${prHref(task, num[n])}">#${n}</a>` : `<a href="${esc(num[n].url)}" target="_blank" rel="noopener">#${n}</a>`)
-          : task ? pre2 + `<a href="${issueHref(task, ((r) => (r ? `https://${r}/issues/${n}` : (refs && (refs[n] ?? liveRef(task, n))) || n))(repo))}">#${n}</a>` : m)
+          : task ? pre2 + `<a href="${issueHref(task, ((r) => (r ? `https://${r}/issues/${n}` : (refs && (refs[n] ?? liveRef(task, n, [...(prs ?? []).map((p) => p.url), ...Object.values(refs)].filter(Boolean)))) || n))(repo))}">#${n}</a>` : m)
         : task || UPLOAD.test(path) ? pre3 + pathLink(task ?? "-", path, path) : m)
       .replace(/\n/g, "<br>");
   }
@@ -543,7 +548,7 @@ function taskRow(t, showRepo) {
   let more = "";
   if (open) {
     more = `<div class="more">
-      ${s.summary || t.behind ? `<div class="summary${t.behind ? " old" : ""}">${t.behind ? `<span class="was">Before this: ${esc(s.ask)}</span>` : ""}${s.summary ? md(s.summary, t.prs, t.id, null, s.refs) : ""}</div>` : ""}
+      ${s.summary || t.behind ? `<div class="summary${t.behind ? " old" : ""}">${t.behind ? `<span class="was">Before this: ${esc(s.ask)}</span>` : ""}${s.summary ? md(s.summary, t.prs, t.id, null, s.refs ?? {}) : ""}</div>` : ""}
       ${(() => {
         // Three tiers. The one thing to do now, big; what the task may do on its own, as switches; the rare and
         // final, as small words at the end.
@@ -1141,7 +1146,7 @@ function historyHtml(r, role, turns) {
     const about = front && m.text.startsWith(front) ? [named.name, m.text.slice(front.length)] : loose ? [loose[2] || loose[1], loose[3]] : null;
     if (about) m = { ...m, text: about[1], about: about[0] };
     return `<div class="who ${you ? "mine" : ""}"><b>${esc(head)}</b> ${time(m.ts)}</div>
-      <div class="bub ${m.kind === "reply" ? "reply" : ""} ${you ? "mine" : ""}" ${id}>${m.about ? `<div class="about" style="padding:0 0 2px">▸ ${esc(m.about)}</div>` : ""}${md(m.text, t?.prs, t?.id, null, t?.status?.refs)}</div>`;
+      <div class="bub ${m.kind === "reply" ? "reply" : ""} ${you ? "mine" : ""}" ${id}>${m.about ? `<div class="about" style="padding:0 0 2px">▸ ${esc(m.about)}</div>` : ""}${md(m.text, t?.prs, t?.id, null, t?.status?.refs ?? {})}</div>`;
   }).join("");
   // Held messages where they will land, at the end of the chat: hollow and muted, since they have not gone yet,
   // with who they wait for and "send now" over each. Tap the text to take it back into the box and change it: the
