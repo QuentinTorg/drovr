@@ -257,7 +257,8 @@ def gh_api(url, endpoint, *args):
 # An issue as the page draws it, with its comments, fetched like a pull request and kept a minute. Only in a repo a
 # task works in (its checkout's origin, or one of its pull requests'), so this page is not a way to read any URL.
 issue_cache, origins = {}, {}
-ISSUE_URL = re.compile(r"^https?://([^/]+)/([^/]+)/([^/]+)/issues/(\d+)/?$")
+# Owner and name as GitHub allows them, and no more: they go into the API's path, on any repo of the server.
+ISSUE_URL = re.compile(r"^https?://([^/]+)/(?!\.{1,2}/)([\w.-]+)/(?!\.{1,2}/)([\w.-]+)/issues/(\d+)/?$")
 
 
 def origin_repo(path):
@@ -289,8 +290,9 @@ def repo_image(tid, url):
     # Each segment as it is after decoding, so "..%2F" can't step out of the repo (GitHub resolves the "..").
     if not kind or len(segs) < 2 or any(x in ("", ".", "..") or "/" in x or "\\" in x for x in segs):
         raise ValueError("not an image in a repo")
-    if f"{host}/{owner_}/{name}".lower() not in [r.lower() for r in task_repos(tid)]:
-        raise ValueError("not an image in this task's repos")
+    # On a server the task has a repo on, as the issues it may open (see /api/issue): their screenshots with them.
+    if host.lower() not in [r.split("/")[0].lower() for r in task_repos(tid)] or not all(re.fullmatch(r"(?!\.{1,2}$)[\w.-]+", x) for x in (owner_, name)):
+        raise ValueError("not an image on this task's GitHub server")
     with repo_images_lock:
         hit = repo_images.get(url)
         if hit and time.time() - hit[0] < 600:
@@ -541,12 +543,15 @@ class Handler(BaseHTTPRequestHandler):
                     lines.pop()
                 return self.reply(200, {"lines": [l.decode(errors="replace") for l in lines]})
             if url.path == "/api/issue":
-                # ref: a number, in the task's home repo, or an issue's full address in any of the task's repos.
+                # ref: a number, in the task's home repo, or an issue's full address on a GitHub server the task has a
+                # repo on. Any repo there, not only the task's own: a task may be about another repo's issues (a
+                # backlog to sort) and have no pull request in it, and this is the person's own login reading what
+                # they could open in a browser. Other servers stay shut: gh would send a login there.
                 ref, repos = q.get("ref", ""), task_repos(q.get("task", ""))
                 m = ISSUE_URL.match(ref)
                 repo, n = ("/".join(m.groups()[:3]), m[4]) if m else (repos[0] if repos else None, ref)
-                if not n.isdigit() or not repo or repo.lower() not in [r.lower() for r in repos]:
-                    return self.reply(404, {"error": "not an issue in this task's repos"})
+                if not n.isdigit() or not repo or repo.split("/")[0].lower() not in [r.split("/")[0].lower() for r in repos]:
+                    return self.reply(404, {"error": "not an issue on this task's GitHub server"})
                 try:
                     return self.reply(200, {"issue": issue(repo, n)})
                 except (RuntimeError, ValueError) as e:
