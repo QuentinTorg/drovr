@@ -290,6 +290,8 @@ class Stage(Case):
         self.assertEqual(self.stage(status={"ask": "Read the slow start findings", "next": "nobody"}, prs=pr("merged")), "you")
         self.stage(status=close, prs=pr("merged"))
         self.assertNotIn("need you", self.drovr("ls")[1])  # the text list counts as the viewers group
+        self.stage(status={"ask": "Read the findings", "next": "nobody"})
+        self.assertIn("(1 need you)\n  ● a", self.drovr("ls")[1])
         self.assertEqual(self.stage(status={"ask": "Read the findings", "next": "nobody"}), "you")  # an investigation
         self.assertEqual(self.stage(status={"ask": "Read the review", "next": "nobody"}, prs=pr("open")), "you")  # someone's PR, reviewed
         self.assertEqual(self.stage(status={"ask": "Resumed; nothing asked of it yet", "next": "nobody"}), "done")
